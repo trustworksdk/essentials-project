@@ -260,3 +260,27 @@ its own in-flight messages in one batched UPDATE at an interval well inside `mes
 and only for messages that have been in flight longer than that interval, so fast handlers cost
 nothing. The refresh is fenced on the claim it refreshes, and a handler that runs past a cap stops
 being refreshed and is logged at WARN, so a hung handler is still taken back eventually.
+
+### Step 1 compatibility decision - 2026-11-28
+
+Option 3 changes no Java signature, but it changes behaviour that users can observe:
+
+- **Rolling upgrade.** While instances of mixed versions run, old instances re-install the
+  INSERT/UPDATE trigger when they start. Consumers on old instances are only woken by new instances'
+  enqueues if the new payload keeps the fields the old `QueueTableNotification` parser requires.
+  Polling stays the source of truth, so a missed wake-up delays a message, by at most the polling
+  backoff ceiling of about 2 s, and loses nothing.
+- **Public notification stream.** Code that subscribes to `QueueTableNotification` on the public
+  `MultiTableChangeListener` stops receiving per-row events (claims, retries, dead letters).
+- **Hand-written SQL.** Rows inserted into the queue table without going through `DurableQueues` are no
+  longer announced.
+- **Schema.** Dropping the trigger is DDL that `essentials.schema.mode=validate` will not run.
+
+Remote consumers only use a notification to reset their polling backoff
+(`CentralizedQueuePollingOptimizer.messageAdded`, `SimpleQueuePollingOptimizer.messageAdded`); they
+ignore the row's timestamps. So one notification per queue name carries everything they use.
+
+Decision (user, 2026-11-28): **opt-in now, default later.** A builder option (and Spring property)
+selects after-commit notification. The trigger stays the default, so nothing changes on upgrade.
+Users turn it on once every instance runs the new version. Consumers accept both payload kinds.
+Flipping the default comes in a later release, or the next major, with a release-note entry.
