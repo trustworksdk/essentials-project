@@ -284,3 +284,25 @@ Decision (user, 2026-11-28): **opt-in now, default later.** A builder option (an
 selects after-commit notification. The trigger stays the default, so nothing changes on upgrade.
 Users turn it on once every instance runs the new version. Consumers accept both payload kinds.
 Flipping the default comes in a later release, or the next major, with a release-note entry.
+
+### Step 1 implemented - 2026-11-28, opt-in `AFTER_COMMIT`
+
+Builder `setChangeNotification(QueueChangeNotification.AFTER_COMMIT)` or Spring
+`essentials.durable-queues.change-notification=after-commit`; the default stays `TABLE_TRIGGER`. A
+queue that receives a message deliverable now is announced once, after the commit, by one notifier
+thread that coalesces across producers. The payload carries the fields the old parser needs, so older
+consumers still wake. The trigger is dropped only in `AFTER_COMMIT` with a listener and
+`COMPONENT` schema ownership; the first start that finds it takes an ACCESS EXCLUSIVE lock on the table
+once for the drop.
+
+Concurrent shape (8 producers, one message per transaction, 8 000 messages, 3 reps):
+
+| Arm | WAL B/msg | Commits/msg | Notifications/msg | Lock/object wait | msgs/s |
+|---|---|---|---|---|---|
+| row-insert-update (today) | 1 298 | 3.21 | 2.000 | 67.7 % | 5 461 |
+| after-commit-coalesced (harness) | 1 409 | 3.08 | 0.496 | 0.0 % | 10 899 |
+| after-commit-option (real option) | 1 386 | 2.99 | 0.446 | 0.0 % | 10 959 |
+| no-listener | 1 369 | 2.12 | 0.000 | 0.0 % | 11 111 |
+
+The real option matches the harness prototype and runs within 1.5 % of the no-listener floor.
+Queues whose new messages are all delayed are not announced; remote consumers find them by polling.

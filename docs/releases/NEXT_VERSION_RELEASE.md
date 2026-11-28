@@ -30,7 +30,9 @@ remove it, instead of keeping it because nobody can tell._
   an `EventProcessor` overridden to competing consumers on a per-node queue is warned about at start (§2.8); an opt-in
   `FailoverRedeliveryPolicy` retries for long enough to outlast a failover (§2.18).
 - Durable queues (`postgresql-queue`): a handler slower than `message-handling-timeout` is no longer delivered a second
-  time beside itself - a claim heartbeat keeps its claim alive, up to a new max claim refresh duration (§3).
+  time beside itself - a claim heartbeat keeps its claim alive, up to a new max claim refresh duration (§3). Opt-in:
+  enqueues no longer serialise their commits on `NOTIFY` with `essentials.durable-queues.change-notification=after-commit`
+  (§2.20).
 - Command handlers: an `AnnotatedCommandHandler` failure is logged at DEBUG, not ERROR - the sender reports it (§1.1.4).
 - CDC: the inbox deletes a row once it is dispatched by default, instead of keeping it until the TTL job (§1.1.5).
 - Spring Boot starters: the tracing and queue metrics interceptors are registered when the Micrometer beans are
@@ -72,6 +74,7 @@ same shard-owned queues** (§1).
    - [2.17 Guarded closing-books rollovers refuse an aggregate from a generation that has since rolled (`eventsourced-aggregates`)](#217-guarded-closing-books-rollovers-refuse-an-aggregate-from-a-generation-that-has-since-rolled-eventsourced-aggregates)
    - [2.18 `FailoverRedeliveryPolicy`: an event processor retry budget that outlasts a failover, opt-in (`postgresql-event-store`)](#218-failoverredeliverypolicy-an-event-processor-retry-budget-that-outlasts-a-failover-opt-in-postgresql-event-store)
    - [2.19 Interceptors can replace what they pass on, in every interceptor family (foundation, `reactive`, `postgresql-event-store`, `shared`)](#219-interceptors-can-replace-what-they-pass-on-in-every-interceptor-family-foundation-reactive-postgresql-event-store-shared)
+   - [2.20 Durable queues: enqueues can stop serialising their commits on `NOTIFY`, opt-in (`postgresql-queue`, Spring Boot starter)](#220-durable-queues-enqueues-can-stop-serialising-their-commits-on-notify-opt-in-postgresql-queue-spring-boot-starter)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -187,6 +190,29 @@ None so far.
 ### 2.19 Interceptors can replace what they pass on, in every interceptor family (foundation, `reactive`, `postgresql-event-store`, `shared`)
 
 None so far.
+
+### 2.20 Durable queues: enqueues can stop serialising their commits on `NOTIFY`, opt-in (`postgresql-queue`, Spring Boot starter)
+
+`PostgresqlDurableQueues` wakes the consumers on other instances through LISTEN/NOTIFY. Until now, and still by
+default, a per-row `INSERT OR UPDATE` trigger on the queue table sends the notification inside the enqueuing
+transaction, so every enqueue's commit takes PostgreSQL's global notify lock. With many small concurrent enqueue
+transactions - the outbox shape - they queue up on that lock: in the `ClassicQueueCostIT` benchmark 8 one-message
+producers spent about 65 % of active backend time waiting on it.
+
+New: `PostgresqlDurableQueuesBuilder.setChangeNotification(QueueChangeNotification.AFTER_COMMIT)`, in Spring Boot
+`essentials.durable-queues.change-notification=after-commit` (default `table-trigger`, unchanged behaviour). The trigger
+is dropped, and after a transaction that queued a deliverable message commits, one background thread per
+`PostgresqlDurableQueues` sends one `pg_notify` per queue name for everything queued since its previous send, in one
+statement outside the caller's transaction. In the benchmark the lock wait went to 0 % and throughput doubled. The
+payload is accepted by older releases' consumers, and consumers of this release accept both payloads.
+
+Enable it once every instance that shares the queue table runs this release (an older instance re-installs the
+trigger when it starts; nothing breaks, it just costs the lock again). What you lose: code subscribed to
+`QueueTableNotification` on the `MultiTableChangeListener` no longer sees per-row events (claims, retries, dead
+letters, delayed messages), and rows inserted with hand-written SQL are not announced - they are found by polling,
+within the backoff cap (`max-polling-interval`, 2 s by default). Dropping the trigger is a schema change
+(`change-notification-trigger-removal`): with `essentials.schema.mode=validate`, run the emitted script first. No effect
+without a `MultiTableChangeListener`. Uncommitted (`classic_queue_improvements`).
 
 ---
 

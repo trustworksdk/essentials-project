@@ -380,6 +380,42 @@ public class EssentialsComponentsProperties {
         private boolean requireActiveUnitOfWorkForEnqueue = false;
 
         /**
+         * How queue changes are announced to consumers on other instances: table-trigger (default, a per-row trigger
+         * notifying inside each enqueuing transaction) or after-commit (no trigger; one coalesced notification per queue
+         * name after the enqueuing transaction commits - enable once every instance is upgraded).
+         */
+        private QueueChangeNotification changeNotification = QueueChangeNotification.TABLE_TRIGGER;
+
+        /**
+         * How queue changes are announced to the consumers on other instances, through the
+         * {@code MultiTableChangeListener}. Property {@code essentials.durable-queues.change-notification}, default
+         * {@code table-trigger}: a per-row trigger on the queue table that notifies inside each enqueuing transaction, as
+         * in every earlier release.
+         * <p>
+         * {@code after-commit} drops that trigger and instead notifies once per queue name from a background thread after
+         * the enqueuing transaction has committed, coalesced across producers. That keeps PostgreSQL's notify lock out of
+         * every enqueue's commit, which under many small concurrent enqueue transactions (the outbox shape) is where most
+         * of their time went. Enable it only once every instance sharing the queue table runs a release that has this
+         * property. What is lost: per-row {@code QueueTableNotification}s (claims, retries, dead letters) on the listener's
+         * event bus, and notifications for rows inserted by hand-written SQL. Dropping the trigger is DDL, so with
+         * {@code essentials.schema.mode=validate} it waits for the emitted script to be run.
+         *
+         * @return how queue changes are announced to other instances
+         */
+        public QueueChangeNotification getChangeNotification() {
+            return changeNotification;
+        }
+
+        /**
+         * See {@link #getChangeNotification()}.
+         *
+         * @param changeNotification how queue changes are announced to other instances
+         */
+        public void setChangeNotification(QueueChangeNotification changeNotification) {
+            this.changeNotification = changeNotification;
+        }
+
+        /**
          * Settings for the {@link DurableQueuesHealthIndicator}, which reports dead-letter counts on
          * {@code /actuator/health}.
          *

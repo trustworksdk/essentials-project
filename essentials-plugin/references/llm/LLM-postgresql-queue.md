@@ -107,6 +107,7 @@ Created via `PostgresqlDurableQueues.builder()`.
 | `centralizedQueuePollingOptimizerFactory` | `Function<QueueName,QueuePollingOptimizer>` | `CentralizedQueuePollingOptimizer` (interval, ×1.5, 2 s cap) | For `CentralizedMessageFetcher`; only used with a listener |
 | `multiTableChangeListener` | `MultiTableChangeListener` | created by `build()` | LISTEN/NOTIFY support |
 | `createMultiTableChangeListener` | `boolean` | `true` | `false`: no listener and no backoff, as before 0.60.1 |
+| `changeNotification` | `QueueChangeNotification` | `TABLE_TRIGGER` | How other instances' consumers are woken; `AFTER_COMMIT` is opt-in - see [After-commit notification](#after-commit-notification). No effect without a listener |
 
 ## Transactions
 
@@ -287,6 +288,19 @@ var durableQueues = PostgresqlDurableQueues.builder()
     .setMultiTableChangeListener(multiTableChangeListener)
     .build();
 ```
+
+### After-commit notification
+
+`setChangeNotification(QueueChangeNotification.AFTER_COMMIT)` (Spring Boot: `essentials.durable-queues.change-notification=after-commit`, default `table-trigger`) replaces the per-row `INSERT OR UPDATE` trigger on the queue table. After a transaction that queued a deliverable message commits (`queueMessage(s)`, `retryMessage`, `releaseUndeliveredMessage`, `resurrectDeadLetterMessage`), the queue name goes to one background thread per `PostgresqlDurableQueues`, which sends one `pg_notify` per queue name for everything queued since its last send, in one statement outside any caller's transaction, on the same channel and with a payload (`table_name`, `sql_operation`=`INSERT`, `queue_name`, `added_ts`) that older releases' consumers accept. Failed sends are logged and dropped; polling stays the source of truth. Consumers in the same JVM were already woken after commit without NOTIFY, in both modes.
+
+Why: with the trigger, every enqueuing transaction takes PostgreSQL's global notify lock while it commits. With many small concurrent enqueue transactions (the outbox shape) that lock dominated: 8 one-message producers spent ~65 % of active backend time waiting on it, and `AFTER_COMMIT` removed the wait and doubled throughput. Batched enqueues (many messages per transaction) gain little.
+
+| Before enabling | |
+|---|---|
+| Every instance sharing the table runs a release with this option | An older instance re-installs the trigger when it starts: costs the lock again, breaks nothing. Older consumers are woken by the new payload |
+| Nothing relies on per-row `QueueTableNotification`s on the listener's event bus | `AFTER_COMMIT` publishes one per queue name per send; claims, acknowledgements, dead letters and delayed messages are not announced |
+| Nothing inserts queue rows with hand-written SQL and expects a prompt wake-up | Such rows are found by polling only (up to the backoff cap, `max-polling-interval`, 2 s by default) |
+| `essentials.schema.mode` | The trigger and its function are dropped by a schema change (`change-notification-trigger-removal`), so in `validate` startup fails until the emitted script has been run; `create` drops them on start. Switching back to `TABLE_TRIGGER` re-installs them |
 
 ## Database Schema
 
@@ -605,6 +619,7 @@ See [README Security](https://github.com/trustworksdk/essentials-project/blob/0.
 | Assuming exactly-once because the handler's writes and the acknowledgement commit together | Non-idempotent handler | Idempotent handler - a crash before the commit still redelivers |
 | SQL injection via table name | `.setSharedQueueTableName(request.getParameter("table"))` | `.setSharedQueueTableName("message_queue")` |
 | Traditional-consumer optimizer without listener (ignored) | `.setUseCentralizedMessageFetcher(false).setQueuePollingOptimizerFactory(...)` alone | Add `.setMultiTableChangeListener(...)`, or use the centralized fetcher, whose optimizer works without one |
+| `AFTER_COMMIT` change notification while older instances still share the table, or with code that reads per-row `QueueTableNotification`s | `.setChangeNotification(QueueChangeNotification.AFTER_COMMIT)` mid rolling upgrade | Upgrade every instance first; keep `TABLE_TRIGGER` while anything needs per-row notifications |
 | Aggressive polling without optimization | `.setCentralizedMessageFetcherPollingInterval(Duration.ofMillis(1))` | Add optimizer + reasonable interval |
 
 ## Integration

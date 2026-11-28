@@ -78,6 +78,7 @@ public final class PostgresqlDurableQueuesBuilder {
     private int                                        batchedFetchWarnRowsThreshold            = PostgresqlDurableQueues.DEFAULT_BATCHED_FETCH_WARN_ROWS_THRESHOLD;
     private DurableQueueMessageObserver                messageObserver                          = DurableQueueMessageObserver.none();
     private boolean                                    requireActiveUnitOfWorkForEnqueue        = false;
+    private QueueChangeNotification                    changeNotification                       = QueueChangeNotification.TABLE_TRIGGER;
     private Duration                                   orderedClaimSlowThreshold                = PostgresqlDurableQueues.DEFAULT_ORDERED_CLAIM_SLOW_THRESHOLD;
     /**
      * {@code null}: {@link PostgresqlDurableQueues#DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER} x {@link #messageHandlingTimeout}
@@ -351,6 +352,23 @@ public final class PostgresqlDurableQueuesBuilder {
         return this;
     }
 
+    /**
+     * How queue changes are announced to the consumers on other instances, through the {@link MultiTableChangeListener}.
+     * Default {@link QueueChangeNotification#TABLE_TRIGGER}: a per-row trigger on the queue table, as in every earlier
+     * release. {@link QueueChangeNotification#AFTER_COMMIT} drops that trigger and instead sends one coalesced
+     * notification per queue name from a background thread after the enqueuing transaction has committed, which keeps
+     * PostgreSQL's notify lock out of every enqueue's commit - read its documentation before enabling it, and enable it
+     * only once every instance sharing the queue table runs a release that has this option.<br>
+     * Has no effect without a {@link MultiTableChangeListener} (see {@link #setCreateMultiTableChangeListener(boolean)}).
+     *
+     * @param changeNotification how queue changes are announced to other instances
+     * @return this builder instance
+     */
+    public PostgresqlDurableQueuesBuilder setChangeNotification(QueueChangeNotification changeNotification) {
+        this.changeNotification = requireNonNull(changeNotification, "No changeNotification provided");
+        return this;
+    }
+
     public PostgresqlDurableQueues build() {
         // Before anything touches the database, the listener included
         PostgresqlUtil.checkIsValidTableOrColumnName(sharedQueueTableName);
@@ -391,7 +409,8 @@ public final class PostgresqlDurableQueuesBuilder {
                                                        useBatchedFetch,
                                                        batchedFetchSwitchThreshold,
                                                        batchedFetchWarnRowsThreshold,
-                                                       schemaOwnership);
+                                                       schemaOwnership,
+                                                       changeNotification);
         durableQueues.setMessageObserver(messageObserver);
         durableQueues.setRequireActiveUnitOfWorkForEnqueue(requireActiveUnitOfWorkForEnqueue);
         durableQueues.setOrderedClaimSlowThreshold(orderedClaimSlowThreshold);

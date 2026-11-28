@@ -27,7 +27,7 @@ import dk.trustworks.essentials.components.foundation.transaction.jdbi.*;
 import dk.trustworks.essentials.components.queue.postgresql.jdbi.*;
 import dk.trustworks.essentials.reactive.*;
 import dk.trustworks.essentials.shared.collections.Lists;
-import org.jdbi.v3.core.Handle;
+import org.jdbi.v3.core.*;
 import org.jdbi.v3.core.mapper.RowMapper;
 import org.jdbi.v3.core.statement.StatementContext;
 import org.slf4j.*;
@@ -94,6 +94,10 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     static final         int     DEFAULT_BATCHED_FETCH_WARN_ROWS_THRESHOLD = 5000;
 
     private static final Object NO_PAYLOAD = new Object();
+    /**
+     * The {@link QueueEntryId} of the stub message built from a {@link QueueChangeNotification#AFTER_COMMIT} notification
+     */
+    private static final String AFTER_COMMIT_NOTIFICATION_ID = "after-commit-notification";
 
     private final       HandleAwareUnitOfWorkFactory<? extends HandleAwareUnitOfWork>           unitOfWorkFactory;
     private final       JSONSerializer                                                          jsonSerializer;
@@ -117,6 +121,12 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     private final       QueueTableNotificationHandler                                           queueTableNotificationHandler    = new QueueTableNotificationHandler();
     private volatile    boolean                                                                 closed;
     private final       SchemaOwnership                                                         schemaOwnership;
+    private final       QueueChangeNotification                                                 changeNotification;
+    /**
+     * Present when {@link #changeNotification} is {@link QueueChangeNotification#AFTER_COMMIT} and there is a
+     * {@link #multiTableChangeListener}: announces committed enqueues to other instances' consumers
+     */
+    private final       AfterCommitQueueNotifier                                                afterCommitQueueNotifier;
     private final       Function<ConsumeFromQueue, QueuePollingOptimizer>                       queuePollingOptimizerFactory;
     /**
      * The {@code messageHandlingTimeout} applied by the constructors that do not take one, matching
@@ -322,7 +332,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
              DEFAULT_USE_BATCHED_FETCH,
              DEFAULT_BATCHED_FETCH_SWITCH_THRESHOLD,
              DEFAULT_BATCHED_FETCH_WARN_ROWS_THRESHOLD,
-             SchemaOwnership.COMPONENT);
+             SchemaOwnership.COMPONENT,
+             QueueChangeNotification.TABLE_TRIGGER);
     }
 
     /**
@@ -343,6 +354,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      * @param batchedFetchSwitchThreshold              only consulted when {@code useBatchedFetch} is {@code true}: per-queue fetch for active
      *                                                 queue counts &lt;= threshold, batched fetch above it
      * @param batchedFetchWarnRowsThreshold            warning threshold for the number of rows returned by a single batched fetch
+     * @param schemaOwnership                          who creates the queue's schema
+     * @param changeNotification                       how queue changes are announced to other instances - see {@link QueueChangeNotification}
      */
     PostgresqlDurableQueues(HandleAwareUnitOfWorkFactory<? extends HandleAwareUnitOfWork> unitOfWorkFactory,
                                    JSONSerializer jsonSerializer,
@@ -356,9 +369,11 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                    boolean useBatchedFetch,
                                    int batchedFetchSwitchThreshold,
                                    int batchedFetchWarnRowsThreshold,
-                                   SchemaOwnership schemaOwnership) {
+                                   SchemaOwnership schemaOwnership,
+                                   QueueChangeNotification changeNotification) {
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory instance provided");
         this.schemaOwnership = requireNonNull(schemaOwnership, "No schemaOwnership provided");
+        this.changeNotification = requireNonNull(changeNotification, "No changeNotification provided");
         this.jsonSerializer = requireNonNull(jsonSerializer, "No jsonSerializer");
         this.sharedQueueTableName = requireNonNull(sharedQueueTableName, "No sharedQueueTableName provided").toLowerCase(Locale.ROOT);
         PostgresqlUtil.checkIsValidTableOrColumnName(sharedQueueTableName);
@@ -380,6 +395,9 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         );
 
         this.multiTableChangeListener = Optional.ofNullable(multiTableChangeListener);
+        this.afterCommitQueueNotifier = multiTableChangeListener != null && changeNotification == QueueChangeNotification.AFTER_COMMIT
+                                        ? new AfterCommitQueueNotifier("DurableQueues-" + this.sharedQueueTableName + "-AfterCommitNotifier", new AfterCommitNotificationSender())
+                                        : null;
         this.queuePollingOptimizerFactory = queuePollingOptimizerFactory != null ? queuePollingOptimizerFactory : this::createQueuePollingOptimizerFor;
 
         // Initialize the centralized message fetcher
@@ -461,13 +479,55 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                                                      bindTable("idx_{:tableName}_ordered_head"),
                                                                      durableQueuesSql.getCreateOrderedMessageHeadIndexSql())));
         changes.add(SchemaChange.repeatable("legacy-queue-statistics-removal", sharedQueueTableName, legacyQueueStatisticsRemovalSql()));
-        multiTableChangeListener.ifPresent(listener -> changes.add(new SchemaChange("change-notification-trigger",
-                                                                                   sharedQueueTableName,
-                                                                                   ListenNotify.changeNotificationTriggerStatements(sharedQueueTableName,
-                                                                                                                                    List.of(ListenNotify.SqlOperation.INSERT, ListenNotify.SqlOperation.UPDATE),
-                                                                                                                                    "id", "queue_name", "added_ts", "next_delivery_ts", "delivery_ts", "is_dead_letter_message", "is_being_delivered"),
-                                                                                   true)));
+        if (multiTableChangeListener.isPresent()) {
+            if (changeNotification == QueueChangeNotification.TABLE_TRIGGER) {
+                changes.add(new SchemaChange("change-notification-trigger",
+                                             sharedQueueTableName,
+                                             ListenNotify.changeNotificationTriggerStatements(sharedQueueTableName,
+                                                                                              List.of(ListenNotify.SqlOperation.INSERT, ListenNotify.SqlOperation.UPDATE),
+                                                                                              "id", "queue_name", "added_ts", "next_delivery_ts", "delivery_ts", "is_dead_letter_message", "is_being_delivered"),
+                                             true));
+            } else {
+                changes.add(SchemaChange.repeatable("change-notification-trigger-removal", sharedQueueTableName, changeNotificationTriggerRemovalSql()));
+            }
+        }
         return changes;
+    }
+
+    /**
+     * {@link QueueChangeNotification#AFTER_COMMIT}: remove the trigger {@link QueueChangeNotification#TABLE_TRIGGER}
+     * installs, and its function. One {@code DO} block that looks the trigger up first, because {@code DROP TRIGGER IF EXISTS}
+     * takes an {@code ACCESS EXCLUSIVE} lock on the table even when there is no trigger - and this runs on every start,
+     * against a table the other instances keep using. So only the start that finds the trigger locks the table.
+     */
+    private String changeNotificationTriggerRemovalSql() {
+        return bindTable("""
+                         DO $drop_notify_trigger$
+                         BEGIN
+                             IF EXISTS (SELECT 1 FROM pg_trigger t
+                                        WHERE t.tgrelid = to_regclass('{:tableName}')
+                                          AND t.tgname = left(lower('notify_on_{:tableName}_changes'), 63)) THEN
+                                 DROP TRIGGER IF EXISTS notify_on_{:tableName}_changes ON {:tableName};
+                             END IF;
+                             IF to_regprocedure('notify_{:tableName}_change()') IS NOT NULL THEN
+                                 DROP FUNCTION IF EXISTS notify_{:tableName}_change();
+                             END IF;
+                         END
+                         $drop_notify_trigger$""");
+    }
+
+    /**
+     * @return how this instance announces queue changes to other instances - see {@link QueueChangeNotification}
+     */
+    public QueueChangeNotification getChangeNotification() {
+        return changeNotification;
+    }
+
+    /**
+     * For tests: the notifier {@link QueueChangeNotification#AFTER_COMMIT} uses, when this instance has one
+     */
+    Optional<AfterCommitQueueNotifier> getAfterCommitQueueNotifier() {
+        return Optional.ofNullable(afterCommitQueueNotifier);
     }
 
     private String bindTable(String statement) {
@@ -626,6 +686,9 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                                   QueueTableNotification.class);
                 listener.getEventBus().addAsyncSubscriber(queueTableNotificationHandler);
             });
+            if (afterCommitQueueNotifier != null) {
+                afterCommitQueueNotifier.start();
+            }
 
             log.info("Started PostgresqlDurableQueues");
         }
@@ -674,10 +737,11 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
 
     private static DefaultQueuedMessage createDefaultQueuedMessage(QueueTableNotification e, QueueName queueName) {
         return DefaultQueuedMessage.builder()
-                                   .setId(QueueEntryId.of(String.valueOf(e.id)))
+                                   // An AFTER_COMMIT notification is about a queue, not a row, so it carries no id
+                                   .setId(QueueEntryId.of(e.id != null ? e.id : AFTER_COMMIT_NOTIFICATION_ID))
                                    .setQueueName(queueName)
                                    .setMessage(Message.of(NO_PAYLOAD))
-                                   .setAddedTimestamp(e.addedTimestamp)
+                                   .setAddedTimestamp(e.addedTimestamp != null ? e.addedTimestamp : OffsetDateTime.now())
                                    .setNextDeliveryTimestamp(e.nextDeliveryTimestamp)
                                    .setDeliveryTimestamp(e.deliveryTimestamp)
                                    .setTotalDeliveryAttempts(-1)
@@ -747,6 +811,10 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                 // Releases the listener's connection and poll thread; it keeps the queue table registered, and start()
                 // resumes it
                 multiTableChangeListener.get().stop();
+            }
+            if (afterCommitQueueNotifier != null) {
+                // Sends what producers on this instance committed so far
+                afterCommitQueueNotifier.stop();
             }
             // After the consumers: a handler still finishing is no longer refreshed, and the reset takes its message
             // back once the claim is older than the message-handling-timeout
@@ -2286,6 +2354,33 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     }
 
     /**
+     * Sends the {@link QueueChangeNotification#AFTER_COMMIT} notifications: one statement, on a connection of its own in
+     * autocommit - outside any caller's transaction - that notifies the channel the trigger used, once per queue name,
+     * with a payload that the {@link QueueTableNotification} parser of this and earlier releases accepts
+     */
+    private final class AfterCommitNotificationSender implements AfterCommitQueueNotifier.Sender {
+        private final    String sql = bind("SELECT count(*) FROM (" +
+                                           "SELECT pg_notify('{:channel}', json_build_object('table_name', '{:tableName}', 'sql_operation', 'INSERT', " +
+                                           "'queue_name', q.queue_name, 'added_ts', now())::text) FROM unnest(:queueNames::text[]) AS q(queue_name)) AS notified",
+                                           arg("channel", ListenNotify.resolveTableChangeChannelName(sharedQueueTableName)),
+                                           arg("tableName", sharedQueueTableName));
+        private volatile Jdbi   jdbi;
+
+        @Override
+        public void send(List<String> queueNames) {
+            var jdbi = this.jdbi;
+            if (jdbi == null) {
+                jdbi = unitOfWorkFactory.withUnitOfWork(unitOfWork -> unitOfWork.handle().getJdbi());
+                this.jdbi = jdbi;
+            }
+            jdbi.useHandle(handle -> handle.createQuery(sql)
+                                           .bindArray("queueNames", String.class, queueNames)
+                                           .mapTo(Long.class)
+                                           .one());
+        }
+    }
+
+    /**
      * A message this node queued, registered with the enqueuing {@link UnitOfWork} so the queue's local consumer can be
      * told once it commits - see {@link LocalEnqueueSignal}
      */
@@ -2327,6 +2422,12 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
             associatedResources.stream()
                                .collect(Collectors.groupingBy(LocallyQueuedMessage::queueName, LinkedHashMap::new, Collectors.toList()))
                                .forEach((queueName, scheduled) -> {
+                                   if (afterCommitQueueNotifier != null &&
+                                           scheduled.stream().anyMatch(queued -> queued.dueAt() == null || !queued.dueAt().isAfter(now))) {
+                                       // Other instances' consumers - the trigger's job in TABLE_TRIGGER mode. Only for
+                                       // a message deliverable now: one scheduled for later would only wake them early
+                                       afterCommitQueueNotifier.queued(queueName);
+                                   }
                                    // The queue's consumer polls either through the centralized message fetcher or
                                    // on its own (useCentralizedMessageFetcher(false)) - both back off while idle
                                    DurableQueueConsumerNotifications consumer;

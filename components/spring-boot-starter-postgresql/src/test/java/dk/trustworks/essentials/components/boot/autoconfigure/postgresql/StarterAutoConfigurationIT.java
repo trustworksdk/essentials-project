@@ -27,6 +27,7 @@ import dk.trustworks.essentials.components.foundation.postgresql.stats.Postgresq
 import dk.trustworks.essentials.components.foundation.scheduler.api.*;
 import dk.trustworks.essentials.components.foundation.ttl.TTLJob;
 import dk.trustworks.essentials.components.queue.postgresql.PostgresqlDurableQueues;
+import dk.trustworks.essentials.components.queue.postgresql.QueueChangeNotification;
 import dk.trustworks.essentials.shared.network.Network;
 import dk.trustworks.essentials.shared.security.EssentialsSecurityProvider;
 import dk.trustworks.essentials.components.foundation.test.classpath.WithoutJarsClassLoader;
@@ -196,6 +197,14 @@ public class StarterAutoConfigurationIT {
         contextRunner
                 .withPropertyValues("essentials.durable-queues.require-active-unit-of-work-for-enqueue=true")
                 .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).isRequireActiveUnitOfWorkForEnqueue()).isTrue());
+    }
+
+    @Test
+    void queue_change_notification_is_the_table_trigger_by_default_and_bound_from_properties() {
+        contextRunner.run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).getChangeNotification()).isEqualTo(QueueChangeNotification.TABLE_TRIGGER));
+        contextRunner
+                .withPropertyValues("essentials.durable-queues.change-notification=after-commit")
+                .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).getChangeNotification()).isEqualTo(QueueChangeNotification.AFTER_COMMIT));
     }
 
     @Test

@@ -83,9 +83,22 @@ class ClassicQueueCostIT {
     /**
      * {@link #AFTER_COMMIT_COALESCED}: listener present, no trigger; producers hand the queue name to a
      * {@link CoalescingNotifier} after their enqueue transaction committed, which sends one autocommit
-     * {@code pg_notify} statement per drained batch of queue names.
+     * {@code pg_notify} statement per drained batch of queue names. {@link #AFTER_COMMIT_OPTION}: the same idea through
+     * the production option, {@link QueueChangeNotification#AFTER_COMMIT}; with one queue each of its statements sends
+     * exactly one notification, so its notifier statements equal its notifications.
      */
-    enum Trigger {ROW_INSERT_UPDATE, ROW_INSERT_ONLY, STATEMENT_PER_QUEUE, AFTER_COMMIT_COALESCED, NONE}
+    enum Trigger {ROW_INSERT_UPDATE, ROW_INSERT_ONLY, STATEMENT_PER_QUEUE, AFTER_COMMIT_COALESCED, AFTER_COMMIT_OPTION, NONE}
+
+    /**
+     * Which load shapes to run: {@code -Dclassic.shapes=CONCURRENT} (comma separated {@link Shape} names), all by default
+     */
+    private static List<Shape> selectedShapes() {
+        var property = System.getProperty("classic.shapes", "");
+        if (property.isBlank()) {
+            return List.of(Shape.values());
+        }
+        return Arrays.stream(property.split(",")).map(String::trim).map(name -> Shape.valueOf(name.toUpperCase(Locale.ROOT))).toList();
+    }
 
     @Container
     static PostgreSQLContainer postgres = LabPostgres.create();
@@ -132,12 +145,13 @@ class ClassicQueueCostIT {
         output.put("noListenerProbe", noListenerProbe);
 
         var tables = new ArrayList<String>();
-        for (var shape : Shape.values()) {
+        for (var shape : selectedShapes()) {
             var arms = new LinkedHashMap<String, IntFunction<RunResult>>();
             arms.put("row-insert-update", rep -> measure(shape, Trigger.ROW_INSERT_UPDATE, false, rep, environment));
             arms.put("row-insert-only", rep -> measure(shape, Trigger.ROW_INSERT_ONLY, false, rep, environment));
             arms.put("statement-per-queue", rep -> measure(shape, Trigger.STATEMENT_PER_QUEUE, false, rep, environment));
             arms.put("after-commit-coalesced", rep -> measure(shape, Trigger.AFTER_COMMIT_COALESCED, false, rep, environment));
+            arms.put("after-commit-option", rep -> measure(shape, Trigger.AFTER_COMMIT_OPTION, false, rep, environment));
             arms.put("no-listener", rep -> measure(shape, Trigger.NONE, false, rep, environment));
             if (shape == Shape.BATCHED) {
                 arms.put("row-insert-update+stuck-idx", rep -> measure(shape, Trigger.ROW_INSERT_UPDATE, true, rep, environment));
@@ -179,6 +193,7 @@ class ClassicQueueCostIT {
                                                    .setUseCentralizedMessageFetcher(true)
                                                    .setCentralizedMessageFetcherPollingInterval(Duration.ofMillis(20))
                                                    .setCreateMultiTableChangeListener(trigger != Trigger.NONE)
+                                                   .setChangeNotification(trigger == Trigger.AFTER_COMMIT_OPTION ? QueueChangeNotification.AFTER_COMMIT : QueueChangeNotification.TABLE_TRIGGER)
                                                    .build();
         durableQueues.start();
         var queueName = QueueName.of("bench-queue");
@@ -188,7 +203,7 @@ class ClassicQueueCostIT {
         try {
             applyArmSchema(trigger, stuckIndex);
             var triggers = userTriggers(TABLE);
-            assertThat(triggers).as("triggers for %s", trigger).hasSize(trigger == Trigger.NONE || trigger == Trigger.AFTER_COMMIT_COALESCED ? 0 : 1);
+            assertThat(triggers).as("triggers for %s", trigger).hasSize(trigger == Trigger.NONE || trigger == Trigger.AFTER_COMMIT_COALESCED || trigger == Trigger.AFTER_COMMIT_OPTION ? 0 : 1);
             execute("TRUNCATE TABLE " + TABLE);
 
             consumer = durableQueues.consumeFromQueue(ConsumeFromQueue.builder()
@@ -304,7 +319,7 @@ class ClassicQueueCostIT {
                 execute("CREATE TRIGGER " + STATEMENT_TRIGGER + " AFTER INSERT ON " + TABLE +
                         " REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION " + STATEMENT_FUNCTION + "()");
             }
-            case AFTER_COMMIT_COALESCED, NONE -> {
+            case AFTER_COMMIT_COALESCED, AFTER_COMMIT_OPTION, NONE -> {
             }
         }
         if (stuckIndex) {
@@ -364,8 +379,10 @@ class ClassicQueueCostIT {
         extra.put("commitsPerMessage", (double) commits / messageCount);
         extra.put("notifications", notifications);
         extra.put("notificationsPerMessage", (double) notifications / messageCount);
-        extra.put("notifierStatements", notifier == null ? 0L : notifier.statements());
-        extra.put("notifierStatementsPerMessage", notifier == null ? 0.0d : (double) notifier.statements() / messageCount);
+        // The option's notifier is internal; with one queue name per statement its statements are its notifications
+        var notifierStatements = trigger == Trigger.AFTER_COMMIT_OPTION ? notifications : notifier == null ? 0L : notifier.statements();
+        extra.put("notifierStatements", notifierStatements);
+        extra.put("notifierStatementsPerMessage", (double) notifierStatements / messageCount);
         extra.put("notifierQueueNamesSent", notifier == null ? 0L : notifier.queueNamesSent());
         extra.put("activeSamples", sampler.activeSamples());
         extra.put("sampleTicks", sampler.ticks());
@@ -388,6 +405,7 @@ class ClassicQueueCostIT {
             case ROW_INSERT_ONLY -> "row-insert-only";
             case STATEMENT_PER_QUEUE -> "statement-per-queue";
             case AFTER_COMMIT_COALESCED -> "after-commit-coalesced";
+            case AFTER_COMMIT_OPTION -> "after-commit-option";
             case NONE -> "no-listener";
         };
         return stuckIndex ? name + "+stuck-idx" : name;
