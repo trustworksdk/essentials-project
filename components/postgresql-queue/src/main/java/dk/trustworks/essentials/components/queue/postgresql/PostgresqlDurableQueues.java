@@ -187,6 +187,15 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      * Contains the timestamp of the last performed {@link #resetMessagesStuckBeingDelivered(QueueName)} check<br>
      */
     protected ConcurrentMap<QueueName, Instant>          lastResetStuckMessagesCheckTimestamps = new ConcurrentHashMap<>();
+    /**
+     * At most this many stuck messages are taken back per reset run - see {@link #DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE}
+     */
+    private volatile int                                 stuckMessageResetChunkSize = DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE;
+    /**
+     * At most this many messages are deleted per transaction by {@link #purgeQueue(PurgeQueue)} - see
+     * {@link #DEFAULT_PURGE_QUEUE_CHUNK_SIZE}
+     */
+    private volatile int                                 purgeQueueChunkSize        = DEFAULT_PURGE_QUEUE_CHUNK_SIZE;
 
     private volatile boolean started;
 
@@ -1600,11 +1609,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                     log.debug("[{}] Looking for messages stuck marked as isBeingDelivered. Last check was performed: {}", queueName, lastStuckMessageResetTimestamp);
                 }
 
-                var numberOfChanges = unitOfWorkFactory.getRequiredUnitOfWork().handle().createUpdate(durableQueuesSql.getResetMessagesStuckBeingDeliveredSql())
-                                                       .bind("threshold", now.minusMillis(messageHandlingTimeoutMs))
-                                                       .bind("error", "Handler Processing of the Message was determined to have Timed Out")
-                                                       .bind("now", now)
-                                                       .execute();
+                var chunkSize       = stuckMessageResetChunkSize;
+                var numberOfChanges = resetStuckMessagesChunk(null, now, chunkSize);
                 if (numberOfChanges > 0) {
                     // INFO: either a consumer died with these in hand (normal recovery), or a handler outlasted the max claim
                     // refresh duration and is now running beside a second delivery - the claim heartbeat's WARN says which
@@ -1613,9 +1619,36 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                 } else {
                     log.debug("[{}] Didn't find any messages being stuck marked as isBeingDelivered", queueName);
                 }
-                lastResetStuckMessagesCheckTimestamps.put(queueName, now);
+                if (numberOfChanges < chunkSize) {
+                    lastResetStuckMessagesCheckTimestamps.put(queueName, now);
+                } else {
+                    // A full chunk: more may be stuck - leave the throttle where it is, so the next poll resets the next chunk
+                    log.debug("[{}] Stuck-message reset took back a full chunk of {} - the next poll resets the next chunk", queueName, chunkSize);
+                }
             }
         }
+    }
+
+    /**
+     * Takes back one chunk of at most {@code chunkSize} messages stuck being delivered, in the current unit of work
+     *
+     * @param queueNames the queues to reset, or {@code null} for the single-queue statement - which, like before chunking,
+     *                   is not limited to one queue
+     * @return the number of messages taken back
+     */
+    int resetStuckMessagesChunk(List<String> queueNames, Instant now, int chunkSize) {
+        var sql = queueNames == null
+                  ? durableQueuesSql.getResetMessagesStuckBeingDeliveredChunkSql()
+                  : durableQueuesSql.getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesChunkSql();
+        var update = unitOfWorkFactory.getRequiredUnitOfWork().handle().createUpdate(sql)
+                                      .bind("threshold", now.minusMillis(messageHandlingTimeoutMs))
+                                      .bind("error", "Handler Processing of the Message was determined to have Timed Out")
+                                      .bind("now", now)
+                                      .bind("limit", chunkSize);
+        if (queueNames != null) {
+            update.bindList("queueNames", queueNames);
+        }
+        return update.execute();
     }
 
     @Override
@@ -1679,16 +1712,65 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                 .proceed();
     }
 
+    /**
+     * Deletes every message (queued or dead letter) of the queue.
+     * <p>
+     * Called inside a caller's unit of work (or Spring transaction) the purge joins it and is one {@code DELETE}, atomic
+     * with the caller's work. Called outside one, the messages are deleted in chunks of at most
+     * {@link #DEFAULT_PURGE_QUEUE_CHUNK_SIZE}, each in its own short transaction, until a chunk deletes nothing - so a
+     * huge queue never becomes one long transaction holding the row locks that claims and acknowledgements need. Only
+     * messages added no later than the purge's start are deleted (by the {@code added_ts} the enqueuing instance stamped
+     * from its own clock, so clock skew between instances blurs that line by the skew), which keeps messages queued
+     * during the purge and lets it end even while producers keep queueing. It ends with the first chunk that deletes
+     * nothing. If a chunk fails, the chunks before it stay deleted.
+     *
+     * @param operation the {@link PurgeQueue} operation
+     * @return the total number of deleted messages
+     */
     @Override
     public final int purgeQueue(PurgeQueue operation) {
         requireNonNull(operation, "You must specify a PurgeQueue instance");
+        // SingleOperationTransactionDurableQueuesInterceptor opens no unit of work for PurgeQueue: an active one here is
+        // the caller's (or another interceptor's), and joining it keeps the purge atomic with that work
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
-                                               () -> unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createUpdate(durableQueuesSql.getPurgeQueueSql())
-                                                                                                                                    .bind("queueName", operation.queueName)
-                                                                                                                                    .execute()))
+                                               () -> TransactionProbe.isUnitOfWorkActive(unitOfWorkFactory)
+                                                     ? purgeQueueInOneStatement(operation.queueName)
+                                                     : purgeQueueInChunks(operation.queueName))
                 .proceed();
+    }
+
+    int purgeQueueInOneStatement(QueueName queueName) {
+        return unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createUpdate(durableQueuesSql.getPurgeQueueSql())
+                                                                                              .bind("queueName", queueName)
+                                                                                              .execute());
+    }
+
+    private int purgeQueueInChunks(QueueName queueName) {
+        var chunkSize = purgeQueueChunkSize;
+        // added_ts is written from the enqueuing JVM's Instant.now(), so the bound uses the same clock - not the database's
+        var purgeStartedAt = Instant.now();
+        var totalDeleted   = 0;
+        int deleted;
+        do {
+            deleted = purgeQueueChunk(queueName, purgeStartedAt, chunkSize);
+            totalDeleted += deleted;
+        } while (deleted > 0); // not "< chunkSize": a row deleted concurrently (an acknowledgement) shrinks a chunk too
+        log.debug("[{}] Purged {} message(s) in chunks of at most {}", queueName, totalDeleted, chunkSize);
+        return totalDeleted;
+    }
+
+    /**
+     * Deletes one chunk of at most {@code chunkSize} of the queue's messages added no later than {@code purgeStartedAt},
+     * in a unit of work of its own
+     */
+    int purgeQueueChunk(QueueName queueName, Instant purgeStartedAt, int chunkSize) {
+        return unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createUpdate(durableQueuesSql.getPurgeQueueChunkSql())
+                                                                                              .bind("queueName", queueName)
+                                                                                              .bind("purgeStartedAt", purgeStartedAt)
+                                                                                              .bind("limit", chunkSize)
+                                                                                              .execute());
     }
 
     @Override
@@ -2114,7 +2196,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      *
      * @param queueNames the queue names to check for stuck messages
      */
-    private void resetMessagesStuckBeingDeliveredAcrossMultipleQueues(Collection<QueueName> queueNames) {
+    void resetMessagesStuckBeingDeliveredAcrossMultipleQueues(Collection<QueueName> queueNames) {
         requireNonNull(queueNames, "No queueNames provided");
         if (queueNames.isEmpty()) {
             return;
@@ -2141,12 +2223,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                               .map(QueueName::toString)
                                               .toList();
 
-        var numberOfChanges = unitOfWorkFactory.getRequiredUnitOfWork().handle().createUpdate(durableQueuesSql.getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql())
-                                               .bind("threshold", now.minusMillis(messageHandlingTimeoutMs))
-                                               .bind("error", "Handler Processing of the Message was determined to have Timed Out")
-                                               .bind("now", now)
-                                               .bindList("queueNames", queueNamesForQuery)
-                                               .execute();
+        var chunkSize       = stuckMessageResetChunkSize;
+        var numberOfChanges = resetStuckMessagesChunk(queueNamesForQuery, now, chunkSize);
 
         if (numberOfChanges > 0) {
             log.info("Took back {} message(s) whose delivery was older than the message-handling-timeout ({} ms) and redelivered them, across queues: {}",
@@ -2157,8 +2235,13 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
             log.debug("No stuck messages found across queues: {}", queuesToReset);
         }
 
-        // Update timestamps for all queues we checked
-        queuesToReset.forEach(queueName -> lastResetStuckMessagesCheckTimestamps.put(queueName, now));
+        if (numberOfChanges < chunkSize) {
+            // Update timestamps for all queues we checked
+            queuesToReset.forEach(queueName -> lastResetStuckMessagesCheckTimestamps.put(queueName, now));
+        } else {
+            // A full chunk: more may be stuck - leave the throttle where it is, so the next poll resets the next chunk
+            log.debug("Stuck-message reset took back a full chunk of {} across queues {} - the next poll resets the next chunk", chunkSize, queuesToReset);
+        }
     }
 
     @Override
@@ -2343,6 +2426,33 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         }
         orderedClaimStatementChoosers.computeIfAbsent(queueName, OrderedClaimStatementChooser::new)
                                      .record(byHeadScan, elapsedNanos, claimed, limit, orderedClaimSlowThresholdNanos);
+    }
+
+    /**
+     * The most stuck messages one stuck-message reset run takes back. A reset that takes back this many leaves its
+     * throttle untouched, so the next poll resets the next chunk instead of waiting a whole message-handling timeout.
+     */
+    public static final int DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE = 1_000;
+    /**
+     * The most messages {@link #purgeQueue(PurgeQueue)} deletes per transaction when it runs outside a caller's unit of
+     * work
+     */
+    public static final int DEFAULT_PURGE_QUEUE_CHUNK_SIZE         = 1_000;
+
+    /**
+     * For tests: a smaller stuck-message reset chunk
+     */
+    void setStuckMessageResetChunkSize(int chunkSize) {
+        requireTrue(chunkSize > 0, "chunkSize must be > 0");
+        this.stuckMessageResetChunkSize = chunkSize;
+    }
+
+    /**
+     * For tests: a smaller purge chunk
+     */
+    void setPurgeQueueChunkSize(int chunkSize) {
+        requireTrue(chunkSize > 0, "chunkSize must be > 0");
+        this.purgeQueueChunkSize = chunkSize;
     }
 
     /**

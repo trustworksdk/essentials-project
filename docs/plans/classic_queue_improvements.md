@@ -306,3 +306,30 @@ Concurrent shape (8 producers, one message per transaction, 8 000 messages, 3 re
 
 The real option matches the harness prototype and runs within 1.5 % of the no-listener floor.
 Queues whose new messages are all delayed are not announced; remote consumers find them by polling.
+
+### Step 4 implemented - 2026-11-29, bounded reset and purge
+
+- **Stuck-message reset** (`DurableQueuesSql.getResetMessagesStuckBeingDelivered*Sql`): `UPDATE ... WHERE id =
+  ANY(ARRAY(SELECT id ... WHERE <stuck predicate> LIMIT :limit FOR UPDATE SKIP LOCKED)) AND <stuck predicate>`. By
+  primary key rather than `ctid`, like the claim statements: a row changed and committed between the statement snapshot
+  and the lock is re-evaluated (EPQ) on its newest version, which a TID scan would miss. SKIP LOCKED means the reset
+  never waits for an acknowledgement or a claim heartbeat refresh; a refresh that queues behind the reset finds
+  `is_being_delivered = FALSE` and refreshes nothing (it is fenced). One chunk per run (default 1 000,
+  `DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE`), because the reset runs inside the poll's unit of work and a loop would not
+  shorten it. A full chunk leaves `lastResetStuckMessagesCheckTimestamps` untouched, so the next poll runs the next
+  chunk; when nothing is stuck the cost is unchanged (one statement per queue per timeout).
+- **`purgeQueue`**: outside a caller's unit of work (`TransactionProbe.isUnitOfWorkActive`), chunks of 1 000
+  (`DEFAULT_PURGE_QUEUE_CHUNK_SIZE`) by primary key, each in its own unit of work, until a chunk deletes nothing (not
+  "fewer than the chunk size": an acknowledgement in between shrinks a chunk too); the chunk delete waits on locked
+  rows like the old one did, and only deletes rows with `added_ts <= purgeStartedAt` (engine `Instant.now()`, the clock
+  that stamps `added_ts`), so messages queued during the purge are kept and the loop ends under a busy producer.
+  The old reset SQL methods are kept unchanged and deprecated; the engine uses new `*ChunkSql()` methods. Inside a caller's unit of work it stays one atomic `DELETE`, so Inbox/Outbox
+  `deleteAllMessages()` and event-processor resets keep their atomicity when run in a transaction.
+  `SingleOperationTransactionDurableQueuesInterceptor` no longer wraps `PurgeQueue` in a unit of work - otherwise the
+  chunks would share one transaction again.
+- Chunk sizes are constants with package-private test setters; no builder option.
+- Tests: 5 unit tests in `PostgresqlDurableQueuesTest` (real Jdbi on a mocked JDBC connection: throttle after
+  full/partial chunks, single and multi-queue, purge transactions per chunk and atomic in a unit of work) and
+  `PostgresqlDurableQueuesBoundedStatementsIT` (5 tests, about 2.5 s: chunked reset, multi-queue reset, SKIP LOCKED
+  against a held row lock, chunked purge, purge rollback inside a unit of work). Release note §2.21.
+

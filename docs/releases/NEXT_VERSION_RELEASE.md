@@ -32,7 +32,7 @@ remove it, instead of keeping it because nobody can tell._
 - Durable queues (`postgresql-queue`): a handler slower than `message-handling-timeout` is no longer delivered a second
   time beside itself - a claim heartbeat keeps its claim alive, up to a new max claim refresh duration (§3). Opt-in:
   enqueues no longer serialise their commits on `NOTIFY` with `essentials.durable-queues.change-notification=after-commit`
-  (§2.20).
+  (§2.20). The stuck-message reset and `purgeQueue` outside a transaction run in bounded chunks (§2.21).
 - Command handlers: an `AnnotatedCommandHandler` failure is logged at DEBUG, not ERROR - the sender reports it (§1.1.4).
 - CDC: the inbox deletes a row once it is dispatched by default, instead of keeping it until the TTL job (§1.1.5).
 - Spring Boot starters: the tracing and queue metrics interceptors are registered when the Micrometer beans are
@@ -75,6 +75,7 @@ same shard-owned queues** (§1).
    - [2.18 `FailoverRedeliveryPolicy`: an event processor retry budget that outlasts a failover, opt-in (`postgresql-event-store`)](#218-failoverredeliverypolicy-an-event-processor-retry-budget-that-outlasts-a-failover-opt-in-postgresql-event-store)
    - [2.19 Interceptors can replace what they pass on, in every interceptor family (foundation, `reactive`, `postgresql-event-store`, `shared`)](#219-interceptors-can-replace-what-they-pass-on-in-every-interceptor-family-foundation-reactive-postgresql-event-store-shared)
    - [2.20 Durable queues: enqueues can stop serialising their commits on `NOTIFY`, opt-in (`postgresql-queue`, Spring Boot starter)](#220-durable-queues-enqueues-can-stop-serialising-their-commits-on-notify-opt-in-postgresql-queue-spring-boot-starter)
+   - [2.21 Durable queues: the stuck-message reset and `purgeQueue` work in bounded chunks (`postgresql-queue`)](#221-durable-queues-the-stuck-message-reset-and-purgequeue-work-in-bounded-chunks-postgresql-queue)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -213,6 +214,36 @@ letters, delayed messages), and rows inserted with hand-written SQL are not anno
 within the backoff cap (`max-polling-interval`, 2 s by default). Dropping the trigger is a schema change
 (`change-notification-trigger-removal`): with `essentials.schema.mode=validate`, run the emitted script first. No effect
 without a `MultiTableChangeListener`. Uncommitted (`classic_queue_improvements`).
+
+### 2.21 Durable queues: the stuck-message reset and `purgeQueue` work in bounded chunks (`postgresql-queue`)
+
+Two statements of `PostgresqlDurableQueues` had no upper bound on the rows they touched, so a large backlog became one
+long statement holding row locks that the claim and acknowledgement paths of every instance wait for.
+
+- **Stuck-message reset.** The reset that takes back messages whose delivery is older than
+  `messageHandlingTimeout` now takes back at most 1 000 messages per run
+  (`PostgresqlDurableQueues.DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE`), and skips a row another transaction holds (an
+  acknowledgement, or the claim heartbeat refreshing it) instead of waiting for it. A run that takes back a full chunk
+  leaves its once-per-timeout throttle where it was, so the next poll resets the next chunk: a backlog of more than
+  1 000 stuck messages, for example after an instance with many claimed messages dies, is taken back over a few
+  consecutive polls rather than in one statement. Each run logs its own `Took back N message(s) ...` INFO line. When
+  nothing is stuck, nothing changes: still one statement per queue per timeout.
+- **`purgeQueue`.** Called outside a unit of work (or Spring transaction), it now deletes the queue's messages in
+  chunks of at most 1 000 (`DEFAULT_PURGE_QUEUE_CHUNK_SIZE`), each in its own short transaction, until a chunk deletes
+  nothing, and returns the total as before. Only messages queued before the purge started are deleted - judged by
+  their `added_ts`, which the enqueuing instance stamps from its own clock, so clock skew between instances blurs that
+  line by the skew - so messages queued while it runs are kept and the purge ends even while producers keep queueing.
+  It is no longer all-or-nothing: if a chunk fails, the chunks before it stay deleted. Called inside a unit of work,
+  it still joins it and deletes in one statement, atomic with the caller's work - which is how `Inbox`/`Outbox`
+  `deleteAllMessages()` and event-processor resets behave when they run in a transaction.
+  `SingleOperationTransactionDurableQueuesInterceptor` no longer opens a unit of work around `PurgeQueue`;
+  `purgeQueue` manages its transactions itself. A custom `DurableQueuesInterceptor` that intercepts `PurgeQueue` and
+  needs a unit of work must open it itself.
+
+`DurableQueuesSql` keeps `getResetMessagesStuckBeingDeliveredSql()` and
+`getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql()` unchanged but deprecated; the engine uses the new
+`getResetMessagesStuckBeingDelivered[AcrossMultipleQueues]ChunkSql()` and `getPurgeQueueChunkSql()`. Nothing to do on
+upgrade. Uncommitted (`classic_queue_improvements`).
 
 ---
 
