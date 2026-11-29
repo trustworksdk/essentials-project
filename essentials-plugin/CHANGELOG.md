@@ -8,6 +8,10 @@ targets, with a `-N` suffix for plugin-only releases.
 - **Durable-queue references: the `PostgresqlDurableQueues` claim heartbeat** — the foundation, event-store and
   postgresql-queue references say that a slow handler's message is no longer redelivered beside it on PostgreSQL until
   `maxClaimRefreshDuration` (default 10 x `messageHandlingTimeout`). No skill, rule or script changed.
+- **Durable-queue references: the claim heartbeat on MongoDB too** — the springdata-mongo-queue reference documents
+  `MongoDurableQueues.builder().setMaxClaimRefreshDuration(Duration)` (same default and `Duration.ZERO` meaning as on
+  PostgreSQL), and the foundation and event-store references no longer say MongoDB queues have no heartbeat. No skill,
+  rule or script changed.
 - **Durable-queue references: opt-in after-commit change notification** — the postgresql-queue and Spring Boot starter
   references document `QueueChangeNotification.AFTER_COMMIT` / `essentials.durable-queues.change-notification=after-commit`:
   when to enable it (every instance upgraded), what it removes (the notify-lock wait on enqueue commits) and what is

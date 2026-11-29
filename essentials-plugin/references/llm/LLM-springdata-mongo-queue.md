@@ -56,7 +56,8 @@ MongoDurableQueues.builder()
 | Builder setter | Type | Purpose |
 |-------|------|---------|
 | `setMongoTemplate` | `MongoTemplate` | Spring Data MongoDB template. Required |
-| `setMessageHandlingTimeout` | `Duration` | Stuck message timeout. Defaults to `DEFAULT_MESSAGE_HANDLING_TIMEOUT` (30s) |
+| `setMessageHandlingTimeout` | `Duration` | Stuck message timeout: a claim whose `deliveryTimestamp` is older is taken back. Defaults to `DEFAULT_MESSAGE_HANDLING_TIMEOUT` (30s). A live instance refreshes its running handlers' claims (claim heartbeat, every timeout/3, one bulk write, only for handlers in flight that long), so only a dead instance's or a capped handler's claim ages out |
+| `setMaxClaimRefreshDuration` | `Duration` | How long the claim heartbeat keeps a running handler's claim alive. Default 10 × `messageHandlingTimeout`; past it a WARN is logged and the message can be redelivered beside the handler. `Duration.ZERO` = no heartbeat. `messageHandlingTimeout()` returns max(timeout, this). Same option and default as `PostgresqlDurableQueues` |
 | `setSharedQueueCollectionName` | `String` | Collection name (⚠️ [injection risk](#security)) |
 | `setQueuePollingOptimizerFactory` | `Function<ConsumeFromQueue, QueuePollingOptimizer>` | Custom optimizer |
 | `setUnitOfWorkFactory` | `SpringMongoTransactionAwareUnitOfWorkFactory` | Optional; handle each message in a `UnitOfWork` - see [Transactions](#transactions) |

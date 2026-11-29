@@ -14,12 +14,12 @@
  * limitations under the License.
  */
 
-package dk.trustworks.essentials.components.queue.postgresql;
+package dk.trustworks.essentials.components.foundation.messaging.queue;
 
-import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import org.junit.jupiter.api.Test;
 
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -46,6 +46,7 @@ class ClaimHeartbeatTest {
                                                                                    },
                                                                                    nanos::get,
                                                                                    () -> Instant.ofEpochSecond(nanos.get() / 1_000_000_000L, nanos.get() % 1_000_000_000L),
+                                                                                   ChronoUnit.MICROS,
                                                                                    "test");
 
     @Test
@@ -117,7 +118,7 @@ class ClaimHeartbeatTest {
 
     @Test
     void a_disabled_heartbeat_tracks_nothing() {
-        var disabled = new ClaimHeartbeat(INTERVAL, Duration.ZERO, (claims, now) -> Set.of(), nanos::get, Instant::now, "off");
+        var disabled = new ClaimHeartbeat(INTERVAL, Duration.ZERO, (claims, now) -> Set.of(), nanos::get, Instant::now, ChronoUnit.MICROS, "off");
         disabled.track(message("1"));
 
         assertThat(disabled.trackedCount()).isZero();

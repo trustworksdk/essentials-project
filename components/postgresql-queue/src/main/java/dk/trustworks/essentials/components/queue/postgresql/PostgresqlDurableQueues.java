@@ -34,6 +34,7 @@ import org.slf4j.*;
 
 import java.sql.*;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.*;
@@ -905,10 +906,10 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      * The default of {@link PostgresqlDurableQueuesBuilder#setMaxClaimRefreshDuration(Duration)}: how many
      * {@code messageHandlingTimeout}s a running handler's claim is kept alive by the claim heartbeat
      */
-    public static final int DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER = 10;
+    public static final int DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER = ClaimHeartbeat.DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER;
 
     static Duration defaultMaxClaimRefreshDuration(Duration messageHandlingTimeout) {
-        return messageHandlingTimeout.multipliedBy(DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER);
+        return ClaimHeartbeat.defaultMaxRefreshDuration(messageHandlingTimeout);
     }
 
     /**
@@ -921,15 +922,14 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         requireNonNull(maxClaimRefreshDuration, "No maxClaimRefreshDuration provided");
         requireFalse(maxClaimRefreshDuration.isNegative(), "maxClaimRefreshDuration must not be negative");
         requireFalse(started, "The claim heartbeat cannot be configured while PostgresqlDurableQueues is started");
-        var timeout  = Duration.ofMillis(messageHandlingTimeoutMs);
-        var interval = Duration.ofMillis(Math.max(1, messageHandlingTimeoutMs / 3));
-        claimHeartbeat = new ClaimHeartbeat(interval,
-                                            maxClaimRefreshDuration,
-                                            this::refreshClaims,
-                                            System::nanoTime,
-                                            Instant::now,
-                                            "DurableQueues-" + sharedQueueTableName + "-ClaimHeartbeat");
-        messageHandlingTimeout = Optional.of(maxClaimRefreshDuration.compareTo(timeout) > 0 ? maxClaimRefreshDuration : timeout);
+        var timeout = Duration.ofMillis(messageHandlingTimeoutMs);
+        // delivery_ts is a timestamptz: microsecond precision
+        claimHeartbeat = ClaimHeartbeat.forMessageHandlingTimeout(timeout,
+                                                                  maxClaimRefreshDuration,
+                                                                  this::refreshClaims,
+                                                                  ChronoUnit.MICROS,
+                                                                  "DurableQueues-" + sharedQueueTableName + "-ClaimHeartbeat");
+        messageHandlingTimeout = Optional.of(ClaimHeartbeat.effectiveMessageHandlingTimeout(timeout, maxClaimRefreshDuration));
     }
 
     /**

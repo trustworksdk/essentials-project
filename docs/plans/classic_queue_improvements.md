@@ -261,6 +261,16 @@ and only for messages that have been in flight longer than that interval, so fas
 nothing. The refresh is fenced on the claim it refreshes, and a handler that runs past a cap stops
 being refreshed and is logged at WARN, so a hung handler is still taken back eventually.
 
+Mongo queue (2026-11-29): `MongoDurableQueues` had the same bug - `deliveryTimestamp` was only set on claim.
+`MongoDurableQueuesSlowHandlerIT` (1 s timeout, 3 s handler; unordered, and ordered across two instances - the Mongo
+queue has no centralized fetcher) reproduced it: the same message reached a second handler about 1 s in with
+`redeliveryAttempts` 1, and the ordered key ran on two instances at once. The heartbeat core moved to foundation as
+`ClaimHeartbeat` (pluggable `Refresher`, timestamp precision per database: micros for PostgreSQL, millis for BSON), so
+both queues share tracking, due-selection, cap and scheduling. The Mongo refresher is one unordered bulk write of
+`updateOne`s, each filtered on `id`, `isBeingDelivered = true` and the exact `deliveryTimestamp` last written; when
+not every claim matched, one query finds which did. Same builder option (`setMaxClaimRefreshDuration`, default
+10x the timeout, `ZERO` disables) and the same `messageHandlingTimeout()` result as PostgreSQL.
+
 ### Step 1 compatibility decision - 2026-11-28
 
 Option 3 changes no Java signature, but it changes behaviour that users can observe:

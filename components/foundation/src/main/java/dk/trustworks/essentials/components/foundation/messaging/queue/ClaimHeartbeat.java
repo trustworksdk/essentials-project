@@ -14,15 +14,14 @@
  * limitations under the License.
  */
 
-package dk.trustworks.essentials.components.queue.postgresql;
+package dk.trustworks.essentials.components.foundation.messaging.queue;
 
 import dk.trustworks.essentials.components.foundation.IOExceptionUtil;
-import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.shared.concurrent.ThreadFactoryBuilder;
 import org.slf4j.*;
 
 import java.time.*;
-import java.time.temporal.ChronoUnit;
+import java.time.temporal.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.*;
@@ -30,33 +29,42 @@ import java.util.function.*;
 import static dk.trustworks.essentials.shared.FailFast.*;
 
 /**
- * Keeps the claims of the messages this {@link PostgresqlDurableQueues} instance is handling from being taken back as
- * stuck while their handlers still run.
+ * Implementation support for a {@link DurableQueues} that recovers claimed messages by age
+ * ({@code PostgresqlDurableQueues}, {@code MongoDurableQueues}) - not an application API.
  * <p>
- * Recovery of a claimed message is by age: the stuck-message reset takes back any claim whose {@code delivery_ts} is
- * older than {@code messageHandlingTimeout}. Without a refresh, a handler that runs longer than that on a live instance
- * gets its message delivered a second time beside it. This class remembers each message the instance has claimed and
- * not yet finished with (acknowledged, retried, dead-lettered, released or deleted), and on every {@link #interval}
- * sets {@code delivery_ts} to now, in one statement, for those that have gone {@link #interval} without a write - so
- * a handler faster than the interval costs no database write at all.
+ * Keeps the claims of the messages one queue instance is handling from being taken back as stuck while their handlers
+ * still run. Recovery of a claimed message is by age: the stuck-message reset takes back any claim whose delivery
+ * timestamp is older than {@code messageHandlingTimeout}. Without a refresh, a handler that runs longer than that on a
+ * live instance gets its message delivered a second time beside it. This class remembers each message the instance has
+ * claimed and not yet finished with (acknowledged, retried, dead-lettered, released or deleted), and on every
+ * {@link #interval()} asks the {@link Refresher} to set the delivery timestamp to now, in one batched write, for those
+ * that have gone {@link #interval()} without a write - so a handler faster than the interval costs no database write
+ * at all. Tracking is in memory only: {@link #track(QueuedMessage)} and {@link #release(QueueEntryId)} are a map put
+ * and remove.
  * <p>
- * The refresh is fenced: a row is only updated while it is still being delivered with the {@code delivery_ts} this
- * instance last wrote, so it never extends a claim another instance has taken since. A message the refresh does not
- * find any more is forgotten. After {@link #maxRefreshDuration} a message is no longer refreshed and a WARN is logged
- * once, so a handler that hangs is still taken back by the reset.
+ * The refresh must be fenced by the {@link Refresher}: a message is only updated while it is still being delivered with
+ * the delivery timestamp this instance last wrote, so it never extends a claim another instance has taken since. A
+ * message the refresh does not find any more is forgotten. After {@link #maxRefreshDuration()} a message is no longer
+ * refreshed and a WARN is logged once, so a handler that hangs is still taken back by the reset.
  */
-final class ClaimHeartbeat {
+public final class ClaimHeartbeat {
     private static final Logger log = LoggerFactory.getLogger(ClaimHeartbeat.class);
 
     /**
-     * Writes the heartbeat: for each claim, set {@code delivery_ts} to {@code now} where the row is still being
-     * delivered with the given {@code delivery_ts}
+     * How many {@code messageHandlingTimeout}s a running handler's claim is kept alive by default
+     * ({@code setMaxClaimRefreshDuration} on the queue builders)
+     */
+    public static final int DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER = 10;
+
+    /**
+     * Writes the heartbeat: for each claim, set the delivery timestamp to {@code now} where the message is still being
+     * delivered with the given delivery timestamp
      */
     @FunctionalInterface
-    interface Refresher {
+    public interface Refresher {
         /**
-         * @param claims the claims to refresh - id to the {@code delivery_ts} this instance last wrote
-         * @param now    the new {@code delivery_ts}, truncated to the database's precision (microseconds)
+         * @param claims the claims to refresh - id to the delivery timestamp this instance last wrote
+         * @param now    the new delivery timestamp, truncated to the database's precision
          * @return the ids that were refreshed; a claim left out is no longer held by this instance
          */
         Set<QueueEntryId> refresh(Map<QueueEntryId, Instant> claims, Instant now);
@@ -82,8 +90,59 @@ final class ClaimHeartbeat {
     private final Refresher                          refresher;
     private final LongSupplier                       nanoClock;
     private final Supplier<Instant>                  clock;
+    private final TemporalUnit                       precision;
     private final String                             threadName;
     private       ScheduledExecutorService           executor;
+
+    /**
+     * The default max refresh duration: {@link #DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER} x the timeout
+     *
+     * @param messageHandlingTimeout the queue's message-handling timeout
+     * @return the default max refresh duration
+     */
+    public static Duration defaultMaxRefreshDuration(Duration messageHandlingTimeout) {
+        return requireNonNull(messageHandlingTimeout, "No messageHandlingTimeout provided").multipliedBy(DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER);
+    }
+
+    /**
+     * What a queue reports as {@link DurableQueues#messageHandlingTimeout()} with this heartbeat: how long a handler may
+     * run before its message may be delivered again beside it - the larger of the timeout and the max refresh duration
+     *
+     * @param messageHandlingTimeout the queue's message-handling timeout
+     * @param maxRefreshDuration     the max refresh duration ({@link Duration#ZERO} when the heartbeat is disabled)
+     * @return the larger of the two
+     */
+    public static Duration effectiveMessageHandlingTimeout(Duration messageHandlingTimeout, Duration maxRefreshDuration) {
+        return maxRefreshDuration.compareTo(messageHandlingTimeout) > 0 ? maxRefreshDuration : messageHandlingTimeout;
+    }
+
+    /**
+     * A heartbeat for a queue with the given message-handling timeout: it runs, and refreshes a claim that has gone
+     * that long without a write, every third of the timeout
+     *
+     * @param messageHandlingTimeout the queue's message-handling timeout
+     * @param maxRefreshDuration     how long after its claim a message stops being refreshed; {@link Duration#ZERO} disables the heartbeat
+     * @param refresher              writes the heartbeat, fenced on the delivery timestamp this instance last wrote
+     * @param precision              the precision the database stores the delivery timestamp with (e.g. {@link ChronoUnit#MICROS}
+     *                               for PostgreSQL, {@link ChronoUnit#MILLIS} for MongoDB), so the value the refresh writes is the
+     *                               value the next refresh fences on
+     * @param threadName             name of the heartbeat thread
+     * @return the heartbeat; {@link #start()} it with the queue
+     */
+    public static ClaimHeartbeat forMessageHandlingTimeout(Duration messageHandlingTimeout,
+                                                           Duration maxRefreshDuration,
+                                                           Refresher refresher,
+                                                           TemporalUnit precision,
+                                                           String threadName) {
+        requireNonNull(messageHandlingTimeout, "No messageHandlingTimeout provided");
+        return new ClaimHeartbeat(Duration.ofMillis(Math.max(1, messageHandlingTimeout.toMillis() / 3)),
+                                  maxRefreshDuration,
+                                  refresher,
+                                  System::nanoTime,
+                                  Instant::now,
+                                  precision,
+                                  threadName);
+    }
 
     /**
      * @param interval           how often the heartbeat runs, and how long a claim may go without a write before it is refreshed
@@ -91,6 +150,7 @@ final class ClaimHeartbeat {
      * @param refresher          writes the heartbeat
      * @param nanoClock          {@link System#nanoTime()}, or a test clock
      * @param clock              {@link Instant#now()}, or a test clock
+     * @param precision          the precision the database stores the delivery timestamp with
      * @param threadName         name of the heartbeat thread
      */
     ClaimHeartbeat(Duration interval,
@@ -98,6 +158,7 @@ final class ClaimHeartbeat {
                    Refresher refresher,
                    LongSupplier nanoClock,
                    Supplier<Instant> clock,
+                   TemporalUnit precision,
                    String threadName) {
         this.interval = requireNonNull(interval, "No interval provided");
         requireTrue(interval.toMillis() > 0, "interval must be at least 1 ms");
@@ -106,36 +167,37 @@ final class ClaimHeartbeat {
         this.refresher = requireNonNull(refresher, "No refresher provided");
         this.nanoClock = requireNonNull(nanoClock, "No nanoClock provided");
         this.clock = requireNonNull(clock, "No clock provided");
+        this.precision = requireNonNull(precision, "No precision provided");
         this.threadName = requireNonNull(threadName, "No threadName provided");
     }
 
-    boolean isEnabled() {
+    public boolean isEnabled() {
         return !maxRefreshDuration.isZero();
     }
 
-    Duration interval() {
+    public Duration interval() {
         return interval;
     }
 
-    Duration maxRefreshDuration() {
+    public Duration maxRefreshDuration() {
         return maxRefreshDuration;
     }
 
     /**
      * Remember a message this instance has just claimed. Cheap: one map put, no database access
      */
-    void track(QueuedMessage claimed) {
+    public void track(QueuedMessage claimed) {
         if (!isEnabled() || claimed == null || !claimed.isBeingDelivered() || claimed.getDeliveryTimestamp() == null) {
             return;
         }
         claims.put(claimed.getId(), new Claim(claimed.getQueueName(), claimed.getDeliveryTimestamp().toInstant(), nanoClock.getAsLong()));
     }
 
-    void track(Optional<QueuedMessage> claimed) {
+    public void track(Optional<QueuedMessage> claimed) {
         claimed.ifPresent(this::track);
     }
 
-    void track(Collection<QueuedMessage> claimed) {
+    public void track(Collection<QueuedMessage> claimed) {
         if (!isEnabled()) {
             return;
         }
@@ -145,21 +207,21 @@ final class ClaimHeartbeat {
     /**
      * Forget a message: its delivery ended (acknowledged, retried, dead-lettered, released or deleted)
      */
-    void release(QueueEntryId queueEntryId) {
+    public void release(QueueEntryId queueEntryId) {
         if (queueEntryId != null) {
             claims.remove(queueEntryId);
         }
     }
 
-    int trackedCount() {
+    public int trackedCount() {
         return claims.size();
     }
 
-    boolean isTracked(QueueEntryId queueEntryId) {
+    public boolean isTracked(QueueEntryId queueEntryId) {
         return claims.containsKey(queueEntryId);
     }
 
-    synchronized void start() {
+    public synchronized void start() {
         if (!isEnabled() || executor != null) {
             return;
         }
@@ -172,7 +234,7 @@ final class ClaimHeartbeat {
                   threadName, interval.toMillis(), maxRefreshDuration.toMillis());
     }
 
-    synchronized void stop() {
+    public synchronized void stop() {
         if (executor != null) {
             executor.shutdownNow();
             try {
@@ -187,7 +249,7 @@ final class ClaimHeartbeat {
         claims.clear();
     }
 
-    synchronized boolean isRunning() {
+    public synchronized boolean isRunning() {
         return executor != null && !executor.isShutdown();
     }
 
@@ -236,7 +298,7 @@ final class ClaimHeartbeat {
             return 0;
         }
 
-        var now      = clock.get().truncatedTo(ChronoUnit.MICROS);
+        var now      = clock.get().truncatedTo(precision);
         var fencedOn = new HashMap<QueueEntryId, Instant>(due.size() * 2);
         due.forEach((id, claim) -> fencedOn.put(id, claim.deliveryTs));
         var refreshed = refresher.refresh(fencedOn, now);
