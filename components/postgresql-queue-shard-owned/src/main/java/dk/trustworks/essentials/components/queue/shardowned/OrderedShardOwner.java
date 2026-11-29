@@ -198,6 +198,20 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
      */
     private final Set<Long>                                                seen                  = new HashSet<>();
     /**
+     * Sequence values a handler thread dead-lettered, each with when the move was recorded, by {@code System.nanoTime()}:
+     * still in {@link #seen} until no read can return the row as it was before the move. A read on the pump thread whose
+     * statement started before then may still return it, and taken out of {@code seen} at once, that row was accepted again
+     * - at exactly its key's blocked {@code key_order}, so taken for the dead letter resurrected - and delivered once more,
+     * counted from 0 because the row was gone. Forgotten by {@link #pumpOnce} once a whole pass has gone by since: every read
+     * a later pass takes in started after the previous pass began. Pump-thread reads only, as in {@code ShardOwner}: rows the
+     * pump itself moves or acknowledges are forgotten at once, between its reads.
+     */
+    private final Map<Long, Long>                                          deadLetteredByHandler = new HashMap<>();
+    /**
+     * When the previous {@link #pumpOnce} began, by {@code System.nanoTime()}. Pump thread only.
+     */
+    private       long                                                     previousPassStartedNanos;
+    /**
      * Keys with a dead letter, and the lowest {@code key_order} it was recorded at. A key never
      * advances past a dead letter: nothing above that value is delivered, and anything that arrives
      * for it is dead-lettered too.
@@ -722,6 +736,7 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         if (shedComplete.get()) {
             return 0;
         }
+        forgetDeadLetteredByHandlers();
         // Taken once, so a batch cannot be applied twice if a pass repeats for any reason.
         var batch = pendingBatch;
         pendingBatch = null;
@@ -818,6 +833,29 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         }
         adjustSweepBackoff(delivered, sweptThisPass);
         return delivered;
+    }
+
+    /**
+     * Take out of {@link #seen} what a handler dead-lettered before the previous pass began: every read this pass and later
+     * ones take in started after that ({@link #deadLetteredByHandler}).
+     */
+    private void forgetDeadLetteredByHandlers() {
+        var passStartedNanos = System.nanoTime();
+        var forgetBefore     = previousPassStartedNanos;
+        previousPassStartedNanos = passStartedNanos;
+        synchronized (stateLock) {
+            if (deadLetteredByHandler.isEmpty()) {
+                return;
+            }
+            var entries = deadLetteredByHandler.entrySet().iterator();
+            while (entries.hasNext()) {
+                var entry = entries.next();
+                if (entry.getValue() - forgetBefore < 0) {
+                    seen.remove(entry.getKey());
+                    entries.remove();
+                }
+            }
+        }
     }
 
     /**
@@ -1102,7 +1140,8 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
                 }
                 synchronized (stateLock) {
                     attemptsBySeq.remove(row.seq());
-                    seen.remove(row.seq());
+                    // Not out of seen yet: a read started before the move may still return the row
+                    deadLetteredByHandler.put(row.seq(), System.nanoTime());
                     // The key stops here. Recorded in memory now and readable from the dead-letter
                     // table for every owner after this one — the row committed above is what makes
                     // the block outlive this process.
@@ -1179,7 +1218,8 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
     private void forgetDeadLettered(long seq) {
         synchronized (stateLock) {
             attemptsBySeq.remove(seq);
-            seen.remove(seq);
+            // On a handler thread, after the charge's move: not out of seen yet, as in onFailure
+            deadLetteredByHandler.put(seq, System.nanoTime());
         }
     }
 
@@ -1370,7 +1410,10 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
      * failure would silently reorder the key.
      */
     private void requeue(String key, long keyOrder, ShardOwnedStorage.OrderedRow row) {
-        seen.remove(row.seq());
+        // Known, not forgotten: it is held again, and a read meeting its row while it is held or in its handler must leave
+        // it alone. Taken out here, such a read queued it behind its own delivery, and a retry that succeeded was
+        // delivered a second time. Forgotten when acknowledged or moved, as any delivered message is.
+        seen.add(row.seq());
         readyByKey.computeIfAbsent(key, ignored -> new TreeMap<>()).put(keyOrder, row);
     }
 
