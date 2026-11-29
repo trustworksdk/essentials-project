@@ -343,3 +343,23 @@ Queues whose new messages are all delayed are not announced; remote consumers fi
   `PostgresqlDurableQueuesBoundedStatementsIT` (5 tests, about 2.5 s: chunked reset, multi-queue reset, SKIP LOCKED
   against a held row lock, chunked purge, purge rollback inside a unit of work). Release note §2.21.
 
+
+### Step 5 measured and dropped - 2026-11-29
+
+`ClassicQueueSoakIT` (perf lab, gated by `-Dbenchmark.run=true`): 600 msgs/s, 200-byte payloads, 20
+consumers, 8 min steady, then a 60 s backlog with the handler at half capacity, then the drain.
+
+| Arm | Avg dead tuples (steady) | Total size after steady | Autovacuum runs | Steady p50 / p99 | Claim scan (steady) |
+|---|---|---|---|---|---|
+| PostgreSQL defaults | 31 562 | 20.4 MB (plateau) | 10 | 13.3 / 25.0 ms | 0.77 ms |
+| Step 5: scale factor 0, threshold 1 000 | 35 512 | 18.9 MB (plateau) | 9 | 13.2 / 24.2 ms | 0.64 ms |
+| Server-wide `autovacuum_naptime = 5s` (reference) | 5 679 | 2.2 MB | 111 | 12.1 / 22.6 ms | 0.16 ms |
+
+- With defaults the table does not grow without bound: it plateaus at about 20 MB (index about 8 MB).
+- The per-table settings change nothing measurable. The table holds about 10 live rows, so the default
+  trigger is already about 50 dead tuples; what limits vacuum is `autovacuum_naptime` (60 s), which
+  only exists server-wide.
+- The claim stays cheap either way (under about 2 ms).
+
+Decision: Step 5 is dropped as a builder option. Lowering `autovacuum_naptime` is an operator setting
+worth mentioning in documentation for very high-throughput queues, not something the library sets.
