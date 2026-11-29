@@ -449,9 +449,10 @@ class ReleaseChargeHandlerReturnTest {
      * Deliver message {@link #SEQ}, as the cursor read does once it has taken a permit.
      */
     private static void deliverUnordered(ShardOwner owner) throws Exception {
-        var deliver = ShardOwner.class.getDeclaredMethod("deliver", ShardOwnedStorage.Row.class);
+        var deliver = ShardOwner.class.getDeclaredMethod("deliver", ShardOwnedStorage.Row.class, long.class);
         deliver.setAccessible(true);
-        assertThat((boolean) deliver.invoke(owner, new ShardOwnedStorage.Row(SEQ, new byte[0], 0))).as("premise: the message is in its handler").isTrue();
+        assertThat((boolean) deliver.invoke(owner, new ShardOwnedStorage.Row(SEQ, new byte[0], 0), System.nanoTime()))
+                .as("premise: the message is in its handler").isTrue();
     }
 
     @SuppressWarnings("unchecked")
