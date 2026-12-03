@@ -40,7 +40,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@link OrderedMessage}, its key) ever in two handlers at once?
  * <p>
  * Recovery of a claimed message is time-based - the stuck-message reset takes back any claim whose {@code delivery_ts}
- * is older than the timeout - and nothing refreshes {@code delivery_ts} while the handler runs.
+ * is older than the timeout - so a running handler's claim must be kept alive by the instance running it (the claim
+ * heartbeat). The heartbeat is opt-in; every instance here turns it on with {@code setMaxClaimRefreshDuration}, and the
+ * guarantee holds only up to that duration: a handler that runs longer is taken back
+ * ({@link #a_handler_running_past_the_max_claim_refresh_duration_is_taken_back()}).
  */
 @Testcontainers
 class PostgresqlDurableQueuesSlowHandlerIT {
@@ -64,6 +67,13 @@ class PostgresqlDurableQueuesSlowHandlerIT {
     private final AtomicInteger                            maxPerMessageId      = new AtomicInteger();
     private final AtomicInteger                            maxPerKey            = new AtomicInteger();
     private final List<String>                             deliveries           = new CopyOnWriteArrayList<>();
+    private final List<Instant>                            deliveredAt          = new CopyOnWriteArrayList<>();
+
+    /**
+     * Per test: how long each handler blocks, and how long the heartbeat keeps a running handler's claim alive
+     */
+    private Duration handlerDuration         = HANDLER_DURATION;
+    private Duration maxClaimRefreshDuration = HANDLING_TIMEOUT.multipliedBy(10);
 
     private JdbiUnitOfWorkFactory unitOfWorkFactory;
 
@@ -116,6 +126,35 @@ class PostgresqlDurableQueuesSlowHandlerIT {
         assertNoConcurrentDelivery(maxPerKey, "the same key");
     }
 
+    /**
+     * {@code maxClaimRefreshDuration} is the heartbeat's safety valve: past it the claim is no longer refreshed, so a
+     * hung handler's message is taken back by the stuck-message reset - delivered again beside the still-running
+     * handler, but no earlier than the cap.
+     */
+    @Test
+    void a_handler_running_past_the_max_claim_refresh_duration_is_taken_back() {
+        maxClaimRefreshDuration = HANDLING_TIMEOUT.multipliedBy(2);
+        handlerDuration = HANDLING_TIMEOUT.multipliedBy(6);
+        var queues = startInstance(false);
+        consumers.add(consume(queues, 2));
+        unitOfWorkFactory.usingUnitOfWork(() -> queues.queueMessage(QUEUE, Message.of("hung")));
+
+        Awaitility.waitAtMost(Duration.ofSeconds(5))
+                  .pollInterval(Duration.ofMillis(10))
+                  .until(() -> !deliveredAt.isEmpty());
+        // Taken back once the last refresh (before the cap) is a timeout old, plus up to one reset interval - well
+        // before the first handler returns
+        Awaitility.waitAtMost(handlerDuration.minus(HANDLING_TIMEOUT))
+                  .pollInterval(Duration.ofMillis(10))
+                  .until(() -> deliveredAt.size() >= 2);
+
+        System.out.printf("%n=== Deliveries ===%n%s%n%n", String.join("\n", deliveries));
+        assertThat(maxPerMessageId.get()).as("taken back while the first handler still runs").isEqualTo(2);
+        assertThat(Duration.between(deliveredAt.get(0), deliveredAt.get(1)))
+                .as("the second delivery came before the max claim refresh duration had passed. Deliveries:%n%s", String.join("\n", deliveries))
+                .isGreaterThanOrEqualTo(maxClaimRefreshDuration);
+    }
+
     private void assertNoConcurrentDelivery(AtomicInteger max, String what) {
         Awaitility.waitAtMost(Duration.ofSeconds(5))
                   .pollInterval(Duration.ofMillis(10))
@@ -134,7 +173,7 @@ class PostgresqlDurableQueuesSlowHandlerIT {
         System.out.printf("%n=== Deliveries (checked for %d ms) ===%n%s%n%n", Duration.between(started, Instant.now()).toMillis(), String.join("\n", deliveries));
         assertThat(max.get())
                 .as("%s in two handlers at once, messageHandlingTimeout %s ms, handler %s ms. Deliveries:%n%s",
-                    what, HANDLING_TIMEOUT.toMillis(), HANDLER_DURATION.toMillis(), String.join("\n", deliveries))
+                    what, HANDLING_TIMEOUT.toMillis(), handlerDuration.toMillis(), String.join("\n", deliveries))
                 .isLessThanOrEqualTo(1);
     }
 
@@ -144,7 +183,7 @@ class PostgresqlDurableQueuesSlowHandlerIT {
                                             .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
                                             .setSharedQueueTableName(QUEUE_TABLE)
                                             .setMessageHandlingTimeout(HANDLING_TIMEOUT)
-                                            .setMaxClaimRefreshDuration(HANDLING_TIMEOUT.multipliedBy(10)) // the claim heartbeat is opt-in
+                                            .setMaxClaimRefreshDuration(maxClaimRefreshDuration) // the claim heartbeat is opt-in
                                             .setUseCentralizedMessageFetcher(centralized)
                                             .setCentralizedMessageFetcherPollingInterval(Duration.ofMillis(20))
                                             .build();
@@ -171,11 +210,12 @@ class PostgresqlDurableQueuesSlowHandlerIT {
         var nowInFlightForKey = inFlightPerKey.computeIfAbsent(key, k -> new AtomicInteger()).incrementAndGet();
         maxPerMessageId.accumulateAndGet(nowInFlightForId, Math::max);
         maxPerKey.accumulateAndGet(nowInFlightForKey, Math::max);
+        deliveredAt.add(Instant.now());
         deliveries.add(String.format("%s instance=%d thread=%s id=%s key=%s payload=%s redeliveryAttempts=%d deliveryTs=%s inFlightForId=%d inFlightForKey=%d",
                                      Instant.now(), instance, Thread.currentThread().getName(), id, key, queued.getPayload(),
                                      queued.getRedeliveryAttempts(), queued.getDeliveryTimestamp(), nowInFlightForId, nowInFlightForKey));
         try {
-            release.await(HANDLER_DURATION.toMillis(), TimeUnit.MILLISECONDS);
+            release.await(handlerDuration.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {

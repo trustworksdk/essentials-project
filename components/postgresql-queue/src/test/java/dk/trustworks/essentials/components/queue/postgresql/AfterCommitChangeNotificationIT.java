@@ -16,6 +16,9 @@
 
 package dk.trustworks.essentials.components.queue.postgresql;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dk.trustworks.essentials.components.foundation.json.EssentialsObjectMappers;
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
@@ -26,6 +29,7 @@ import dk.trustworks.essentials.components.foundation.test.EssentialsTestContain
 import dk.trustworks.essentials.components.foundation.transaction.jdbi.JdbiUnitOfWorkFactory;
 import org.awaitility.Awaitility;
 import org.jdbi.v3.core.Jdbi;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.*;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -169,10 +173,81 @@ class AfterCommitChangeNotificationIT {
         // HARNESS: this instance runs no DDL, so the trigger stays - as after a TABLE_TRIGGER instance re-installed it
         var afterCommit = build(table, QueueChangeNotification.AFTER_COMMIT, SchemaOwnership.HARNESS, null);
         assertThat(afterCommit.isChangeNotificationTriggerInstalled()).isTrue();
-        afterCommit.warnIfChangeNotificationTriggerInstalled();
+        var logger      = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PostgresqlDurableQueues.class);
+        var logAppender = new ListAppender<ILoggingEvent>();
+        logAppender.start();
+        logger.addAppender(logAppender);
+        try {
+            afterCommit.warnIfChangeNotificationTriggerInstalled();
+            // Once per detection, not on every check
+            afterCommit.warnIfChangeNotificationTriggerInstalled();
+        } finally {
+            logger.detachAppender(logAppender);
+        }
+        assertThat(logAppender.list).filteredOn(event -> event.getLevel() == Level.WARN)
+                                    .singleElement()
+                                    .satisfies(event -> assertThat(event.getFormattedMessage()).contains("notify_on_" + table + "_changes"));
 
         build(table, QueueChangeNotification.AFTER_COMMIT, SchemaOwnership.COMPONENT, null);
         assertThat(afterCommit.isChangeNotificationTriggerInstalled()).as("dropped by an AFTER_COMMIT instance that owns the schema").isFalse();
+    }
+
+    /**
+     * Without the trigger, every operation that makes a message deliverable now must hand its queue name to the
+     * notifier itself - not just an enqueue: a retry, a release and a resurrection are announced too.
+     */
+    @Test
+    void a_retry_a_release_and_a_resurrection_are_announced() throws Exception {
+        var table          = "after_commit_operations_queue";
+        var instance       = build(table, QueueChangeNotification.AFTER_COMMIT, SchemaOwnership.COMPONENT, null);
+        var retryQueue     = QueueName.of("RetryQueue");
+        var releaseQueue   = QueueName.of("ReleaseQueue");
+        var resurrectQueue = QueueName.of("ResurrectQueue");
+        instance.start();
+
+        try (var listener = java.sql.DriverManager.getConnection(postgreSQLContainer.getJdbcUrl(), postgreSQLContainer.getUsername(), postgreSQLContainer.getPassword())) {
+            try (var statement = listener.createStatement()) {
+                statement.execute("LISTEN " + ListenNotify.resolveTableChangeChannelName(table));
+            }
+            // Scheduled for later, so the enqueues themselves are not announced
+            var toRetry     = unitOfWorkFactory.withUnitOfWork(() -> instance.queueMessage(retryQueue, Message.of("retry"), Duration.ofMinutes(10)));
+            var toRelease   = unitOfWorkFactory.withUnitOfWork(() -> instance.queueMessage(releaseQueue, Message.of("release"), Duration.ofMinutes(10)));
+            var toResurrect = unitOfWorkFactory.withUnitOfWork(() -> instance.queueMessage(resurrectQueue, Message.of("resurrect"), Duration.ofMinutes(10)));
+            // A release needs a claim: set one directly, as a consumer's claim would (no notification)
+            unitOfWorkFactory.usingUnitOfWork(uow -> uow.handle().createUpdate("UPDATE " + table + " SET is_being_delivered = TRUE, delivery_ts = now() WHERE id = :id")
+                                                       .bind("id", toRelease.toString())
+                                                       .execute());
+            unitOfWorkFactory.usingUnitOfWork(() -> instance.markAsDeadLetterMessage(toResurrect, new RuntimeException("dead")));
+            var payloads = new ArrayList<String>();
+            assertThat(awaitPayloadFor(listener, retryQueue, payloads, Duration.ofMillis(500))).as("nothing announced before the operations").isFalse();
+
+            unitOfWorkFactory.usingUnitOfWork(() -> instance.retryMessage(toRetry, new RuntimeException("retry"), Duration.ZERO));
+            assertThat(awaitPayloadFor(listener, retryQueue, payloads, Duration.ofSeconds(5))).as("retryMessage announced").isTrue();
+
+            unitOfWorkFactory.usingUnitOfWork(() -> assertThat(instance.releaseUndeliveredMessage(toRelease, Duration.ZERO)).isPresent());
+            assertThat(awaitPayloadFor(listener, releaseQueue, payloads, Duration.ofSeconds(5))).as("releaseUndeliveredMessage announced").isTrue();
+
+            unitOfWorkFactory.usingUnitOfWork(() -> assertThat(instance.resurrectDeadLetterMessage(toResurrect, Duration.ZERO)).isPresent());
+            assertThat(awaitPayloadFor(listener, resurrectQueue, payloads, Duration.ofSeconds(5))).as("resurrectDeadLetterMessage announced").isTrue();
+            assertThat(instance.getAfterCommitQueueNotifier().orElseThrow().failedSends()).isZero();
+        }
+    }
+
+    /**
+     * @return whether a notification for {@code queueName} arrived within {@code wait}; every payload read is added to {@code payloads}
+     */
+    private static boolean awaitPayloadFor(java.sql.Connection listener, QueueName queueName, List<String> payloads, Duration wait) throws java.sql.SQLException {
+        var deadline = System.nanoTime() + wait.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (payloads.stream().anyMatch(payload -> payload.contains("\"" + queueName + "\""))) {
+                return true;
+            }
+            var notifications = listener.unwrap(org.postgresql.PGConnection.class).getNotifications(100);
+            if (notifications != null) {
+                Arrays.stream(notifications).forEach(notification -> payloads.add(notification.getParameter()));
+            }
+        }
+        return payloads.stream().anyMatch(payload -> payload.contains("\"" + queueName + "\""));
     }
 
     private PostgresqlDurableQueues build(String table, QueueChangeNotification changeNotification, SchemaOwnership schemaOwnership, QueuePollingOptimizer optimizer) {

@@ -33,8 +33,9 @@ class MongoDurableQueuesTest {
     /**
      * The stuck-message reset takes back claims at least one timeout old and runs at most once per timeout, so a claim
      * made just after a reset is taken back by the one after the next: up to two timeouts unserved. A running handler's
-     * claim is kept alive by the claim heartbeat for ten timeouts (the default max claim refresh duration), so only then
-     * may it be overrun.
+     * message may be overrun after one timeout, unless the opt-in claim heartbeat is enabled
+     * ({@code setMaxClaimRefreshDuration(d)}): then its claim is kept alive for up to {@code d}, and only then may it be
+     * overrun. The heartbeat is off by default.
      */
     @Test
     void a_dead_consumers_message_stays_unserved_for_up_to_two_message_handling_timeouts() {

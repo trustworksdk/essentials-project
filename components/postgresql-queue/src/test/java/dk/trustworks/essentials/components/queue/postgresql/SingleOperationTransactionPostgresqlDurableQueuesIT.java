@@ -53,6 +53,9 @@ abstract class SingleOperationTransactionPostgresqlDurableQueuesIT extends Durab
         return PostgresqlDurableQueues.builder()
                                       .setUnitOfWorkFactory(unitOfWorkFactory)
                                       .setMessageHandlingTimeout(Duration.ofSeconds(5))
+                                      // The claim heartbeat is opt-in: on here, so the timeout test's release() really
+                                      // stands for a dead instance, and the whole suite runs with the heartbeat on
+                                      .setMaxClaimRefreshDuration(Duration.ofSeconds(50))
                                       .setJsonSerializer(jsonSerializer)
                                       .setUseCentralizedMessageFetcher(useCentralizedMessageFetcher())
                                       .build();
@@ -125,8 +128,9 @@ abstract class SingleOperationTransactionPostgresqlDurableQueuesIT extends Durab
         // Confirm the message is marked as being handled
         assertThat(durableQueues.getNextMessageReadyForDelivery(queueName)).isEmpty();
 
-        // When the instance holding the claim is gone: a live instance's claim heartbeat would keep it alive, so stop
-        // refreshing it, as a dead instance would
+        // When the instance holding the claim is gone: this suite turns the claim heartbeat on, so the live instance
+        // keeps the claim alive - stop refreshing it, as a dead instance would
+        assertThat(durableQueues.claimHeartbeat().isTracked(nextMessage.get().getId())).isTrue();
         durableQueues.claimHeartbeat().release(nextMessage.get().getId());
         Thread.sleep(5500);
         // Confirm the message can be acquired again as it has timed out

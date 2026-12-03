@@ -34,7 +34,7 @@ class ClaimHeartbeatTest {
     private static final QueueName QUEUE     = QueueName.of("Q");
     private static final Instant   CLAIMED   = Instant.parse("2026-11-28T10:00:00.123456Z");
 
-    private final AtomicLong                        nanos     = new AtomicLong(1_000_000_000L);
+    private final AtomicLong                        nanos     = new AtomicLong(1_000_000_789L); // a sub-microsecond part, so truncation to micros shows
     private final List<Map<QueueEntryId, Instant>>  calls     = new ArrayList<>();
     private final Set<QueueEntryId>                 stillHeld = new HashSet<>();
     /**
@@ -93,6 +93,8 @@ class ClaimHeartbeatTest {
         // Fenced on the value the previous refresh wrote (micros precision), not on the original claim
         var firstRefresh = calls.get(1).get(a);
         assertThat(firstRefresh).isNotEqualTo(CLAIMED);
+        // The clock read 11 s + 789 ns at the first refresh; the database keeps micros
+        assertThat(firstRefresh).isNotEqualTo(Instant.ofEpochSecond(11, 789)).isEqualTo(Instant.ofEpochSecond(11));
         assertThat(firstRefresh.getNano() % 1_000).isZero();
     }
 

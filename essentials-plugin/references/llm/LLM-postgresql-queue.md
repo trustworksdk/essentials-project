@@ -144,6 +144,13 @@ keeps whatever it committed before returning and is still handed back, so the re
 own partial writes - it must be idempotent across a partial run. A crash before the commit still redelivers, so
 handlers should stay idempotent.
 
+`purgeQueue` is the operation that opens no transaction of its own. Outside a caller's `UnitOfWork` it deletes in
+chunks of `DEFAULT_PURGE_QUEUE_CHUNK_SIZE` (1000) rows, one transaction each, and only messages queued before it
+started - it is not all-or-nothing: a failure part-way leaves the chunks already deleted gone. Inside a caller's
+`UnitOfWork` it is one atomic `DELETE` that commits or rolls back with the caller. The stuck-message reset likewise
+takes back at most `DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE` (1000) messages per run (`FOR UPDATE SKIP LOCKED`, so a
+row another transaction holds is skipped, not waited for); a larger backlog is taken back over the following runs.
+
 An enqueue **outside** any `UnitOfWork` or Spring transaction commits on its own and is not undone by a later
 rollback of the caller's work - e.g. `Outbox.sendMessage` called before the business transaction starts. The first
 enqueue from a call site logs a WARN with its stack trace, for up to 4 call sites per innermost application frame and

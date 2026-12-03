@@ -60,8 +60,9 @@ class PostgresqlDurableQueuesTest {
     /**
      * The stuck-message reset takes back claims at least one timeout old and runs at most once per timeout, so a claim
      * made just after a reset is taken back by the one after the next: up to two timeouts unserved. A handler may
-     * still be overrun after one timeout - unless its instance's claim heartbeat keeps refreshing the claim, which by
-     * default it does for ten timeouts, so that is how long a handler may run before it can be overrun.
+     * still be overrun after one timeout - unless the opt-in claim heartbeat is enabled on its instance
+     * ({@code setMaxClaimRefreshDuration(d)}): then its claim is refreshed for up to {@code d}, and only then may it be
+     * overrun. The heartbeat is off by default.
      */
     @Test
     void a_dead_consumers_message_stays_unserved_for_up_to_two_message_handling_timeouts() {

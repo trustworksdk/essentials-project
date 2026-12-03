@@ -18,6 +18,10 @@ targets, with a `-N` suffix for plugin-only releases.
   when to enable it (every instance upgraded and configured `after-commit`), what it removes (the notify-lock wait on
   enqueue commits), what is lost (per-row `QueueTableNotification`s, wake-ups for hand-inserted rows), and the WARN an
   `AFTER_COMMIT` instance logs when it finds the trigger re-installed. No skill, rule or script changed.
+- **Durable-queue reference: bounded `purgeQueue` and stuck-message reset** — the postgresql-queue reference says that
+  `purgeQueue` outside a unit of work deletes in chunks of 1 000, one transaction each (no longer all-or-nothing; one
+  atomic `DELETE` inside a caller's unit of work), and that the stuck-message reset takes back at most 1 000 messages
+  per run, skipping locked rows. No skill, rule or script changed.
 
 ## 0.61.0-1 — targets Essentials 0.61.0
 

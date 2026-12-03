@@ -725,7 +725,11 @@ class ClassicQueueCostIT {
                 "FROM generate_series(1, 200) g");
         execute("VACUUM ANALYZE " + RESET_TABLE);
 
-        var sql = new DurableQueuesSql(RESET_TABLE).getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql()
+        // The bounded statement the engine runs: one chunk of DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE rows, FOR UPDATE SKIP
+        // LOCKED. The numbers recorded in docs/plans/classic_queue_improvements.md before 07274ed6d measured the old,
+        // unbounded UPDATE (getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql, now deprecated)
+        var sql = new DurableQueuesSql(RESET_TABLE).getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesChunkSql()
+                                                   .replace(":limit", String.valueOf(PostgresqlDurableQueues.DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE))
                                                    .replace(":now", "now()")
                                                    .replace(":error", "'Handler Processing of the Message was determined to have Timed Out'")
                                                    .replace(":threshold", "now() - interval '30 seconds'")

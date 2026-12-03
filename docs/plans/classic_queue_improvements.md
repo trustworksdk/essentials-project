@@ -192,7 +192,10 @@ What the numbers show:
   before drawing anything from it.
 
 **Step 3, stuck-message reset** (100 000 ready, 2 000 dead letters, 200 stuck rows, 3 queues, 43 MB
-table; `EXPLAIN (ANALYZE, BUFFERS)` in a rolled-back transaction):
+table; `EXPLAIN (ANALYZE, BUFFERS)` in a rolled-back transaction). These numbers were measured against the old,
+unbounded `UPDATE` (`getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql`), before step 4 replaced it with the
+chunked `FOR UPDATE SKIP LOCKED` statement; `ClassicQueueCostIT` now measures the chunked statement, and the table
+has not been re-measured:
 
 | | Plan | Buffer hits (scan) | Median time |
 |---|---|---|---|
@@ -268,8 +271,11 @@ queue has no centralized fetcher) reproduced it: the same message reached a seco
 `ClaimHeartbeat` (pluggable `Refresher`, timestamp precision per database: micros for PostgreSQL, millis for BSON), so
 both queues share tracking, due-selection, cap and scheduling. The Mongo refresher is one unordered bulk write of
 `updateOne`s, each filtered on `id`, `isBeingDelivered = true` and the exact `deliveryTimestamp` last written; when
-not every claim matched, one query finds which did. Same builder option (`setMaxClaimRefreshDuration`, default
-10x the timeout, `ZERO` disables) and the same `messageHandlingTimeout()` result as PostgreSQL.
+not every claim matched, one query finds which did. Same builder option (`setMaxClaimRefreshDuration`, opt-in:
+default `null` = off, `ZERO` also off, e.g. 10x the timeout to enable) and the same `messageHandlingTimeout()` result
+as PostgreSQL. (2026-12-03: the default was first 10x the timeout; 38396c863 made the heartbeat opt-in on both
+queues, because on PostgreSQL it holds a pool connection of its own and an upgrade must not change pool sizing or
+delivery timing unasked.)
 
 ### Step 1 compatibility decision - 2026-11-28
 
@@ -327,14 +333,15 @@ Queues whose new messages are all delayed are not announced; remote consumers fi
   `is_being_delivered = FALSE` and refreshes nothing (it is fenced). One chunk per run (default 1 000,
   `DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE`), because the reset runs inside the poll's unit of work and a loop would not
   shorten it. A full chunk leaves `lastResetStuckMessagesCheckTimestamps` untouched, so the next poll runs the next
-  chunk; when nothing is stuck the cost is unchanged (one statement per queue per timeout).
+  chunk; when nothing is stuck the cost is unchanged (one statement per queue per timeout). The old reset SQL
+  methods are kept unchanged and deprecated; the engine uses new `*ChunkSql()` methods.
 - **`purgeQueue`**: outside a caller's unit of work (`TransactionProbe.isUnitOfWorkActive`), chunks of 1 000
   (`DEFAULT_PURGE_QUEUE_CHUNK_SIZE`) by primary key, each in its own unit of work, until a chunk deletes nothing (not
   "fewer than the chunk size": an acknowledgement in between shrinks a chunk too); the chunk delete waits on locked
   rows like the old one did, and only deletes rows with `added_ts <= purgeStartedAt` (engine `Instant.now()`, the clock
   that stamps `added_ts`), so messages queued during the purge are kept and the loop ends under a busy producer.
-  The old reset SQL methods are kept unchanged and deprecated; the engine uses new `*ChunkSql()` methods. Inside a caller's unit of work it stays one atomic `DELETE`, so Inbox/Outbox
-  `deleteAllMessages()` and event-processor resets keep their atomicity when run in a transaction.
+  Inside a caller's unit of work it stays one atomic `DELETE`, so Inbox/Outbox `deleteAllMessages()` and
+  event-processor resets keep their atomicity when run in a transaction.
   `SingleOperationTransactionDurableQueuesInterceptor` no longer wraps `PurgeQueue` in a unit of work - otherwise the
   chunks would share one transaction again.
 - Chunk sizes are constants with package-private test setters; no builder option.

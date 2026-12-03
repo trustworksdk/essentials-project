@@ -40,14 +40,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The claim heartbeat writes through the same connection pool as the handlers it protects (review finding F-010), so
  * it holds a connection of its own, taken when the queues start, instead of asking the pool on every refresh.
  * <p>
- * Instance A runs {@link #HANDLERS} parallel consumers on a pool with one connection per handler plus the one its
- * {@code MultiTableChangeListener} keeps for {@code LISTEN}. Every handler runs well
- * above {@code messageHandlingTimeout}, and - not being a {@code UnitOfWorkBoundaryOwningQueuedMessageHandler} - holds
- * a pool connection for its whole run. Instance B shares the table on its own, unpooled connections and consumes the
- * same queue, so its stuck-message reset takes back any of A's claims the heartbeat did not refresh in time, and B's
- * handler then counts the second delivery.
+ * Instance A runs on a pool sized for what it needs with the heartbeat on ({@link #POOL_SIZE}): one connection per
+ * slow handler ({@link #HANDLERS}), the one its {@code MultiTableChangeListener} keeps for {@code LISTEN}, and the
+ * heartbeat's own. It gets one more consumer thread and message than it has handler connections, so every pool
+ * connection beside the listener's is wanted by a handler - the load under which the heartbeat, when it still asked
+ * the pool on every refresh, waited behind the handlers until their claims were older than the timeout. Every handler
+ * runs well above {@code messageHandlingTimeout}, and - not being a {@code UnitOfWorkBoundaryOwningQueuedMessageHandler}
+ * - holds a pool connection for its whole run. Instance B shares the table on its own, unpooled connections and
+ * consumes the same queue, so its stuck-message reset takes back any of A's claims the heartbeat did not refresh in
+ * time, and B's handler then counts the second delivery. B also takes the message A has no free connection for.
  * <p>
- * The control runs the same load on a pool with headroom for the heartbeat.
+ * The control runs the same load on a pool with room to spare.
  */
 @Testcontainers
 class PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT {
@@ -55,10 +58,17 @@ class PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT {
     private static final QueueName QUEUE            = QueueName.of("HeartbeatPoolQueue");
     private static final Duration  HANDLING_TIMEOUT = Duration.ofSeconds(1);
     /**
-     * How long each handler on instance A blocks: four timeouts, so an unrefreshed claim is taken back several times over
+     * How many slow handlers instance A's pool has a connection for
      */
-    private static final Duration  HANDLER_DURATION = HANDLING_TIMEOUT.multipliedBy(4);
     private static final int       HANDLERS         = 3;
+    /**
+     * Instance A's pool: a connection per handler, plus the listener's and the claim heartbeat's
+     */
+    private static final int       POOL_SIZE        = HANDLERS + 2;
+    /**
+     * Instance A's connections carry this {@code application_name}, so the heartbeat's backend can be found
+     */
+    private static final String    APPLICATION_NAME = "heartbeat-pool-instance-a";
 
     @Container
     private static final PostgreSQLContainer postgreSQLContainer = EssentialsTestContainers.postgres("heartbeat-pool-db");
@@ -72,10 +82,16 @@ class PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT {
     private final AtomicInteger                            maxInFlightPerId       = new AtomicInteger();
     private final List<String>                             deliveries             = new CopyOnWriteArrayList<>();
 
-    private JdbiUnitOfWorkFactory unpooledUnitOfWorkFactory;
-    private HikariDataSource      pool;
-    private ScheduledExecutorService poolSampler;
-    private final List<String>    poolSamples = new CopyOnWriteArrayList<>();
+    private       JdbiUnitOfWorkFactory    unpooledUnitOfWorkFactory;
+    private       HikariDataSource         pool;
+    private       ScheduledExecutorService poolSampler;
+    private final List<String>             poolSamples = new CopyOnWriteArrayList<>();
+
+    /**
+     * Per test: the message-handling timeout. Each handler on instance A blocks four of them, so an unrefreshed claim
+     * is taken back several times over
+     */
+    private Duration handlingTimeout = HANDLING_TIMEOUT;
 
     @BeforeEach
     void setUp() {
@@ -105,23 +121,83 @@ class PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT {
      */
     @Test
     void no_message_is_delivered_twice_when_as_many_slow_handlers_run_as_the_pool_has_connections() {
-        // One connection per handler, plus the one the builder's MultiTableChangeListener keeps for LISTEN
-        runSlowHandlersOnPoolOf(HANDLERS + 1);
-        assertEveryMessageDeliveredOnce();
+        // One consumer thread and message more than A has handler connections: every connection beside the
+        // listener's is wanted by a handler
+        runSlowHandlersOnPoolOf(POOL_SIZE, HANDLERS + 1, () -> {
+        });
+        assertEveryMessageDeliveredOnce(HANDLERS + 1);
     }
 
     @Test
-    void control_no_message_is_delivered_twice_when_the_pool_has_room_for_the_heartbeat() {
-        runSlowHandlersOnPoolOf(HANDLERS + 3);
-        assertEveryMessageDeliveredOnce();
+    void control_no_message_is_delivered_twice_when_the_pool_has_room_to_spare() {
+        runSlowHandlersOnPoolOf(POOL_SIZE + 2, HANDLERS + 1, () -> {
+        });
+        assertEveryMessageDeliveredOnce(HANDLERS + 1);
     }
 
-    private void runSlowHandlersOnPoolOf(int poolSize) {
+    /**
+     * The heartbeat's own connection is lost while the handlers run (its backend is terminated): the failed refresh
+     * gives it back, the next refresh takes a new one from the pool, and the claims are still kept alive - no message
+     * is delivered a second time.
+     * <p>
+     * A timeout of two seconds, not one: the failed refresh costs one heartbeat interval (a third of the timeout), so
+     * the refresh on the new connection comes about two thirds of the timeout after the last successful one.
+     */
+    @Test
+    void the_heartbeat_takes_a_new_connection_after_losing_its_own_and_keeps_the_claims_alive() {
+        handlingTimeout = HANDLING_TIMEOUT.multipliedBy(2);
+        var backends = new int[2];
+        runSlowHandlersOnPoolOf(POOL_SIZE, HANDLERS, () -> {
+            // The heartbeat's first refresh shows which backend is its connection
+            var heartbeatBackend = awaitHeartbeatBackendOtherThan(-1);
+            var terminated = unpooledUnitOfWorkFactory.withUnitOfWork(uow -> uow.handle()
+                                                                                 .createQuery("SELECT pg_terminate_backend(:pid)")
+                                                                                 .bind("pid", heartbeatBackend)
+                                                                                 .mapTo(Boolean.class)
+                                                                                 .one());
+            assertThat(terminated).as("terminated the heartbeat's backend %d", heartbeatBackend).isTrue();
+            backends[0] = heartbeatBackend;
+            backends[1] = awaitHeartbeatBackendOtherThan(heartbeatBackend);
+        });
+        assertThat(backends[1]).as("the heartbeat refreshes on a new connection").isNotEqualTo(backends[0]);
+        assertEveryMessageDeliveredOnce(HANDLERS);
+    }
+
+    private Duration handlerDuration() {
+        return handlingTimeout.multipliedBy(4);
+    }
+
+    /**
+     * @return the pid of an instance A backend whose last statement is the heartbeat's refresh, other than {@code otherThan}
+     */
+    private int awaitHeartbeatBackendOtherThan(int otherThan) {
+        var pid = new AtomicInteger();
+        Awaitility.waitAtMost(handlingTimeout.multipliedBy(2))
+                  .pollInterval(Duration.ofMillis(20))
+                  .until(() -> {
+                      var pids = unpooledUnitOfWorkFactory.withUnitOfWork(uow -> uow.handle()
+                                                                                     .createQuery("SELECT pid FROM pg_stat_activity WHERE application_name = :applicationName " +
+                                                                                                          "AND query LIKE '%unnest(CAST(%' AND pid <> :otherThan")
+                                                                                     .bind("applicationName", APPLICATION_NAME)
+                                                                                     .bind("otherThan", otherThan)
+                                                                                     .mapTo(Integer.class)
+                                                                                     .list());
+                      if (pids.isEmpty()) {
+                          return false;
+                      }
+                      pid.set(pids.getFirst());
+                      return true;
+                  });
+        return pid.get();
+    }
+
+    private void runSlowHandlersOnPoolOf(int poolSize, int slowMessages, Runnable whileTheHandlersRun) {
         var config = new HikariConfig();
         config.setJdbcUrl(postgreSQLContainer.getJdbcUrl());
         config.setUsername(postgreSQLContainer.getUsername());
         config.setPassword(postgreSQLContainer.getPassword());
         config.setMaximumPoolSize(poolSize);
+        config.addDataSourceProperty("ApplicationName", APPLICATION_NAME);
         // Below Hikari's 30 s default only to keep the test short; still far above the handling timeout
         config.setConnectionTimeout(Duration.ofSeconds(10).toMillis());
         pool = new HikariDataSource(config);
@@ -136,45 +212,47 @@ class PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT {
 
         var pooledUnitOfWorkFactory = new JdbiUnitOfWorkFactory(Jdbi.create(pool));
         var a                       = startInstance(pooledUnitOfWorkFactory);
-        consumers.add(consume(a, "A", HANDLERS, HANDLER_DURATION));
+        consumers.add(consume(a, "A", slowMessages, handlerDuration()));
         pooledUnitOfWorkFactory.usingUnitOfWork(() -> {
-            for (var i = 0; i < HANDLERS; i++) {
+            for (var i = 0; i < slowMessages; i++) {
                 a.queueMessage(QUEUE, Message.of("slow-" + i));
             }
         });
+        // At least the HANDLERS that A has connections for
         Awaitility.waitAtMost(Duration.ofSeconds(5))
                   .pollInterval(Duration.ofMillis(10))
                   .until(() -> deliveries.size() >= HANDLERS);
 
-        // Only now, so every message was first claimed by A
+        // Only now, so every message A had a connection for was first claimed by A
         var b = startInstance(unpooledUnitOfWorkFactory);
-        consumers.add(consume(b, "B", HANDLERS, Duration.ZERO));
+        consumers.add(consume(b, "B", slowMessages, Duration.ZERO));
 
-        // Past A's handlers finishing, so every take-back B could do has been done
         var started = Instant.now();
+        whileTheHandlersRun.run();
+        // Past A's handlers finishing, so every take-back B could do has been done
         try {
             Awaitility.await()
-                      .during(HANDLER_DURATION.plus(HANDLING_TIMEOUT))
-                      .atMost(HANDLER_DURATION.plus(HANDLING_TIMEOUT).plusSeconds(1))
+                      .during(handlerDuration().plus(handlingTimeout))
+                      .atMost(handlerDuration().plus(handlingTimeout).plusSeconds(1))
                       .pollInterval(Duration.ofMillis(20))
-                      .until(() -> deliveries.size() == HANDLERS);
+                      .until(() -> deliveries.size() == slowMessages);
         } catch (org.awaitility.core.ConditionTimeoutException e) {
             // fall through to the assertion, which carries the evidence
         }
-        System.out.printf("%n=== Deliveries, pool %d, %d handlers (checked for %d ms) ===%n%s%n%n",
-                          poolSize, HANDLERS, Duration.between(started, Instant.now()).toMillis(), String.join("\n", deliveries));
+        System.out.printf("%n=== Deliveries, pool %d, %d messages (checked for %d ms) ===%n%s%n%n",
+                          poolSize, slowMessages, Duration.between(started, Instant.now()).toMillis(), String.join("\n", deliveries));
         System.out.printf("=== Pool samples ===%n%s%n%n", String.join("\n", poolSamples));
     }
 
-    private void assertEveryMessageDeliveredOnce() {
+    private void assertEveryMessageDeliveredOnce(int messages) {
         assertThat(deliveriesPerMessageId.values().stream().mapToInt(AtomicInteger::get).max().orElse(0))
                 .as("a message delivered more than once, messageHandlingTimeout %s ms, handler %s ms. Deliveries:%n%s",
-                    HANDLING_TIMEOUT.toMillis(), HANDLER_DURATION.toMillis(), String.join("\n", deliveries))
+                    handlingTimeout.toMillis(), handlerDuration().toMillis(), String.join("\n", deliveries))
                 .isEqualTo(1);
         assertThat(maxInFlightPerId.get())
                 .as("a message in two handlers at once. Deliveries:%n%s", String.join("\n", deliveries))
                 .isEqualTo(1);
-        assertThat(deliveriesPerMessageId).hasSize(HANDLERS);
+        assertThat(deliveriesPerMessageId).hasSize(messages);
     }
 
     private PostgresqlDurableQueues startInstance(JdbiUnitOfWorkFactory unitOfWorkFactory) {
@@ -182,8 +260,8 @@ class PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT {
                                             .setUnitOfWorkFactory(unitOfWorkFactory)
                                             .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
                                             .setSharedQueueTableName(QUEUE_TABLE)
-                                            .setMessageHandlingTimeout(HANDLING_TIMEOUT)
-                                            .setMaxClaimRefreshDuration(HANDLING_TIMEOUT.multipliedBy(10)) // the claim heartbeat is opt-in
+                                            .setMessageHandlingTimeout(handlingTimeout)
+                                            .setMaxClaimRefreshDuration(handlingTimeout.multipliedBy(10)) // the claim heartbeat is opt-in
                                             .setUseCentralizedMessageFetcher(false)
                                             .build();
         instances.add(queues);

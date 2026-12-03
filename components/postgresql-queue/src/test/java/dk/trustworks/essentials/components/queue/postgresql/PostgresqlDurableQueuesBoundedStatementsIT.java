@@ -113,8 +113,14 @@ class PostgresqlDurableQueuesBoundedStatementsIT {
         queueMessages(QUEUE, MESSAGES);
 
         var uow = unitOfWorkFactory.getOrCreateNewUnitOfWork();
-        assertThat(durableQueues.purgeQueue(QUEUE)).isEqualTo(MESSAGES);
-        uow.rollback();
+        int purged;
+        try {
+            purged = durableQueues.purgeQueue(QUEUE);
+        } finally {
+            // Never left bound to the test thread, whatever purgeQueue did
+            uow.rollback();
+        }
+        assertThat(purged).isEqualTo(MESSAGES);
 
         assertThat(durableQueues.getTotalMessagesQueuedFor(QUEUE)).isEqualTo(MESSAGES);
     }
@@ -156,6 +162,8 @@ class PostgresqlDurableQueuesBoundedStatementsIT {
      * is skipped, not waited for
      */
     @Test
+    // A reset that waited for the lock would wait forever: the lock is held by this very thread. Fail instead of hanging
+    @Timeout(value = 10, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     void a_stuck_message_reset_skips_a_row_another_transaction_holds() {
         queueMessages(QUEUE, 3);
         markAllAsStuck(QUEUE);
