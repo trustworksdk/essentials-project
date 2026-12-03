@@ -36,9 +36,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * A queue that holds no ordered message stops running the ordered claim on each poll ({@link OrderedClaimSkip}), and
  * an ordered message still reaches its consumer: at once when this node queued or resurrected it, within the re-check
  * interval when another node queued it.
+ * <p>
+ * Run for both claim paths: {@link CentralizedOrderedClaimSkipIT} (the centralized message fetcher's multi-queue
+ * poll) and {@link TraditionalOrderedClaimSkipIT} (each consumer polling its queue on its own parallel threads).
  */
 @Testcontainers
-class OrderedClaimSkipIT {
+abstract class OrderedClaimSkipIT {
     private static final String    QUEUE_TABLE = "ordered_claim_skip_queue";
     private static final QueueName QUEUE       = QueueName.of("OrderedClaimSkipQueue");
 
@@ -51,6 +54,11 @@ class OrderedClaimSkipIT {
     private PostgresqlDurableQueues        otherNode;
     private DurableQueueConsumer           consumer;
     private final CopyOnWriteArrayList<Object> received = new CopyOnWriteArrayList<>();
+
+    /**
+     * @return true to poll through the centralized message fetcher, false for per-consumer (traditional) polling
+     */
+    protected abstract boolean useCentralizedMessageFetcher();
 
     @BeforeEach
     void setUp() {
@@ -165,11 +173,12 @@ class OrderedClaimSkipIT {
         return new JdbiUnitOfWorkFactory(Jdbi.create(postgreSQLContainer.getJdbcUrl(), postgreSQLContainer.getUsername(), postgreSQLContainer.getPassword()));
     }
 
-    private static PostgresqlDurableQueues node(JdbiUnitOfWorkFactory unitOfWorkFactory) {
+    private PostgresqlDurableQueues node(JdbiUnitOfWorkFactory unitOfWorkFactory) {
         var node = PostgresqlDurableQueues.builder()
                                           .setUnitOfWorkFactory(unitOfWorkFactory)
                                           .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
                                           .setSharedQueueTableName(QUEUE_TABLE)
+                                          .setUseCentralizedMessageFetcher(useCentralizedMessageFetcher())
                                           .build();
         node.start();
         return node;

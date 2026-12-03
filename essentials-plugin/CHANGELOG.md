@@ -3,6 +3,13 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.0-4 — targets Essentials 0.61.0
+
+- **Durable-queues and Spring Boot starter references: the ordered-claim skip** - a classic PostgreSQL queue that holds
+  no ordered message skips the ordered claim on its polls and re-checks once per
+  `essentials.durable-queues.ordered-claim-skip-recheck-interval` (`setOrderedClaimSkipRecheckInterval(Duration)`,
+  default 1s, `0` disables); an ordered message queued by another node can wait up to one interval longer.
+
 ## 0.61.0-1 — targets Essentials 0.61.0
 
 - **Event-store reference: CDC with `wal2json` on PostgreSQL 17.12 / 18** — such a server needs `wal2json` in

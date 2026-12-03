@@ -194,6 +194,7 @@ essentials.durable-queues.centralized-message-fetcher-polling-interval=20ms
 essentials.durable-queues.centralized-polling-delay-back-off-factor=1.5
 essentials.durable-queues.polling-delay-interval-increment-factor=0.5
 essentials.durable-queues.max-polling-interval=2s
+essentials.durable-queues.ordered-claim-skip-recheck-interval=1s
 essentials.durable-queues.verbose-tracing=false
 essentials.durable-queues.tracing-enabled=true
 essentials.durable-queues.queue-metrics-enabled=true
@@ -208,6 +209,7 @@ essentials.durable-queues.queue-metrics-enabled=true
 | `centralized-polling-delay-back-off-factor` | `1.5` | Backoff factor when no messages found                                       |
 | `polling-delay-interval-increment-factor` | `0.5` | Legacy backoff factor (when not using centralized fetcher)                  |
 | `max-polling-interval` | `2s` | Maximum polling delay                                                       |
+| `ordered-claim-skip-recheck-interval` | `1s` | How often a queue that holds no ordered message checks the table for one again. Until then its polls leave out the ordered claim, saving one database round trip per poll. An ordered message queued, retried or resurrected by this node ends the skip at once; one queued or resurrected by another node (or by plain SQL) can wait up to this interval longer before delivery. `0` turns the skip off |
 | `verbose-tracing` | `false` | Include all operations in traces (not just top-level)                       |
 | `tracing-enabled` | `true` | Register `DurableQueuesMicrometerTracingInterceptor` when Micrometer tracing beans are present |
 | `queue-metrics-enabled` | `true` | Register `DurableQueuesMicrometerInterceptor` when a `MeterRegistry` is present (not the execution-time switch `essentials.metrics.durable-queues.enabled`) |

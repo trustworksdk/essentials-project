@@ -223,6 +223,7 @@ Prefix: `essentials.durable-queues`
 | `centralized-polling-delay-back-off-factor` | `1.5` | Backoff multiplier |
 | `polling-delay-interval-increment-factor` | `0.5` | Legacy (centralized=false) |
 | `max-polling-interval` | `2s` | Max backoff |
+| `ordered-claim-skip-recheck-interval` | `1s` | Classic engine. A queue that holds no ordered message skips the ordered claim on its polls and re-checks the table once per interval. An ordered message queued, retried or resurrected by this node ends the skip at once; one queued or resurrected by another node (or plain SQL) can wait up to one interval longer. `0` disables the skip. Builder: `PostgresqlDurableQueuesBuilder.setOrderedClaimSkipRecheckInterval(Duration)` |
 | `verbose-tracing` | `false` | Include all ops in traces |
 | `tracing-enabled` | `true` | Register `DurableQueuesMicrometerTracingInterceptor` when tracing beans are present |
 | `queue-metrics-enabled` | `true` | Register `DurableQueuesMicrometerInterceptor` when a `MeterRegistry` is present. Not `essentials.metrics.durable-queues.enabled` (execution timing) |

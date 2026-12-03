@@ -183,7 +183,8 @@ final class ShardOwner implements LeasedOwner {
      * refuses it from such a read. Delivered, it went to the handler again: the backoff skipped, or, after its dead letter,
      * counted from 0 because the row was gone. The memory retry and the row's {@code visible_at} come due together, so a
      * pass that dispatched the retry and then swept from the head hit it. Only reads need this: an acknowledgement flush
-     * runs on the pump thread, between them. Pruned as each pass begins to read: an older entry can refuse nothing.
+     * runs on the pump thread, between them. Pruned on every pass - as it begins to read, or as it returns early on a
+     * saturated dispatch or after local hand-offs: an older entry can refuse nothing.
      */
     private final Map<Long, Long>          failureRecordedAtNanos = new HashMap<>();
     /**
@@ -584,7 +585,9 @@ final class ShardOwner implements LeasedOwner {
         // Nothing useful to read with no budget to dispatch into: the rows would only be re-read.
         // Acknowledgements still have to go out, or the shard would never retire what it finished.
         if (dispatch.saturated()) {
-            maybeFlush(connection, System.nanoTime());
+            var now = System.nanoTime();
+            pruneFailureRecords(now);
+            maybeFlush(connection, now);
             return 0;
         }
         var delivered = 0;
@@ -607,6 +610,7 @@ final class ShardOwner implements LeasedOwner {
         // of what the tier is for. When local work was found, process it and come back.
         if (delivered > 0) {
             metrics.readsSkippedByHandoff.increment();
+            pruneFailureRecords(System.nanoTime());
             return delivered;
         }
 
@@ -669,6 +673,19 @@ final class ShardOwner implements LeasedOwner {
         maybeFlush(connection, now);
         adjustSweepBackoff(delivered, sweptThisPass);
         return delivered;
+    }
+
+    /**
+     * Drop the {@link #failureRecordedAtNanos} entries recorded before {@code nowNanos}: every later read starts after
+     * it, so they can refuse nothing. For the passes that return before the cursor read, which prunes on its own - without
+     * this, a shard kept saturated or fed by hand-offs while its handlers fail kept one entry per failure
+     */
+    private void pruneFailureRecords(long nowNanos) {
+        synchronized (stateLock) {
+            if (!failureRecordedAtNanos.isEmpty()) {
+                failureRecordedAtNanos.values().removeIf(recordedAt -> recordedAt < nowNanos);
+            }
+        }
     }
 
     /**

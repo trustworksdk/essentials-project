@@ -120,7 +120,10 @@ next save of each lock holder then stores its own token.
   at once, and queues that hold ordered messages never skip. To restore the previous behaviour, set
   `PostgresqlDurableQueuesBuilder.setOrderedClaimSkipRecheckInterval(Duration.ZERO)`, or in Spring Boot
   `essentials.durable-queues.ordered-claim-skip-recheck-interval=0`. A shorter interval narrows the extra wait at
-  the cost of one cheap existence check per queue per interval.
+  the cost of one more existence check per queue per interval. That check uses the index on
+  `(queue_name, key, key_order)` and filters out dead letters row by row, so on a queue holding many ordered
+  dead-letter messages and no live ones it reads all of those dead-letter rows - as the ordered claim it replaces did
+  on every poll.
 
 ---
 

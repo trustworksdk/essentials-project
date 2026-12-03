@@ -558,6 +558,28 @@ re-measures the other one now and then. Both statements claim the same messages.
 statement runs under a transaction-local `statement_timeout` of the claim that caused the switch (at least the slow
 threshold), and is cancelled when it runs past it: on stale statistics (below) the head scan took 41 s at 20 000 keys.
 
+### Queues that hold no ordered message
+
+Every poll runs the ordered claim before the unordered one. On a queue that never receives an `OrderedMessage` that
+claim always returns nothing and costs one database round trip per poll. So, when an ordered claim finds nothing, the
+queue checks whether it holds any keyed message outside the dead letter queue (keyed messages being delivered or
+waiting for a retry count). If it holds none, later polls leave the ordered claim out until either:
+
+- this node commits a transaction that queues, retries or resurrects an ordered message on the queue - the skip ends
+  at once and the next poll claims it; or
+- the re-check interval passes - the next poll checks the table again.
+
+The interval is `setOrderedClaimSkipRecheckInterval(Duration)` on `PostgresqlDurableQueuesBuilder` (Spring Boot:
+`essentials.durable-queues.ordered-claim-skip-recheck-interval`), default 1 second; `Duration.ZERO` disables the skip.
+It bounds the extra wait of an ordered message that **another node** (or plain SQL) queues or resurrects on a queue
+that held none: the table-change notification carries no key, so this node only learns of it at the next re-check,
+and the message can be delivered up to one interval later than before. Lower the interval, or set it to zero, when
+that delay matters more than the saved round trip. The check uses `idx_<table>_ordered_msg` on
+`(queue_name, key, key_order)` and filters out dead letters row by row, so on a queue holding many ordered dead-letter
+messages and no live ones it reads all of those rows - at most once per interval, where the ordered claim it replaces
+filtered the same rows on every poll. Applies to both the centralized message fetcher and per-consumer
+polling (`useCentralizedMessageFetcher(false)`).
+
 ## Security
 
 ### ⚠️ Critical: SQL Injection Risk

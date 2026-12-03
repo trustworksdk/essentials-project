@@ -38,6 +38,30 @@ import java.util.concurrent.atomic.AtomicLong;
  * the commit's {@link #orderedMessageMayHaveArrived()} may run before or after the check is recorded. The epoch closes
  * it: the caller reads {@link #epoch()} before the check statement takes its snapshot, a skip is only granted for that
  * epoch, and {@link #shouldSkip(long)} refuses it once the epoch has moved on.
+ * <p>
+ * <b>Threads.</b> One instance per queue is shared, without a lock, by:
+ * <ul>
+ *     <li>the pollers of the queue - the centralized message fetcher's single poll thread, or, with
+ *     {@code useCentralizedMessageFetcher(false)}, each of the queue consumer's parallel polling threads, which can call
+ *     {@link #checked(long, boolean, long, long)}, {@link #orderedMessagesClaimed()} and {@link #shouldSkip(long)}
+ *     concurrently for the same queue;</li>
+ *     <li>the after-commit hook of any transaction that queued, retried or resurrected an ordered message on the queue,
+ *     which calls {@link #orderedMessageMayHaveArrived()}.</li>
+ * </ul>
+ * The fields are updated one after another rather than atomically as a group. That is safe because of two rules:
+ * <ul>
+ *     <li>every grant carries the epoch its caller read before the check statement ran, and {@link #shouldSkip(long)}
+ *     and {@link #skipGranted()} compare it against the live epoch. A local commit increments the epoch before it
+ *     clears {@link #skipping}, so no interleaving lets a skip outlive a local commit: a grant written after the
+ *     increment carries the old epoch and is refused;</li>
+ *     <li>{@link #checked(long, boolean, long, long)} writes {@link #skipping} last, after {@link #skipEpoch} and
+ *     {@link #skipUntilNanos}. A thread that reads {@code skipping == true} therefore also sees the epoch and end time
+ *     of a grant. Writing {@code skipping} first would let a reader pair it with a previous grant's epoch.</li>
+ * </ul>
+ * Two pollers interleaving can still cost or save one existence check, or let one poller's grant overwrite another
+ * poller's {@code skipping = false}. The result is at worst one skip of at most one interval that should not have
+ * started, which only delays a message queued by another node - the same bound the re-check interval already gives
+ * such a message - never one queued by this node.
  */
 final class OrderedClaimSkip {
     private final AtomicLong epoch = new AtomicLong();
@@ -83,8 +107,11 @@ final class OrderedClaimSkip {
     }
 
     /**
-     * @return true when a poll should run the existence check: once the previous skip has expired, or, while not
-     * skipping, at most once per interval after an ordered claim found nothing
+     * Whether an ordered claim that found nothing should be followed by an existence check. Rate-limits those checks
+     * to one per interval. It does not look at an expired skip: {@code PostgresqlDurableQueues.orderedClaimNeeded}
+     * handles that case through {@link #skipGranted()}.
+     *
+     * @return true when no check has run yet, or the last one is at least {@code intervalNanos} old
      */
     boolean checkDue(long nowNanos, long intervalNanos) {
         return !checkedOnce || nowNanos - lastCheckNanos >= intervalNanos;
