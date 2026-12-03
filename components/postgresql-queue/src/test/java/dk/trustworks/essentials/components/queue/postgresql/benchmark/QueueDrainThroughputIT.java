@@ -45,10 +45,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * acknowledgement takes another. With more consumers than connections, handlers queue on the pool, and this
  * reports how many waited, alongside the throughput.
  * <p>
- * Each round drains once per handler executor, alternating: the default platform-thread pool, a pool of
+ * Each round drains once per handler executor: the default platform-thread pool, a pool of
  * {@code parallelConsumers} virtual threads, and one virtual thread per message (plan item D4). Both virtual variants
  * are passed through {@link ConsumeFromQueue#getConsumerExecutorService()}, which exists on every 0.60 release. The pool
  * size can be raised with {@code -Ddrain.poolSize=N} to see the threads' effect once connections stop being the limit.
+ * <p>
+ * To keep position effects out of the comparison, one untimed warm-up drain runs before the measured rounds, the
+ * executor that drains first rotates from round to round, and the {@code handled} table is emptied before every drain.
+ * After every drain the test checks that the executor under test really ran the handlers: every message on a virtual
+ * thread for the virtual variants, none for the platform pool.
  */
 @Testcontainers
 @EnabledIfSystemProperty(named = "benchmark.run", matches = "true")
@@ -92,10 +97,15 @@ class QueueDrainThroughputIT {
 
     @Test
     void drain_through_a_bounded_pool() throws Exception {
-        var results = new ArrayList<String>();
+        // Untimed warm-up: absorbs JIT, connection pool and PostgreSQL warm-up so it does not land on the first measured drain
+        drainOnce(0, HandlerExecutor.PLATFORM_POOL);
+
+        var executors = HandlerExecutor.values();
+        var results   = new ArrayList<String>();
         for (var round = 1; round <= ROUNDS; round++) {
-            for (var executor : HandlerExecutor.values()) {
-                results.add(drainOnce(round, executor));
+            // Rotate which executor drains first, so no variant always runs in the same position
+            for (var i = 0; i < executors.length; i++) {
+                results.add(drainOnce(round, executors[(round - 1 + i) % executors.length]));
             }
         }
         System.out.printf("%n=== Drain %d queues x %,d messages, %d consumers each, pool %d ===%n%s%n%n",
@@ -105,6 +115,8 @@ class QueueDrainThroughputIT {
     private String drainOnce(int round, HandlerExecutor executor) throws Exception {
         consumers.forEach(DurableQueueConsumer::cancel);
         consumers.clear();
+        // Every variant drains against an empty handled table, not the rows the previous drains left behind
+        unitOfWorkFactory.usingUnitOfWork(uow -> uow.handle().execute("TRUNCATE handled"));
         var queueNames = new ArrayList<QueueName>();
         for (var q = 0; q < QUEUES; q++) {
             var queueName = QueueName.of("Drain-" + round + "-" + executor + "-" + q);
@@ -119,6 +131,7 @@ class QueueDrainThroughputIT {
         }
 
         var handled        = new AtomicInteger();
+        var handledVirtual = new LongAdder();
         var maxPending     = new AtomicInteger();
         var pendingSamples = new LongAdder();
         var samples        = new LongAdder();
@@ -141,6 +154,9 @@ class QueueDrainThroughputIT {
                                                                          .setQueueMessageHandler(message -> {
                                                                              unitOfWorkFactory.getRequiredUnitOfWork().handle()
                                                                                               .execute("INSERT INTO handled VALUES (?, ?)", queueName.toString(), message.getPayload().toString());
+                                                                             if (Thread.currentThread().isVirtual()) {
+                                                                                 handledVirtual.increment();
+                                                                             }
                                                                              handled.incrementAndGet();
                                                                          })
                                                                          .build()));
@@ -153,7 +169,11 @@ class QueueDrainThroughputIT {
         sampler.shutdownNow();
 
         assertThat(handled.get()).isEqualTo(total);
-        return String.format("  round %d, %-16s %,6d ms, %,7.0f msg/s, threads awaiting a connection: avg %.1f, max %d",
+        // The measured rows only mean something if the executor under test really ran the handlers
+        assertThat(handledVirtual.sum())
+                .as("handler invocations on a virtual thread for %s", executor)
+                .isEqualTo(executor == HandlerExecutor.PLATFORM_POOL ? 0 : total);
+        return String.format("  round %d, %-18s %,6d ms, %,7.0f msg/s, threads awaiting a connection: avg %.1f, max %d",
                              round, executor + ":", elapsed.toMillis(), total * 1_000d / elapsed.toMillis(),
                              (double) pendingSamples.sum() / Math.max(1, samples.sum()), maxPending.get());
     }

@@ -279,7 +279,7 @@ Shard-owned's `PoolBudget` refuses, at startup, a pool that its pumps would exha
 
 Default the worker pool to virtual threads with a semaphore of `parallelConsumers` permits, as shard-owned does (`ShardRuntime.java:205`). Users can already pass their own executor through `ConsumeFromQueue.consumerExecutorService`, so a benchmark needs no code change. Do D0 and D1 first, so the effect of virtual threads is not hidden behind connection waits. Thread-local unit-of-work state must still work, and it should because each handler runs on its own virtual thread.
 
-**Closed, not built (2026-11-28): no measured gain.** `QueueDrainThroughputIT` now drains once per handler executor in every round, alternating: the default pool of `parallelConsumers` platform threads, a pool of that many virtual threads, and one virtual thread per message (the centralized fetcher's free-slot count is the bound, so no extra semaphore is needed). Each passed through `consumerExecutorService`; 2 queues × 20 000 messages, 32 consumers each, 3 rounds.
+**Closed, not built (2026-11-28): no measured gain.** `QueueDrainThroughputIT` now drains once per handler executor in every round, alternating: the default pool of `parallelConsumers` platform threads, a pool of that many virtual threads, and one virtual thread per message (the centralized fetcher's free-slot count is the bound, so no extra semaphore is needed). The two virtual variants are passed through `consumerExecutorService`; the platform pool is the consumer's own default. 2 queues × 20 000 messages, 32 consumers each, 3 rounds.
 
 | Executor | Pool of 10 connections, msg/s | Pool of 40 connections (`-Ddrain.poolSize=40`), msg/s |
 | --- | --- | --- |
@@ -287,7 +287,13 @@ Default the worker pool to virtual threads with a semaphore of `parallelConsumer
 | Virtual pool | 12 618 / 13 042 / 13 436 | 14 987 / 26 560 / 29 851 |
 | Virtual per task | 12 465 / 13 500 / 13 193 | 28 409 / 28 189 / 13 004 |
 
-With 10 connections the pool is the limit and the three are within about ±4%; the virtual variants only put more threads in the connection queue (average 5–6 waiting against about 1). With 40 connections the platform pool is fastest in the steadier rounds; those drains last 1–3 s, so the spread is noisy, but nothing points to a gain. Handlers here wait on the database, which virtual threads do not make faster. The default stays; an application that wants virtual threads can pass its own executor through `consumerExecutorService`.
+With 10 connections the pool is the limit and the three are within about ±4%; the virtual variants only put more threads in the connection queue (average 5–6 waiting against about 1). With 40 connections the platform pool is fastest in the steadier rounds; those drains last 1–3 s, so the spread is noisy. Handlers here wait on the database, which virtual threads do not make faster.
+
+The conclusion is therefore limited: no gain was observed up to 40 connections. The 40-connection run was still connection-bound, because the benchmark runs 64 handlers at once (2 queues × 32 consumers), each holding a connection for its unit of work while the acknowledgement takes another, so 40 connections are still fewer than the handlers need. Virtual threads were not measured with a pool larger than that, where connections would stop being the limit. The default stays.
+
+The numbers above were recorded when every round ran the executors in the same order, so the platform pool always drained first and absorbed the warm-up. The benchmark has since been changed to run one untimed warm-up drain, rotate which executor drains first in each round, empty the `handled` table before every drain, and assert that the virtual variants really run every handler on a virtual thread (and the platform pool none). It has not been re-run since that change.
+
+An application that wants virtual threads can pass its own executor through `consumerExecutorService`, but only with the centralized message fetcher, which is the default. The centralized fetcher only calls `submit` on that executor and bounds the number of handlers in flight by its own free-slot count, so a per-task virtual-thread executor works there. The traditional `DefaultDurableQueueConsumer` is different: it calls `scheduleAtFixedRate` on the executor to run its poll loop, so a per-task virtual executor, which cannot schedule, would throw, and it would no longer bound parallelism. In both modes the consumer calls `shutdownNow()` on the executor it was given when the consumer stops, so the executor must not be shared with anything that outlives the consumer.
 
 ## Workstream E — Small fixes
 
@@ -350,7 +356,7 @@ The review did find the following. F1–F3 were confirmed by reading the code; t
 | Loop while delivering; signal the poller when a handler finishes | B1 |
 | Backoff that resets on any delivery; deadline from the server-computed next-visible time | C1, C3 |
 | `LATERAL … LIMIT` to force a stable plan | A2 |
-| Virtual-thread handlers behind a semaphore; no unit of work around the handler | D4, D1/D2 |
+| Virtual-thread handlers behind a semaphore; no unit of work around the handler | D1/D2 (D4 closed, no measured gain) |
 | `PoolBudget` startup check | D3 |
 | Batched acknowledgements on the poller's connection | Follow-up to D1. Only for handlers that do not need an atomic acknowledgement. |
 
@@ -360,7 +366,7 @@ The review did find the following. F1–F3 were confirmed by reading the code; t
 2. **Shard-owned correctness:** F1–F4, each with a failing test written first.
 3. **Measurement round:** D0, the C1/C4 statement counts, and the F6/F9/F10 measurements. Record baselines with `scripts/test-timings.sh --csv` and the benchmark suite.
 4. **Throughput:** B1, C1 + C2, then C4.
-5. **Connections:** D1, then D4. D2 stays a spike until D0 shows it is needed.
+5. **Connections:** D1. D4 is closed (no measured gain up to 40 connections; see the D4 note). D2 stays a spike until D0 shows it is needed.
 6. **Harder SQL work:** A2 and A3, and C3.
 
 ## Appendix — stale-statistics reproduction
