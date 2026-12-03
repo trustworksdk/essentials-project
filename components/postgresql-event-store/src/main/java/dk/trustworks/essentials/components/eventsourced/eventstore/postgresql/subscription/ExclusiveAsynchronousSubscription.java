@@ -429,7 +429,7 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
                     aggregateType,
                     subscribeFromAndIncludingGlobalOrder);
             if (!overrideResumePointWhileHoldingTheLock(subscribeFromAndIncludingGlobalOrder)) {
-                log.info("[{}-{}] Cannot reset resume point to fromAndIncluding {} because the underlying lock was lost before the reset was saved",
+                log.info("[{}-{}] Cannot reset resume point to fromAndIncluding {} because the underlying lock was lost, or the reset was not saved, before the reset could be applied",
                          subscriberId,
                          aggregateType,
                          subscribeFromAndIncludingGlobalOrder);
@@ -458,7 +458,9 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
      * The subscriber is disposed first and given the time a lock release gives it to complete, so it does not move the
      * resume point after the reset (a subscriber stopped during a retry holds the resume point at the retried event).
      *
-     * @return false if the lock was lost before the reset could be saved - nothing was reset
+     * @return false if the lock was lost before the reset could be saved, or the repository did not write it (the save failed,
+     * or was refused because a newer fenced lock holder has written the resume point) - nothing was reset, and the subscriber
+     * goes on from where it was
      */
     private boolean overrideResumePointWhileHoldingTheLock(GlobalEventOrder subscribeFromAndIncludingGlobalOrder) {
         synchronized (subscriberLifecycleLock) {
@@ -478,20 +480,46 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
                     Thread.currentThread().interrupt();
                 }
             }
-            overrideResumePoint(subscribeFromAndIncludingGlobalOrder);
-            return true;
+            return overrideResumePoint(subscribeFromAndIncludingGlobalOrder);
         }
     }
 
-    private void overrideResumePoint(GlobalEventOrder subscribeFromAndIncludingGlobalOrder) {
+    /**
+     * Called with {@link #subscriberLifecycleLock} held and the subscriber disposed.
+     *
+     * @return true if the repository wrote the reset; false if it did not - the resume point is then moved back to where it
+     * was and a new subscriber is subscribed from it, so neither the event handler nor the stored resume point sees a reset
+     */
+    private boolean overrideResumePoint(GlobalEventOrder subscribeFromAndIncludingGlobalOrder) {
         requireNonNull(subscribeFromAndIncludingGlobalOrder, "No subscribeFromAndIncludingGlobalOrder value provided");
         // Override resume point
         log.info("[{}-{}] Overriding resume point to start from-and-including-globalOrder {}",
                 subscriberId,
                 aggregateType,
                 subscribeFromAndIncludingGlobalOrder);
-        resumePoint.setResumeFromAndIncluding(subscribeFromAndIncludingGlobalOrder);
-        durableSubscriptionRepository.saveResumePoint(resumePoint);
+        var resumeFromBeforeTheReset = resumePoint.getResumeFromAndIncluding();
+        var reset                    = resumePoint.setResumeFromAndIncluding(subscribeFromAndIncludingGlobalOrder).snapshot();
+        Exception saveFailure = null;
+        try {
+            durableSubscriptionRepository.saveResumePoint(resumePoint);
+        } catch (Exception e) {
+            saveFailure = e;
+        }
+        // The repository reports a failed or refused save only through the resume point: a refused one is marked superseded,
+        // a failed one is logged and left unwritten
+        if (!resumePoint.isWritten(reset)) {
+            log.warn(msg("[{}-{}] Did not reset the resume point to fromAndIncluding {}: the reset was not saved - it failed, or a newer fenced lock holder has written the resume point. " +
+                                 "Nothing was reset; the subscriber goes on from and including globalOrder {}",
+                         subscriberId,
+                         aggregateType,
+                         subscribeFromAndIncludingGlobalOrder,
+                         resumeFromBeforeTheReset),
+                     saveFailure);
+            // A new epoch, so a later save writes this value over a reset the failed save might still have stored
+            resumePoint.setResumeFromAndIncluding(resumeFromBeforeTheReset);
+            subscribeFromResumePoint();
+            return false;
+        }
         // The resume point moved deliberately: a middle of a wide gap awaited below it must not be delivered after the reset
         eventStore.forgetGapMiddlesAwaitedInMemory(subscriberId, aggregateType);
         try {
@@ -504,6 +532,7 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
                             subscribeFromAndIncludingGlobalOrder),
                     e);
         }
+        return true;
     }
 
     @Override

@@ -2536,7 +2536,9 @@ public final class ShardOwnedStorage {
                             + (keepStoredError ? "COALESCE(m.last_error, ?)" : "?")
                             + " FROM " + table + " m WHERE m.queue_id = ? AND m.shard = ? AND m.seq = ?"
                             + (owner != null ? ownedByClause("m") : "")
-                            + " RETURNING last_error")) {
+                            // Only the takeover pass needs to read back what was stored (the row's own error may win);
+                            // every other move stores exactly the error it was given
+                            + (keepStoredError ? " RETURNING last_error" : ""))) {
                 insert.setString(1, lane);
                 insert.setString(2, error);
                 insert.setShort(3, queueId);
@@ -2547,12 +2549,20 @@ public final class ShardOwnedStorage {
                     insert.setString(7, owner);
                     insert.setLong(8, fence);
                 }
-                try (var inserted = insert.executeQuery()) {
-                    if (!inserted.next()) {
+                if (keepStoredError) {
+                    try (var inserted = insert.executeQuery()) {
+                        if (!inserted.next()) {
+                            connection.rollback();
+                            return DeadLetterMoveResult.NOT_MOVED;
+                        }
+                        storedError = inserted.getString(1);
+                    }
+                } else {
+                    if (insert.executeUpdate() == 0) {
                         connection.rollback();
                         return DeadLetterMoveResult.NOT_MOVED;
                     }
-                    storedError = inserted.getString(1);
+                    storedError = error;
                 }
             }
             try (var delete = connection.prepareStatement(

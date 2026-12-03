@@ -159,25 +159,43 @@ public final class ShardWakeupListener implements Lifecycle, AutoCloseable {
 
     /** LISTEN, then drain notifications until the listener stops; throws when the connection fails */
     private void listen(Connection connection) throws Exception {
-        try (var statement = connection.createStatement()) {
-            statement.execute("LISTEN " + CHANNEL);
-        }
-        reconnects.increment();
-        // Not pgjdbc's getNotifications(200) directly: under a dense notification stream it holds every
-        // notification inside the driver until a 1 ms gap appears, which at a few thousand notifications/s
-        // made this tier no faster than the backstop. The drain is closed (the peek unpinned) before the
-        // connection goes back to the pool.
-        try (var drain = PostgresqlNotificationDrain.open(connection)) {
-            while (running.get()) {
-                var notifications = drain.next(200);
-                if (notifications == null) {
-                    continue;
-                }
-                for (var notification : notifications) {
-                    notificationsReceived.increment();
-                    signal(notification.getParameter());
+        try {
+            try (var statement = connection.createStatement()) {
+                statement.execute("LISTEN " + CHANNEL);
+            }
+            reconnects.increment();
+            // Not pgjdbc's getNotifications(200) directly: under a dense notification stream it holds every
+            // notification inside the driver until a 1 ms gap appears, which at a few thousand notifications/s
+            // made this tier no faster than the backstop. The drain is closed (the peek unpinned) before the
+            // connection goes back to the pool.
+            try (var drain = PostgresqlNotificationDrain.open(connection)) {
+                while (running.get()) {
+                    var notifications = drain.next(200);
+                    if (notifications == null) {
+                        continue;
+                    }
+                    for (var notification : notifications) {
+                        notificationsReceived.increment();
+                        signal(notification.getParameter());
+                    }
                 }
             }
+        } finally {
+            unlisten(connection);
+        }
+    }
+
+    /**
+     * LISTEN is per-connection state a pool does not reset: returned still listening, the connection would go on
+     * queueing every wake-up notification for whichever borrower got it next, which never reads them - the server's
+     * notification queue then fills until NOTIFY is refused. Best effort: a connection that failed cannot run it, and
+     * its session (with its LISTEN) ends when the pool discards it.
+     */
+    private static void unlisten(Connection connection) {
+        try (var statement = connection.createStatement()) {
+            statement.execute("UNLISTEN " + CHANNEL);
+        } catch (SQLException | RuntimeException e) {
+            log.debug("UNLISTEN on the wake-up listener's connection failed", e);
         }
     }
 
