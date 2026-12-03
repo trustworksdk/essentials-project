@@ -38,4 +38,24 @@ class Wal2JsonUnusableReasonTest {
         assertThat(Wal2JsonLogicalDecodingPlugin.unusableReason(Optional.empty())).isEqualTo("wal2json plugin not usable");
         assertThat(Wal2JsonLogicalDecodingPlugin.unusableReason(Optional.of("pgoutput, wal2json"))).isEqualTo("wal2json plugin not usable");
     }
+
+    @Test
+    void an_empty_allow_list_is_not_blamed_as_leaving_wal2json_out_and_suggests_no_leading_comma() {
+        for (var empty : new String[]{"", "  ", " , "}) {
+            var reason = Wal2JsonLogicalDecodingPlugin.unusableReason(Optional.of(empty));
+            assertThat(reason).doesNotContain("allows only the output plugins")
+                              .doesNotContain("', wal2json'")
+                              .doesNotContain("= ', ")
+                              .contains("output_plugin_libraries is empty")
+                              .contains("output_plugin_libraries = 'wal2json'")
+                              .contains("ALTER SYSTEM SET output_plugin_libraries = 'wal2json'");
+        }
+    }
+
+    @Test
+    void both_suggestions_name_the_same_trimmed_libraries() {
+        var reason = Wal2JsonLogicalDecodingPlugin.unusableReason(Optional.of(" pgoutput ,, test_decoding "));
+        assertThat(reason).contains("output_plugin_libraries = 'pgoutput, test_decoding, wal2json'")
+                          .contains("ALTER SYSTEM SET output_plugin_libraries = 'pgoutput', 'test_decoding', 'wal2json'");
+    }
 }

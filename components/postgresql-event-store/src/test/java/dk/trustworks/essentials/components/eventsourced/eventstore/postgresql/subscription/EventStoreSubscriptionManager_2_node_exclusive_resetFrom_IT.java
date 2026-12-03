@@ -36,7 +36,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.*;
 
@@ -60,7 +61,8 @@ class EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT {
                                                                                                                  .withUsername("test-user")
                                                                                                                  .withPassword("secret-password");
 
-    private final List<EventStoreSubscriptionManager> managers = new ArrayList<>();
+    private final List<EventStoreSubscriptionManager>     managers     = new ArrayList<>();
+    private final Map<String, PostgresqlFencedLockManager> lockManagers = new ConcurrentHashMap<>();
     private       Jdbi                                jdbi;
 
     @BeforeEach
@@ -75,6 +77,7 @@ class EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT {
     void cleanup() {
         managers.forEach(EventStoreSubscriptionManager::stop);
         managers.clear();
+        lockManagers.clear();
     }
 
     @Test
@@ -114,6 +117,90 @@ class EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT {
         Awaitility.waitAtMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(storedResumePoint()).isEqualTo(EVENTS + 1));
     }
 
+    @Test
+    void a_reset_the_repository_refuses_resets_nothing() {
+        a_reset_the_repository_refuses_resets_nothing(false);
+    }
+
+    @Test
+    void a_batched_reset_the_repository_refuses_resets_nothing() {
+        a_reset_the_repository_refuses_resets_nothing(true);
+    }
+
+    /**
+     * The lock holder's reset is refused by the repository - here because a newer fenced lock holder has written the row, as
+     * when this holder lost its lock during a database outage and has not been told yet. The stored resume point does not
+     * move, so the processor must not be reset either: a view purged by it would never be replayed, since the next lock
+     * holder resumes from the stored, old resume point.
+     */
+    private void a_reset_the_repository_refuses_resets_nothing(boolean batched) {
+        var node = createEventStoreSubscriptionManager("nodeA");
+        appendEvents(node.getEventStore());
+
+        var received     = new CopyOnWriteArrayList<Long>();
+        var subscription = subscribe(node, batched, received);
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(received).hasSize(EVENTS));
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(storedResumePoint()).isEqualTo(EVENTS + 1));
+
+        jdbi.useHandle(handle -> handle.createUpdate("UPDATE durable_subscriptions SET fence_token = COALESCE(fence_token, 0) + 1000 WHERE subscriber_id = :subscriber_id")
+                                       .bind("subscriber_id", SUBSCRIBER_ID.toString())
+                                       .execute());
+
+        var resetProcessorCalls = new AtomicInteger();
+        subscription.resetFrom(GlobalEventOrder.FIRST_GLOBAL_EVENT_ORDER, resetFrom -> resetProcessorCalls.incrementAndGet());
+
+        assertThat(resetProcessorCalls).as("the processor is not reset when the reset was not stored").hasValue(0);
+        assertThat(received).as("onResetFrom is not called when the reset was not stored").hasSize(EVENTS);
+        assertThat(storedResumePoint()).isEqualTo(EVENTS + 1);
+
+        // The subscription goes on from where it was, as if no reset had been asked for
+        appendEvents(node.getEventStore());
+        Awaitility.waitAtMost(Duration.ofSeconds(30))
+                  .untilAsserted(() -> assertThat(received).containsExactlyElementsOf(LongStream.rangeClosed(1, 2 * EVENTS).boxed().toList()));
+        assertThat(resetProcessorCalls).hasValue(0);
+    }
+
+    /**
+     * F-007: a deleted fenced lock row ({@code deleteAllLocksInDB}/{@code deleteLockInDB}) is inserted again with the initial
+     * token by the next acquire, while {@code durable_subscriptions.fence_token} keeps the higher token earlier holders wrote -
+     * which refused every resume point save of the new lock holder. On acquire, the holder now overwrites the stored token
+     * after verifying the lock row is held with its token - see {@link DurableSubscriptionRepository#overwriteHigherStoredFenceToken}.
+     */
+    @Test
+    void after_the_lock_row_is_deleted_the_next_lock_holder_saves_its_resume_point() {
+        var node = createEventStoreSubscriptionManager("nodeA");
+        appendEvents(node.getEventStore());
+
+        var received     = new CopyOnWriteArrayList<Long>();
+        var subscription = subscribe(node, false, received);
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(received).hasSize(EVENTS));
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(storedResumePoint()).isEqualTo(EVENTS + 1));
+
+        // Re-acquire the lock a few times, so the stored fence token is above the lock's initial token
+        for (int i = 0; i < 2; i++) {
+            subscription.stop();
+            Awaitility.waitAtMost(Duration.ofSeconds(30)).until(() -> !subscription.isActive());
+            subscription.start();
+            Awaitility.waitAtMost(Duration.ofSeconds(30)).until(subscription::isActive);
+        }
+        // A save carries the new token only when the resume point changed - append one event to move it
+        appendEvents(node.getEventStore());
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(storedResumePoint()).isEqualTo(2 * EVENTS + 1));
+        var lockManager = lockManagers.get("nodeA");
+        assertThat(storedFenceToken()).isGreaterThan(lockManager.getInitialTokenValue());
+
+        subscription.stop();
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).until(() -> !subscription.isActive());
+        lockManager.deleteAllLocksInDB();
+        subscription.start();
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).until(subscription::isActive);
+
+        appendEvents(node.getEventStore());
+        Awaitility.waitAtMost(Duration.ofSeconds(30)).untilAsserted(() -> assertThat(received).hasSize(3 * EVENTS));
+        Awaitility.waitAtMost(Duration.ofSeconds(10))
+                  .untilAsserted(() -> assertThat(storedResumePoint()).as("the new lock holder's resume point is saved").isEqualTo(3 * EVENTS + 1));
+    }
+
     private EventStoreSubscription subscribe(EventStoreSubscriptionManager manager, boolean batched, List<Long> received) {
         FencedLockAwareSubscriber lockAware = new FencedLockAwareSubscriber() {
             @Override
@@ -132,9 +219,17 @@ class EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT {
                                                                                     3,
                                                                                     Duration.ofMillis(50),
                                                                                     lockAware,
-                                                                                    events -> {
-                                                                                        events.forEach(event -> received.add(event.globalEventOrder().longValue()));
-                                                                                        return events.size();
+                                                                                    new BatchedPersistedEventHandler() {
+                                                                                        @Override
+                                                                                        public void onResetFrom(EventStoreSubscription eventStoreSubscription, GlobalEventOrder globalEventOrder) {
+                                                                                            received.clear();
+                                                                                        }
+
+                                                                                        @Override
+                                                                                        public int handleBatch(List<PersistedEvent> events) {
+                                                                                            events.forEach(event -> received.add(event.globalEventOrder().longValue()));
+                                                                                            return events.size();
+                                                                                        }
                                                                                     });
         }
         return manager.exclusivelySubscribeToAggregateEventsAsynchronously(SUBSCRIBER_ID,
@@ -169,6 +264,13 @@ class EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT {
                                                .one());
     }
 
+    private long storedFenceToken() {
+        return jdbi.withHandle(handle -> handle.createQuery("SELECT fence_token FROM durable_subscriptions WHERE subscriber_id = :subscriber_id")
+                                               .bind("subscriber_id", SUBSCRIBER_ID.toString())
+                                               .mapTo(Long.class)
+                                               .one());
+    }
+
     private EventStoreSubscriptionManager createEventStoreSubscriptionManager(String nodeName) {
         var nodeJdbi = Jdbi.create(postgreSQLContainer.getJdbcUrl(), postgreSQLContainer.getUsername(), postgreSQLContainer.getPassword());
         nodeJdbi.installPlugin(new PostgresPlugin());
@@ -180,17 +282,19 @@ class EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT {
                                                                                                EssentialsJSONEventSerializers.create()));
         var eventStore = new PostgresqlEventStore<>(unitOfWorkFactory, persistenceStrategy);
         eventStore.addAggregateEventStreamConfiguration(ORDERS, OrderId.class);
+        var lockManager = PostgresqlFencedLockManager.builder()
+                                                     .setJdbi(nodeJdbi)
+                                                     .setUnitOfWorkFactory(unitOfWorkFactory)
+                                                     .setLockManagerInstanceId(nodeName)
+                                                     .setLockTimeOut(Duration.ofSeconds(3))
+                                                     // nodeB tries for the lock often, so it takes it over before nodeA's release has finished
+                                                     .setLockConfirmationInterval(Duration.ofMillis(100))
+                                                     .build();
+        lockManagers.put(nodeName, lockManager);
         var manager = EventStoreSubscriptionManager.createFor(eventStore,
                                                               20,
                                                               Duration.ofMillis(100),
-                                                              PostgresqlFencedLockManager.builder()
-                                                                                         .setJdbi(nodeJdbi)
-                                                                                         .setUnitOfWorkFactory(unitOfWorkFactory)
-                                                                                         .setLockManagerInstanceId(nodeName)
-                                                                                         .setLockTimeOut(Duration.ofSeconds(3))
-                                                                                         // nodeB tries for the lock often, so it takes it over before nodeA's release has finished
-                                                                                         .setLockConfirmationInterval(Duration.ofMillis(100))
-                                                                                         .build(),
+                                                              lockManager,
                                                               Duration.ofSeconds(1),
                                                               new PostgresqlDurableSubscriptionRepository(nodeJdbi, eventStore));
         manager.start();

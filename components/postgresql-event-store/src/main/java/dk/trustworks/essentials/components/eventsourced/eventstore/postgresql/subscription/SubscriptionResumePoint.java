@@ -68,6 +68,8 @@ public final class SubscriptionResumePoint {
     private volatile long             repositionEpoch;
     /** The value and epoch most recently confirmed written to the underlying store - {@link #isChanged()} is derived from them. */
     private volatile Snapshot         lastPersisted;
+    /** The value and epoch most recently confirmed written by {@link #markAsPersisted(Snapshot, OffsetDateTime)} - unlike {@link #lastPersisted}, never a refused one. See {@link #isWritten(Snapshot)} */
+    private          Snapshot         lastWritten;
     private volatile OffsetDateTime   lastUpdated;
     /** The fenced lock token the saves of this resume point carry - {@code null} when not saved under a fenced lock. See {@link #fencedBy(long)} */
     private volatile Long             fenceToken;
@@ -110,6 +112,7 @@ public final class SubscriptionResumePoint {
         requireTrue(repositionEpoch >= 0, "repositionEpoch must be >= 0");
         this.repositionEpoch = repositionEpoch;
         this.lastPersisted = new Snapshot(resumeFromAndIncluding, repositionEpoch);
+        this.lastWritten = lastPersisted;
         this.lastUpdated = requireNonNull(lastUpdated, "No lastUpdated provided");
     }
 
@@ -254,8 +257,20 @@ public final class SubscriptionResumePoint {
             return this;
         }
         this.lastPersisted = persisted;
+        this.lastWritten = persisted;
         this.lastUpdated = lastUpdated;
         return this;
+    }
+
+    /**
+     * @param reposition a {@link #snapshot()} taken right after {@link #setResumeFromAndIncluding(GlobalEventOrder)}
+     * @return true once the underlying store confirmed writing {@code reposition}'s reposition epoch - the snapshot itself or a
+     * later value in the same or a newer epoch ({@link #markAsPersisted(Snapshot, OffsetDateTime)}); false while that save
+     * failed, was refused ({@link #markAsSuperseded(Snapshot)}) or has not run
+     */
+    synchronized boolean isWritten(Snapshot reposition) {
+        requireNonNull(reposition, "No reposition snapshot provided");
+        return lastWritten.repositionEpoch() >= reposition.repositionEpoch();
     }
 
     /**

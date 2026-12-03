@@ -60,7 +60,7 @@ MongoDurableQueues.builder()
 | `setMaxClaimRefreshDuration` | `Duration` | Claim heartbeat, **opt-in** (default `null` = off): a positive duration (e.g. 10 × `messageHandlingTimeout`) is how long it keeps a running handler's claim alive; past it a WARN is logged and the message can be redelivered beside the handler. `null`/`Duration.ZERO` = no heartbeat. `messageHandlingTimeout()` returns max(timeout, this). Same option and default as `PostgresqlDurableQueues` (no dedicated connection needed on MongoDB). Spring: `essentials.durable-queues.max-claim-refresh-duration` |
 | `setSharedQueueCollectionName` | `String` | Collection name (⚠️ [injection risk](#security)) |
 | `setQueuePollingOptimizerFactory` | `Function<ConsumeFromQueue, QueuePollingOptimizer>` | Custom optimizer |
-| `setUnitOfWorkFactory` | `SpringMongoTransactionAwareUnitOfWorkFactory` | Optional; handle each message in a `UnitOfWork` - see [Transactions](#transactions) |
+| `setUnitOfWorkFactory` | `SpringMongoTransactionAwareUnitOfWorkFactory` | Optional; a `queueMessage` inside a caller's `UnitOfWork` joins it (Outbox). The handler is **not** run in a `UnitOfWork` - see [Transactions](#transactions) |
 
 Timing margin of the heartbeat: a claim is due once it has gone timeout/3 without a write, and the heartbeat runs every timeout/3, so the worst-case gap between two writes of a claim is about 2/3 of the timeout plus the refresh duration. The last third must absorb a slow or failed refresh (WARN once per run of failures), scheduling delay and clock skew between instances (the writer stamps the delivery timestamp from its clock, the resetting instance compares with its own) - keep clocks synchronised well within timeout/3.
 
@@ -115,10 +115,17 @@ Every queue operation runs in its own transaction: queueing, fetching, acknowled
 separate single-document operations, so a handler failure can never roll back the retry count. (0.60 removed
 `TransactionalMode`; its `FullyTransactional` mode broke exactly that.)
 
-With a `SpringMongoTransactionAwareUnitOfWorkFactory` (`setUnitOfWorkFactory`, requires a replica set) each message is
-handled inside a `UnitOfWork` of its own, and a `queueMessage` called inside a caller's `UnitOfWork` joins it - the
-enqueue commits or rolls back with the caller's writes, which is what an Outbox relies on. A plain Spring
-`@Transactional`/`TransactionTemplate` on the `MongoTransactionManager` is joined too.
+With a `SpringMongoTransactionAwareUnitOfWorkFactory` (`setUnitOfWorkFactory`, requires a replica set) a
+`queueMessage` called inside a caller's `UnitOfWork` joins it - the enqueue commits or rolls back with the caller's
+writes, which is what an Outbox relies on. A plain Spring `@Transactional`/`TransactionTemplate` on the
+`MongoTransactionManager` is joined too.
+
+The factory does **not** put the message handler in a `UnitOfWork`: unlike `postgresql-queue`, the MongoDB queue has
+no interceptor that wraps handling in one, so a handler's MongoDB writes commit one by one, apart from the message's
+acknowledgement. A handler that needs its writes to be atomic opens a transaction itself
+(`unitOfWorkFactory.usingUnitOfWork(...)` or a `TransactionTemplate`); a failure then rolls those writes back and the
+message is retried as a failed attempt. Either way the acknowledgement is its own transaction, so a rollback inside
+the handler never un-acknowledges a message that was already acknowledged.
 
 An enqueue **outside** any `UnitOfWork` or Spring transaction commits on its own and is not undone by a later
 rollback of the caller's work - e.g. `Outbox.sendMessage` called before the business transaction starts. The first
@@ -242,6 +249,11 @@ durableQueues.start();  // Creates MessageListenerContainer
 // ✅ new MongoCustomConversions(List.of(
 //       new SingleValueTypeConverter(QueueEntryId.class, QueueName.class)))
 ```
+
+**5. A stalled connection holds the consumer's poll**
+Queue operations set no timeout of their own, and the MongoDB driver's `socketTimeoutMS` defaults to 0 (wait forever),
+so a fetch on a half-open connection blocks the polling thread indefinitely. Set `socketTimeoutMS` in the connection
+string, well above the longest operation the application runs.
 
 ## Monitoring
 

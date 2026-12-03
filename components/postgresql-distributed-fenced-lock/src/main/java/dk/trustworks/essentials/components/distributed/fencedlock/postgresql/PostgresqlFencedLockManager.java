@@ -235,6 +235,16 @@ public final class PostgresqlFencedLockManager extends DBFencedLockManager<Handl
     }
 
     /**
+     * @return the name of the table this manager stores its locks in - validated with
+     * {@link PostgresqlUtil#checkIsValidTableOrColumnName(String)} when the {@link PostgresqlFencedLockStorage} was created.
+     * Read by the event store's {@code PostgresqlDurableSubscriptionRepository} to verify, when an exclusive subscription
+     * acquires its lock, that the lock row is held with the token the subscription fences its resume point saves by
+     */
+    public String getFencedLocksTableName() {
+        return schemaStorage.getFencedLocksTableName();
+    }
+
+    /**
      * The lock table, as contributed by this manager's {@link PostgresqlFencedLockStorage}.
      */
     @Override

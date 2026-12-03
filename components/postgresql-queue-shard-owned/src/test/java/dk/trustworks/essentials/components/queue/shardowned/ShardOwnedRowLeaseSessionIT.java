@@ -72,6 +72,12 @@ class ShardOwnedRowLeaseSessionIT {
         return new PostgresqlMessageQueue(dataSource, QUEUE_ID, SHARD_COUNT, instanceId);
     }
 
+    private String lastErrorOf(MessageId id) throws Exception {
+        return SingleRowQueries.queryForString(dataSource, "Reading the stored last error of " + id,
+                                               "SELECT last_error FROM " + ShardOwnedSchema.UNORDERED_TABLE + " WHERE queue_id = ? AND shard = ? AND seq = ?",
+                                               QUEUE_ID, id.shard(), id.sequence());
+    }
+
     private List<Message> messages(int count, String prefix) {
         var messages = new ArrayList<Message>();
         for (var index = 0; index < count; index++) {
@@ -232,8 +238,56 @@ class ShardOwnedRowLeaseSessionIT {
                     assertThat(third.getFirst().attempts()).isEqualTo(2);
                 }
 
+                assertThat(lastErrorOf(pulled.getFirst().id()))
+                        .as("the error of the latest failure is kept on the live row")
+                        .isEqualTo("java.lang.IllegalStateException: nope again");
+                assertThat(queue.lastError(pulled.getFirst().id()))
+                        .as("the by-id lookup reads the stored error")
+                        .contains("java.lang.IllegalStateException: nope again");
+                assertThat(queue.lastError(pulled.get(1).id()))
+                        .as("a message that has not failed has no error")
+                        .isEmpty();
+                var unknown = pulled.get(1).id();
+                assertThat(queue.lastError(new MessageId(unknown.lane(), unknown.shard(), unknown.sequence() + 1_000_000)))
+                        .as("an unknown id has no error")
+                        .isEmpty();
+
                 assertThat(session.acknowledge(pulled.subList(1, 3).stream()
                                                      .map(QueueSession.PulledMessage::id).toList())).isTrue();
+            }
+        }
+    }
+
+    /**
+     * A failure without a cause leaves the stored {@code last_error} alone, so - like {@code scheduleRetry} - the statement
+     * must not name the column at all: a table without it (a schema managed outside the harness, or validate mode before
+     * the column was added) must still count and hand back the message
+     */
+    @Test
+    void fail_without_a_cause_does_not_need_the_last_error_column() throws Exception {
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + ShardOwnedSchema.UNORDERED_TABLE + " DROP COLUMN last_error");
+        }
+        try (var queue = queue("row-5")) {
+            queue.enqueue(messages(1, "y-"));
+
+            try (var session = queue.openSession(SessionScope.MESSAGE, Duration.ofSeconds(10))) {
+                var pulled = new ArrayList<QueueSession.PulledMessage>();
+                for (var attempt = 0; attempt < 20 && pulled.isEmpty(); attempt++) {
+                    pulled.addAll(session.poll(1));
+                }
+                assertThat(pulled).hasSize(1);
+
+                assertThatNoException().isThrownBy(() -> session.fail(pulled.getFirst().id(), null));
+
+                try (var other = queue.openSession(SessionScope.MESSAGE, Duration.ofSeconds(10))) {
+                    var again = new ArrayList<QueueSession.PulledMessage>();
+                    for (var attempt = 0; attempt < 20 && again.isEmpty(); attempt++) {
+                        again.addAll(other.poll(1));
+                    }
+                    assertThat(again).as("the failure was counted and the message handed back").hasSize(1);
+                    assertThat(again.getFirst().attempts()).isEqualTo(1);
+                }
             }
         }
     }

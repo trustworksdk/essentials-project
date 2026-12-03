@@ -18,6 +18,7 @@ package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.s
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.GlobalEventOrder;
+import dk.trustworks.essentials.components.foundation.fencedlock.*;
 import dk.trustworks.essentials.components.foundation.types.SubscriberId;
 import dk.trustworks.essentials.shared.functional.tuple.Pair;
 
@@ -132,6 +133,34 @@ public interface DurableSubscriptionRepository {
      * @param resumePoints the resume points to save
      */
     void saveResumePoints(Collection<SubscriptionResumePoint> resumePoints);
+
+    /**
+     * Called once each time an exclusive subscription acquires its fenced lock, before it fences its resume point saves
+     * with the lock's token ({@link SubscriptionResumePoint#fencedBy(long)}) - never per save or per event.<br>
+     * Fenced lock tokens only grow while the lock's row exists. When the row is deleted
+     * ({@code DBFencedLockManager#deleteAllLocksInDB()}, a deleted lock row, a switched lock manager or lock table), the next
+     * acquire starts again at the initial token, below the fence token stored by earlier holders - and the store would
+     * refuse every save of the new holder for good. An implementation that stores a fence token should therefore overwrite
+     * a stored token that is higher than {@code fencedLock}'s token with that token, but only after verifying - in the same
+     * statement or transaction - that the lock's stored state still has {@code fencedLock}'s token and is held by
+     * {@code fencedLock}'s lock manager instance. That keeps a stale holder (whose lock was taken over, so the lock's token
+     * is now higher than the one it holds) from ever taking the row back.<br>
+     * An implementation that cannot verify the lock (for instance because it does not know where {@code fencedLockManager}
+     * stores its locks) must not overwrite the token; it should log what to do instead. The default does nothing.
+     *
+     * @param subscriberId      the subscriber id of the exclusive subscription
+     * @param aggregateType     the aggregate type of the exclusive subscription
+     * @param fencedLock        the fenced lock the subscription has just acquired
+     * @param fencedLockManager the lock manager that issued {@code fencedLock}
+     * @return {@code true} if the stored fence token was overwritten with {@code fencedLock}'s token, otherwise {@code false}
+     * (nothing stored above the lock's token, the lock could not be verified as held with that token, or not supported)
+     */
+    default boolean overwriteHigherStoredFenceToken(SubscriberId subscriberId,
+                                                    AggregateType aggregateType,
+                                                    FencedLock fencedLock,
+                                                    FencedLockManager fencedLockManager) {
+        return false;
+    }
 
     /**
      * Get or Create a Resume point for the combination of {@link SubscriberId} and {@link AggregateType} which uniquely define a resume point<br>

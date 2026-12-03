@@ -348,7 +348,7 @@ Queues whose new messages are all delayed are not announced; remote consumers fi
 - Tests: 5 unit tests in `PostgresqlDurableQueuesTest` (real Jdbi on a mocked JDBC connection: throttle after
   full/partial chunks, single and multi-queue, purge transactions per chunk and atomic in a unit of work) and
   `PostgresqlDurableQueuesBoundedStatementsIT` (5 tests, about 2.5 s: chunked reset, multi-queue reset, SKIP LOCKED
-  against a held row lock, chunked purge, purge rollback inside a unit of work). Release note §2.21.
+  against a held row lock, chunked purge, purge rollback inside a unit of work). Release note §2.2.
 
 
 ### Step 5 measured and dropped - 2026-11-29

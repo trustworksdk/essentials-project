@@ -53,6 +53,8 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  * </ul>
  * Batches are handled on a single thread owned by this subscriber (not a JVM-wide scheduler), so a batch whose
  * {@link SubscriptionErrorPolicy.Mode#RETRY_N_THEN_SKIP} retries are backing off holds up only this subscription.
+ * A batch is started only once the handling of the batch before it has ended, I/O retries included, so a later batch never
+ * moves the resume point past a batch still waiting for its retry (see {@code startNextBatchIfIdle}).
  * <p>
  * A failure that surfaces after this subscriber was disposed (stop, {@code resetFrom}, unsubscribe) is not a verdict on
  * the batch: neither the <code>onErrorHandler</code> nor the observer is told, and the resume point stays at the batch,
@@ -126,6 +128,26 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
     private final Scheduler                             batchHandlerScheduler;
     private final AtomicReference<ScheduledFuture<?>>   scheduledProcessing;
     private final AtomicLong                            lastEventTimestamp;
+    /**
+     * Batches collected but not yet started: a batch is started only once the handling of the batch before it has ended,
+     * I/O retries included (see {@link #startNextBatchIfIdle()})
+     */
+    private final ConcurrentLinkedQueue<PendingBatch>   pendingBatches     = new ConcurrentLinkedQueue<>();
+    /**
+     * True from the start of a batch's handling until it has ended - handled, given up on, or abandoned by a stop
+     */
+    private final AtomicBoolean                         batchInFlight      = new AtomicBoolean();
+    /**
+     * Set on completion: the {@link #batchHandlerScheduler} is disposed once the batches still owed have been handled
+     */
+    private volatile boolean                            disposeHandlerSchedulerWhenIdle;
+    private final AtomicBoolean                         handlerSchedulerDisposed = new AtomicBoolean();
+
+    /**
+     * A batch waiting for the batch before it, and what starts its handling
+     */
+    private record PendingBatch(List<PersistedEvent> events, Runnable start) {
+    }
 
     /**
      * Create a {@link BatchedPersistedEventSubscriberBuilder} that names every argument.
@@ -344,16 +366,17 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         // Clean up the scheduler
         cancelScheduledProcessing();
         scheduler.shutdown();
-        // Gracefully: the final batch scheduled above must still be handled
-        batchHandlerScheduler.disposeGracefully().subscribe();
+        // Gracefully, and only once idle: the batches still owed (the final one above included) must still be handled
+        disposeHandlerSchedulerWhenIdle = true;
+        disposeHandlerSchedulerIfIdle();
 
         super.hookOnComplete();
     }
 
     @Override
     protected void hookOnCancel() {
-        // What is still collected for a batch is never handled by this subscriber - nor acknowledged
-        holdResumePointBelow(List.copyOf(eventQueue));
+        // What is still collected for a batch, or waits for the batch before it, is never handled by this subscriber - nor acknowledged
+        holdResumePointBelow(unstartedEvents());
         // Clean up the scheduler
         cancelScheduledProcessing();
         scheduler.shutdown();
@@ -365,8 +388,8 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
 
     @Override
     protected void hookOnError(Throwable throwable) {
-        // As on cancel: what is still collected for a batch is never handled by this subscriber
-        holdResumePointBelow(List.copyOf(eventQueue));
+        // As on cancel: what is still collected for a batch, or waits for the batch before it, is never handled by this subscriber
+        holdResumePointBelow(unstartedEvents());
         // Clean up the scheduler
         cancelScheduledProcessing();
         scheduler.shutdown();
@@ -500,6 +523,16 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         // Outside the callable, so an I/O retry (which re-subscribes the callable) doesn't reset the policy's retry budget
         var policyRetriesPerformed = new AtomicInteger();
         var attemptsStarted        = new AtomicInteger();
+        // Started only once the batch before it has ended, I/O retries included - see startNextBatchIfIdle
+        pendingBatches.add(new PendingBatch(immutableBatch, () -> handle(immutableBatch, firstEvent, lastEvent, policyRetriesPerformed, attemptsStarted)));
+        startNextBatchIfIdle();
+    }
+
+    private void handle(List<PersistedEvent> immutableBatch,
+                        PersistedEvent firstEvent,
+                        PersistedEvent lastEvent,
+                        AtomicInteger policyRetriesPerformed,
+                        AtomicInteger attemptsStarted) {
         // Process the batch in a unit of work
         Mono.fromCallable(() -> {
                 if (attemptsStarted.getAndIncrement() > 0 && isStopped()) {
@@ -580,17 +613,21 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                                }))
             .doFinally(signalType -> {
                 // Runs after the error consumer below, so a STOP (or a stop mid-retry) has already been recorded when the batch fails
-                synchronized (resumePointLock) {
-                    if (resumePointHeld) {
-                        return;
+                try {
+                    synchronized (resumePointLock) {
+                        if (resumePointHeld) {
+                            return;
+                        }
+                        // Update the resume point to after the last event in the batch - advance (not set),
+                        // since gap-filled batches can complete out of order and must not rewind it
+                        resumePoint.advanceResumeFromAndIncluding(lastEvent.globalEventOrder().increment());
                     }
-                    // Update the resume point to after the last event in the batch - advance (not set),
-                    // since gap-filled batches can complete out of order and must not rewind it
-                    resumePoint.advanceResumeFromAndIncluding(lastEvent.globalEventOrder().increment());
-                }
 
-                // Reschedule latency check
-                schedulePartialBatchProcessing();
+                    // Reschedule latency check
+                    schedulePartialBatchProcessing();
+                } finally {
+                    batchHandlingEnded();
+                }
             })
             .subscribe(requestSize -> {
                            if (!resumePointHeld) {
@@ -655,6 +692,59 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                                onErrorHandler.accept(lastEvent, failure.getCause());
                            }
                        });
+    }
+
+    /**
+     * Start the next pending batch unless a batch is being handled - one batch at a time, in the order collected.<br>
+     * The I/O retry ({@code forwardToEventHandlerRetryBackoffSpec}) waits out its backoff on a timer and frees the
+     * {@link #batchHandlerScheduler} meanwhile, so batches handed to that scheduler straight away were handled while an
+     * earlier one waited for its retry: out of order, and each advanced the resume point past the batch still owed - a
+     * resume point saved then (the manager's periodic save, a fenced-lock release) skipped that batch for whoever resumed
+     * from it. Nothing waits here: the batch's {@code doFinally} starts the next one ({@link #batchHandlingEnded()}), and
+     * the scheduler thread is never blocked - it is the thread the retry itself needs
+     */
+    private void startNextBatchIfIdle() {
+        while (batchInFlight.compareAndSet(false, true)) {
+            var next = pendingBatches.poll();
+            if (next != null) {
+                next.start().run();
+                return;
+            }
+            batchInFlight.set(false);
+            if (pendingBatches.isEmpty()) {
+                // Re-checked after releasing: a batch added meanwhile by a thread that found batchInFlight set is started by the loop
+                disposeHandlerSchedulerIfIdle();
+                return;
+            }
+        }
+    }
+
+    private void batchHandlingEnded() {
+        batchInFlight.set(false);
+        startNextBatchIfIdle();
+    }
+
+    /**
+     * After completion: dispose the {@link #batchHandlerScheduler} once no batch is pending or being handled. Pending is
+     * checked before in-flight - a batch is marked in flight before it is taken from the pending ones
+     */
+    private void disposeHandlerSchedulerIfIdle() {
+        if (disposeHandlerSchedulerWhenIdle && pendingBatches.isEmpty() && !batchInFlight.get() && handlerSchedulerDisposed.compareAndSet(false, true)) {
+            batchHandlerScheduler.disposeGracefully().subscribe();
+        }
+    }
+
+    /**
+     * @return the events still collected for a batch plus those of the batches waiting for the batch before them - taken
+     * out of the pending ones, so they are never started
+     */
+    private List<PersistedEvent> unstartedEvents() {
+        var events = new ArrayList<>(eventQueue);
+        PendingBatch pending;
+        while ((pending = pendingBatches.poll()) != null) {
+            events.addAll(pending.events());
+        }
+        return events;
     }
 
     /**
