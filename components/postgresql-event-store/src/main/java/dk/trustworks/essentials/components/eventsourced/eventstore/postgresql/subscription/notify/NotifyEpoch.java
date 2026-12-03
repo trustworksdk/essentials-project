@@ -36,6 +36,8 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class NotifyEpoch {
     private final AtomicLong epoch = new AtomicLong();
+    /** Waited and notified on instead of {@code this}, so code holding a reference to this public class cannot block {@link #advance()} */
+    private final Object     lock  = new Object();
 
     /**
      * @return the current epoch; {@code 0} before the first {@link #advance()}
@@ -51,10 +53,10 @@ public final class NotifyEpoch {
      */
     public long advance() {
         long advanced = epoch.incrementAndGet();
-        // The waiter checks the epoch while holding this monitor and releases it only by waiting, so a notifyAll under the
-        // monitor after the increment either finds it waiting or it has not checked yet - and then sees the new epoch
-        synchronized (this) {
-            notifyAll();
+        // The waiter checks the epoch while holding the lock and releases it only by waiting, so a notifyAll under the
+        // lock after the increment either finds it waiting or it has not checked yet - and then sees the new epoch
+        synchronized (lock) {
+            lock.notifyAll();
         }
         return advanced;
     }
@@ -75,13 +77,13 @@ public final class NotifyEpoch {
             return false;
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
-        synchronized (this) {
+        synchronized (lock) {
             while (epoch.get() == seenEpoch) {
                 long remainingNanos = deadline - System.nanoTime();
                 if (remainingNanos <= 0) {
                     return false;
                 }
-                TimeUnit.NANOSECONDS.timedWait(this, remainingNanos);
+                TimeUnit.NANOSECONDS.timedWait(lock, remainingNanos);
             }
             return true;
         }

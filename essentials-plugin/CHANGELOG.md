@@ -3,6 +3,15 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.0-4 — targets Essentials 0.61.0
+
+- **Event-store reference: notify-polling wiring and failure modes** — the non-Spring recipe now registers the
+  event-stream tables through `EventStreamTableNotificationDuplicationFilter.registerWith(listener)` and its `listenTo`
+  (without it a slow asynchronous bus subscriber delays every wake-up); a decorating `EventStorePollingOptimizer` must
+  forward both `eventStorePollingStarting()` and `awaitNextPoll(long)`; and a re-established LISTEN connection now wakes
+  every waiting subscription, while `max-delay` stays the worst-case latency for NOTIFYs lost any other way. Documents
+  framework behaviour of the next Essentials release. No skill, rule or script changed.
+
 ## 0.61.0-2 — targets Essentials 0.61.0
 
 - **Event-store reference: notify-polling's opt-in interruptible wake-up (S2)** — `notify-polling.interruptible-wait`,

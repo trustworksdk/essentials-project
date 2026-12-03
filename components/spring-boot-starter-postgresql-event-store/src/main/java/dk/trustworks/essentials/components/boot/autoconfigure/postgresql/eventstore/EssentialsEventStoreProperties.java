@@ -892,7 +892,10 @@ public class EssentialsEventStoreProperties {
          * also being its wake-up latency, and a larger {@code max-delay} can be used. Early wake-ups are coalesced to at
          * most one per {@code initial-delay} per subscription. The wake-up latency is then bounded by
          * {@code essentials.multi-table-change-listener.polling-interval} (default 50 ms), the interval at which the
-         * shared listener reads NOTIFYs; lowering it runs no extra SQL. Only applies when {@code enabled=true}.
+         * shared listener reads NOTIFYs; lowering it runs no extra SQL. When the listener re-establishes a lost LISTEN
+         * connection, every waiting subscription polls at once, so the NOTIFYs lost meanwhile cost one extra poll, not
+         * {@code max-delay}. A NOTIFY lost any other way (a bus dropping on overflow) still costs up to {@code max-delay},
+         * so keep it an acceptable worst-case latency. Only applies when {@code enabled=true}.
          */
         private boolean  interruptibleWait  = false;
 

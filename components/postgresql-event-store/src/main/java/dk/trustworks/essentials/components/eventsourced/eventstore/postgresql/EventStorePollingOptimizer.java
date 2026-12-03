@@ -59,6 +59,18 @@ public interface EventStorePollingOptimizer {
      * between polls early (see {@link #awaitNextPoll(long)}) reads here what it compares against before it waits - such
      * as a notify epoch - so that a change landing while the poll runs ends the following wait at once instead of being lost.
      * The default does nothing.
+     * <p>
+     * <b>A decorating optimizer</b> (a metrics or logging wrapper) <b>must forward both this method and
+     * {@link #awaitNextPoll(long)} to its delegate</b> - the two work only as a pair. Nothing fails or logs when one is
+     * missing; the subscription just behaves worse than plain polling. With the
+     * {@code NotifyAwareEventStorePollingOptimizer} and its interruptible wait on:
+     * <ul>
+     *     <li>forwarding neither: the wrapper's default {@link #awaitNextPoll(long)} sleeps the full delay, and no NOTIFY
+     *     shortens it either - the wake-up latency becomes the full {@code max-delay}</li>
+     *     <li>forwarding {@link #awaitNextPoll(long)} but not this method: the delegate compares against a stale epoch, so
+     *     after the first NOTIFY every wait ends at once and the subscription polls every {@code initialDelay} for ever
+     *     instead of backing off</li>
+     * </ul>
      */
     default void eventStorePollingStarting() {
     }
@@ -69,6 +81,9 @@ public interface EventStorePollingOptimizer {
      * The default sleeps the full delay. An optimizer may return earlier - such as when a NOTIFY says new events were
      * appended - but must return no later than {@code delayMs}, and must let an interrupt end the wait: the worker is
      * interrupted when its subscription is cancelled or stopped.
+     * <p>
+     * A decorating optimizer must forward this method and {@link #eventStorePollingStarting()} together - see there for
+     * what goes wrong when it does not.
      *
      * @param delayMs the delay to wait at most, in milliseconds
      * @throws InterruptedException if the worker's thread is interrupted while waiting

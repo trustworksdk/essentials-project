@@ -34,7 +34,9 @@ remove it, instead of keeping it because nobody can tell._
 - Spring Boot starters: the tracing and queue metrics interceptors are registered when the Micrometer beans are
   present, not only with `management.tracing.enabled=true`, which Spring Boot 4 no longer reads (§1.1.6).
 - Fenced locks: opt-in spreading of async-acquired locks, and so of exclusive processors, over the instances (§2.9).
-- Notify-polling: a slow asynchronous subscriber on the shared event bus no longer delays subscription wake-ups (§3).
+- Notify-polling: with duplicate-notification filtering on (the default) - or, without Spring, the tables registered through
+  `EventStreamTableNotificationDuplicationFilter` - a slow asynchronous subscriber on the shared event bus no longer holds
+  back subscription wake-ups behind a burst of appends (§3).
 - Notify-polling: an opt-in interruptible wait lets a NOTIFY wake a backed-off subscription at once, so `max-delay` no
   longer sets the wake-up latency of a quiet subscription (§2.20).
 - Interceptors: every interceptor family can replace what it passes on - queue, message-handler, command-bus and
@@ -215,6 +217,17 @@ quiet subscription without raising its wake-up latency, which becomes the listen
   implemented and measured 2026-11-27"): at one append every 10 s per aggregate type and `max-delay=5s`, p95 wake-up
   latency 56 ms (17 ms with a 10 ms listener interval) against 903 ms for Phase 1 at `max-delay=1s`, and 0.79 polls per
   second per subscription against 1.36 (plain polling: 1.99).
+- **Listener reconnect:** NOTIFYs sent while the `MultiTableChangeListener`'s LISTEN connection is down are lost. Once it
+  re-establishes the connection, the listener now publishes a `ListenConnectionReestablished` on its event bus (new type in
+  `foundation`, published once per reconnect, before any notification from the new connection), and `NotifyEpochSource`
+  advances every table's epoch on it, so every waiting subscription polls once at once instead of sleeping out up to
+  `max-delay`. Cost: one extra poll per subscription per reconnect. An application subscriber on the bus that assumes
+  every event it receives is a `TableChangeNotification` or `PersistedEvents` must ignore the new type. A NOTIFY lost any
+  other way (a bus dropping notifications on overflow) still costs up to `max-delay`, so keep `max-delay` an acceptable
+  worst-case latency. Pinned by `NotifyInterruptibleWaitIT`.
+- **Decorating optimizers:** a wrapper around an optimizer must forward both new methods to its delegate. Forwarding
+  neither makes the wake-up latency the full `max-delay`; forwarding only `awaitNextPoll` makes the subscription poll every
+  `initial-delay` instead of backing off. Nothing logs either.
 - **Known limit:** the wake-up is only as fast as the NOTIFY. When other aggregate types with the notify trigger take
   tens of thousands of appends per second on the same database, the listener falls seconds behind and a subscription
   wakes on its backoff timeout instead, up to `max-delay`. Keep notify-polling for aggregate types that are appended to

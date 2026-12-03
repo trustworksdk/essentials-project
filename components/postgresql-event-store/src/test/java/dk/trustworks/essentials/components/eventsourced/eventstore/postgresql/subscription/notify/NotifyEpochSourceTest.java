@@ -16,12 +16,14 @@
 
 package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription.notify;
 
+import dk.trustworks.essentials.components.foundation.postgresql.ListenConnectionReestablished;
 import dk.trustworks.essentials.reactive.LocalEventBus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.Set;
 
 import static dk.trustworks.essentials.components.foundation.postgresql.ListenNotify.SqlOperation.INSERT;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -93,6 +95,19 @@ class NotifyEpochSourceTest {
 
         awaitEpochAtLeast("orders_events", 1L);
         assertThat(source.currentEpoch("orders_events")).isEqualTo(1L);
+    }
+
+    @Test
+    void aReestablishedListenConnectionAdvancesEveryKnownEpoch() throws InterruptedException {
+        bus.publish(new EventStreamTableChangeNotification("orders_events", INSERT));
+        awaitEpochAtLeast("orders_events", 1L);
+        // A subscription waiting on a table that has had no NOTIFY yet registers that table's epoch too
+        assertThat(source.awaitEpochChange("products_events", 0L, 0L)).isFalse();
+
+        bus.publish(new ListenConnectionReestablished(Set.of("orders_events", "products_events")));
+
+        assertThat(source.currentEpoch("orders_events")).isEqualTo(2L);
+        assertThat(source.currentEpoch("products_events")).isEqualTo(1L);
     }
 
     @Test

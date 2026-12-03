@@ -67,7 +67,10 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  *       cancelled or stopped subscription stops its worker.</li>
  * </ul>
  * The wake-up latency is then the time for the NOTIFY to reach the {@link NotifyEpochSource}: the
- * {@code MultiTableChangeListener}'s polling interval (0 to 50 ms with the Spring default) plus the poll.
+ * {@code MultiTableChangeListener}'s polling interval (0 to 50 ms with the Spring default) plus the poll. NOTIFYs lost
+ * while the listener's LISTEN connection was down cost one extra poll: on reconnect {@link NotifyEpochSource} advances
+ * every epoch. A NOTIFY lost any other way (a bus dropping on overflow) costs up to {@code maxDelay}, so {@code maxDelay}
+ * remains the worst-case latency and must still be acceptable as one.
  * <p>
  * Thread-safety: each subscription has its own optimizer instance; the optimizer's state
  * is mutated only by the per-subscription poll loop, which is single-threaded. The

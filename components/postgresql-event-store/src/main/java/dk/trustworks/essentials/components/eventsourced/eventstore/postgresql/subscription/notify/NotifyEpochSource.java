@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription.notify;
 
+import dk.trustworks.essentials.components.foundation.postgresql.ListenConnectionReestablished;
 import dk.trustworks.essentials.components.foundation.postgresql.TableChangeNotification;
 import dk.trustworks.essentials.reactive.EventBus;
 import dk.trustworks.essentials.reactive.EventHandler;
@@ -53,7 +54,13 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * slow application subscriber on the shared bus (in Spring the {@code EventStoreEventBus})
  * held back every subscription wake-up behind it. The handler only increments a counter, so
  * running it on the publishing thread costs that thread nothing noticeable; for every other
- * event the bus carries it is a single {@code instanceof} check.
+ * event the bus carries it is two {@code instanceof} checks.
+ * <p>
+ * Lost NOTIFYs: notifications sent while the listener's LISTEN connection is down are never delivered. When the
+ * listener re-establishes the connection it publishes a {@link ListenConnectionReestablished}, and this source then
+ * advances the epoch of every table it knows, so every waiting subscription polls once instead of sleeping out its
+ * delay (up to {@code maxDelay}). A NOTIFY lost any other way - a bus that drops notifications on overflow - still
+ * costs up to {@code maxDelay}: the next timed poll finds the events.
  * <p>
  * S2 (interruptible wake-up): a polling worker can also wait for a table's epoch to move with
  * {@link #awaitEpochChange(String, long, long)}; every advance wakes the workers waiting on that table.
@@ -89,6 +96,8 @@ public final class NotifyEpochSource {
                                   epochByTable.get(table).current());
                     }
                 }
+            } else if (event instanceof ListenConnectionReestablished) {
+                advanceAllEpochs();
             }
         };
         // Synchronous: see the class Javadoc - an asynchronous handler waits for the slowest asynchronous subscriber on the bus
@@ -118,6 +127,17 @@ public final class NotifyEpochSource {
      */
     public boolean awaitEpochChange(String tableName, long seenEpoch, long timeoutMs) throws InterruptedException {
         return epochFor(tableName).awaitChangeFrom(seenEpoch, timeoutMs);
+    }
+
+    /**
+     * The listener's LISTEN connection was lost and is open again: every NOTIFY sent in between is gone, so advance every
+     * epoch - each waiting subscription polls once instead of sleeping out its delay. Runs once per reconnect, never per
+     * notification or poll
+     */
+    private void advanceAllEpochs() {
+        epochByTable.values().forEach(NotifyEpoch::advance);
+        log.debug("LISTEN connection re-established - advanced the notify epoch of {} table(s) so their subscriptions poll at once",
+                  epochByTable.size());
     }
 
     private NotifyEpoch epochFor(String tableName) {

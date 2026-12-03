@@ -84,7 +84,9 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  *     adjustable on the {@link MultiTableChangeListenerBuilder} - (the
  *     failures in between are counted, and logged at DEBUG), and a new connection is opened on the next poll. A new
  *     connection LISTENs to <b>every</b> registered table again. Notifications sent while no connection was listening are
- *     lost: delivery is at most once, so a consumer must not depend on receiving every notification.</li>
+ *     lost: delivery is at most once, so a consumer must not depend on receiving every notification. Once the new
+ *     connection is open, a {@link ListenConnectionReestablished} is published on the {@link EventBus} - before any
+ *     notification received on it - so a consumer can look for the changes it missed.</li>
  *     <li>{@link #stop()} closes the connection after an {@code UNLISTEN *}, so a pooled connection goes back to its pool
  *     without LISTENs; {@link #start()} opens a new one and LISTENs to every registered table again.</li>
  * </ul>
@@ -184,6 +186,15 @@ public final class MultiTableChangeListener<T extends TableChangeNotification> i
     private       boolean      anyConnectionLossLogged;
     private       long         lastConnectionLossLoggedNanos;
     private       long         connectionLossesSinceLastReport;
+    /**
+     * Set when the LISTEN connection of a running poll loop is lost; cleared - setting {@link #connectionReestablishedToPublish} -
+     * once a new one is open. Unlike {@link #connectionLossReported} not rate-limited
+     */
+    private       boolean      listenConnectionLost;
+    /**
+     * A {@link ListenConnectionReestablished} is owed: published by the next poll, outside {@code connectionLock}
+     */
+    private       boolean      connectionReestablishedToPublish;
 
     /**
      * Create a {@link MultiTableChangeListener} that takes its LISTEN connection from {@code jdbi}, probes it every
@@ -639,6 +650,7 @@ public final class MultiTableChangeListener<T extends TableChangeNotification> i
                   listenForNotificationsRelatedToTables.keySet());
 
         PGNotification[] notifications;
+        boolean          connectionReestablished;
         synchronized (connectionLock) {
             if (generation != pollGeneration) {
                 log.trace("Skipping polling since this poll task was stopped");
@@ -651,6 +663,8 @@ public final class MultiTableChangeListener<T extends TableChangeNotification> i
                 }
                 probeLivenessIfDue(connection);
                 notifications = connection.getConnection().unwrap(PGConnection.class).getNotifications();
+                connectionReestablished = connectionReestablishedToPublish;
+                connectionReestablishedToPublish = false;
             } catch (Throwable e) {
                 rethrowIfCriticalError(e);
                 connectionFailed("polling for notifications", e);
@@ -658,6 +672,9 @@ public final class MultiTableChangeListener<T extends TableChangeNotification> i
             }
         }
 
+        if (connectionReestablished) {
+            publishConnectionReestablished();
+        }
         if (notifications == null || notifications.length == 0) {
             log.trace("Didn't receive any Notifications");
             return;
@@ -680,6 +697,19 @@ public final class MultiTableChangeListener<T extends TableChangeNotification> i
             }
         }
         log.debug("Finished publishing '{}' Notification(s)", notificationsPublished);
+    }
+
+    /**
+     * Notifications sent while the connection was down are lost: tell the consumers, before any notification received on
+     * the new connection, so a consumer waiting for one looks for new rows instead - see {@link ListenConnectionReestablished}
+     */
+    private void publishConnectionReestablished() {
+        try {
+            eventBus.publish(new ListenConnectionReestablished(listenForNotificationsRelatedToTables.keySet()));
+        } catch (Throwable e) {
+            rethrowIfCriticalError(e);
+            log.error("Failed to publish ListenConnectionReestablished", e);
+        }
     }
 
     private T deserialize(PGNotification notification) {
@@ -817,6 +847,10 @@ public final class MultiTableChangeListener<T extends TableChangeNotification> i
         handle = newHandle;
         handleGeneration = generation;
         lastLivenessCheckNanos = System.nanoTime();
+        if (listenConnectionLost) {
+            listenConnectionLost = false;
+            connectionReestablishedToPublish = true;
+        }
         if (connectionLossReported) {
             log.info("Re-established the LISTEN connection - listening to {} table(s) again: {}",
                      listenForNotificationsRelatedToTables.size(),
@@ -863,6 +897,7 @@ public final class MultiTableChangeListener<T extends TableChangeNotification> i
             log.debug("LISTEN connection failed while {} - polling has stopped", whileDoing, cause);
             return;
         }
+        listenConnectionLost = true;
         var now = System.nanoTime();
         if (!anyConnectionLossLogged || now - lastConnectionLossLoggedNanos >= connectionLossLogInterval.toNanos()) {
             log.atLevel(connectionLossLogLevel)
