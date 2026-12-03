@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.s
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.GlobalEventOrder;
+import dk.trustworks.essentials.components.foundation.fencedlock.*;
 import dk.trustworks.essentials.components.foundation.types.SubscriberId;
 import java.util.*;
 import java.util.function.Function;
@@ -165,6 +166,11 @@ final class GapRecordingBeforeSaveDurableSubscriptionRepository implements Durab
             earlier.addSuppressed(new GapsNotRecordedException(message, failure));
             return earlier;
         }
+    }
+
+    @Override
+    public boolean overwriteHigherStoredFenceToken(SubscriberId subscriberId, AggregateType aggregateType, FencedLock fencedLock, FencedLockManager fencedLockManager) {
+        return delegate.overwriteHigherStoredFenceToken(subscriberId, aggregateType, fencedLock, fencedLockManager);
     }
 
     @Override

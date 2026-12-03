@@ -1240,6 +1240,18 @@ This enables:
 2. The `EventStoreSubscriptionManager` periodically snapshots resume points (configured via `setSnapshotResumePointsEvery`). Only resume points that changed are written. To also save a busy subscriber's resume point once it has advanced a given number of global event orders, opt in with `setSnapshotResumePointsAfterEvents(n)`. Each save carries the resume point's reposition epoch, which a subscription reset increments, so a save that read the resume point before a reset can never overwrite the reset
 3. On startup, the subscription queries its last persisted resume point and continues from there
 
+**Exclusive subscriptions and the fence token:**
+
+An exclusive subscription saves its resume point with the token of the fenced lock it holds, and `PostgresqlDurableSubscriptionRepository` stores the highest token written in the `fence_token` column of `durable_subscriptions`. A save with an older token - a late save of a previous lock holder - is refused, so it can never overwrite the progress of the current holder.
+
+Lock tokens only grow while the lock's row in the fenced locks table exists. If that row is deleted (`DBFencedLockManager.deleteAllLocksInDB()`, a `DELETE` on the lock table) or the lock manager or its table is switched, the next acquire starts again at the initial token, below the stored `fence_token`. To keep such a holder from having every save refused, each time an exclusive subscription acquires its lock (once per acquisition, never per save or event) the repository overwrites a stored `fence_token` that is higher than the lock's token with that token - in one statement that first verifies that the lock row in the `PostgresqlFencedLockManager`'s table has exactly that token and is held by this lock manager instance. A stale holder whose lock was taken over (the lock row's token is now higher than its own) therefore cannot take the row back. The overwrite is logged at WARN.
+
+This needs the lock table to be a `PostgresqlFencedLockManager`'s, in the same database as `durable_subscriptions`. With any other `FencedLockManager` the token is not overwritten: the repository logs a WARN when the stored token is higher than the acquired lock's, and you clear it yourself, with the subscription stopped on every node:
+
+```sql
+UPDATE durable_subscriptions SET fence_token = NULL WHERE subscriber_id = '<subscriber id>' AND aggregate_type = '<aggregate type>';
+```
+
 **First subscription behavior:**
 
 The `onFirstSubscriptionSubscribeFromAndIncluding` parameter only applies when a subscription is **first created** (no existing resume point):

@@ -36,7 +36,10 @@ import java.util.function.Consumer;
  */
 public interface PersistedEventHandler {
     /**
-     * This method will be called if {@link EventStoreSubscription#resetFrom(GlobalEventOrder, Consumer)} is called
+     * This method will be called if {@link EventStoreSubscription#resetFrom(GlobalEventOrder, Consumer)} is called.<br>
+     * On an exclusive subscription it is called once the reset has been saved, while the subscription still holds its
+     * fenced lock and before it stops, so no instance delivers from the reset point before it returns; a lock release
+     * meanwhile waits for it, so it must not wait for the subscription's lock or a lock release itself
      *
      * @param eventStoreSubscription           the {@link EventStoreSubscription} where {@link EventStoreSubscription#resetFrom(GlobalEventOrder, Consumer)} was called (useful if a {@link PersistedEventHandler} listens to multiple streams)
      * @param resetFromAndIncludingGlobalOrder the value provided to {@link EventStoreSubscription#resetFrom(GlobalEventOrder, Consumer)}. This {@link GlobalEventOrder} will become the new starting point in the
