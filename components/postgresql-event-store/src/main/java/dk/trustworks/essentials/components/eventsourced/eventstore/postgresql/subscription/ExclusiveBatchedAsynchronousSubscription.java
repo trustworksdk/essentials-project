@@ -175,11 +175,15 @@ public class ExclusiveBatchedAsynchronousSubscription extends AbstractEventStore
     /**
      * Every save of the resume point from now on carries the token of the lock just acquired, so the repository refuses a
      * late save of the previous lock holder once this holder has saved, and refuses this holder's saves once a later holder
-     * has - see {@link SubscriptionResumePoint#fencedBy(long)}
+     * has - see {@link SubscriptionResumePoint#fencedBy(long)}.<br>
+     * First, once per lock acquisition, a stored fence token higher than this lock's token - left by holders from before the
+     * lock's row was deleted, whose tokens restart at the initial value - is overwritten with this lock's token, after the
+     * repository verified the lock is held with it - see {@link DurableSubscriptionRepository#overwriteHigherStoredFenceToken}
      */
     private void fenceResumePointSaves(FencedLock fencedLock) {
         var fenceToken = fencedLock.getCurrentToken();
         if (fenceToken != null) {
+            durableSubscriptionRepository.overwriteHigherStoredFenceToken(subscriberId, aggregateType, fencedLock, fencedLockManager);
             resumePoint.fencedBy(fenceToken);
         } else {
             log.warn("[{}-{}] The acquired lock '{}' has no fence token - the resume point is saved without one",

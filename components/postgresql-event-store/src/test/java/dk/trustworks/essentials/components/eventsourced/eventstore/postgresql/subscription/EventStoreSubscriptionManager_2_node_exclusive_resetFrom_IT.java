@@ -163,10 +163,10 @@ class EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT {
     /**
      * F-007: a deleted fenced lock row ({@code deleteAllLocksInDB}/{@code deleteLockInDB}) is inserted again with the initial
      * token by the next acquire, while {@code durable_subscriptions.fence_token} keeps the higher token earlier holders wrote -
-     * so every resume point save of the new lock holder is refused.
+     * which refused every resume point save of the new lock holder. On acquire, the holder now overwrites the stored token
+     * after verifying the lock row is held with its token - see {@link DurableSubscriptionRepository#overwriteHigherStoredFenceToken}.
      */
     @Test
-    @Disabled("F-007: durable_subscriptions.fence_token outlives a deleted fenced lock row - the next lock holder, whose token restarts at the initial value, has every resume point save refused")
     void after_the_lock_row_is_deleted_the_next_lock_holder_saves_its_resume_point() {
         var node = createEventStoreSubscriptionManager("nodeA");
         appendEvents(node.getEventStore());
