@@ -59,7 +59,10 @@ public interface BatchedPersistedEventHandler {
     int handleBatch(List<PersistedEvent> events);
 
     /**
-     * Called when the subscription is reset to start from a specific {@link GlobalEventOrder}
+     * Called when the subscription is reset to start from a specific {@link GlobalEventOrder}.<br>
+     * On an exclusive subscription it is called once the reset has been saved, while the subscription still holds its
+     * fenced lock and before it stops, so no instance delivers from the reset point before it returns; a lock release
+     * meanwhile waits for it, so it must not wait for the subscription's lock or a lock release itself
      *
      * @param subscription                         the subscription that will be reset
      * @param subscribeFromAndIncludingGlobalOrder the global order to reset to

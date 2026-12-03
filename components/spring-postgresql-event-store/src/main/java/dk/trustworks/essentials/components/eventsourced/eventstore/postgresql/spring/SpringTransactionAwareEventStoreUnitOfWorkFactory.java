@@ -111,7 +111,7 @@ public class SpringTransactionAwareEventStoreUnitOfWorkFactory
                 log.trace("AfterRollback PersistedEvents for {} with {} persisted events", callback.getClass().getName(), rolledBackEvents.size());
                 callback.afterRollback(unitOfWork, rolledBackEvents);
             } catch (RuntimeException e) {
-                log.error(msg("Failed {} failed during afterRollback PersistedEvents", callback.getClass().getName()), e);
+                log.error(msg("PersistedEventsCommitLifecycleCallback {} failed during afterRollback", callback.getClass().getName()), e);
             }
         }
     }
