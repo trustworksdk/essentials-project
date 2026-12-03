@@ -81,14 +81,59 @@ class PersistedEventSubscriberResumePointTest {
         threadsToStop.forEach(Thread::interrupt);
     }
 
+    /**
+     * The I/O retry waits out its backoff on a timer. The delivery thread used to be freed meanwhile, so the events already
+     * requested were handled before the event waiting for its retry, and each advanced the resume point past it - a resume point
+     * saved then (the manager's periodic save) made the node that took the fenced lock over skip the event for good
+     * ({@code EventStoreSubscriptionManager_2_node_exclusivelySubscribeToAggregateEventsAsynchronously_IT}: one of 212 events never delivered)
+     */
     @Test
-    void stop_rewinds_a_resume_point_a_later_event_already_advanced() throws InterruptedException {
+    void an_event_waiting_for_its_io_retry_is_not_overtaken_by_the_events_after_it() {
+        var mayRetry      = new CountDownLatch(1);
+        var attemptsAtTwo = new AtomicInteger();
+        var handled       = new CopyOnWriteArrayList<Long>();
+        var subscriber = new PersistedEventSubscriber(event -> {
+            if (event.globalEventOrder().longValue() == 2) {
+                if (attemptsAtTwo.incrementAndGet() == 1) {
+                    throw new UncheckedIOException(new IOException("Intentional I/O failure handling #2"));
+                }
+                awaitQuietly(mayRetry);
+            }
+            handled.add(event.globalEventOrder().longValue());
+        },
+                                                      eventStoreSubscription,
+                                                      onErrorHandler,
+                                                      ioRetrySpec(),
+                                                      10,
+                                                      eventStore,
+                                                      SubscriptionErrorPolicy.stop());
+        subscriber.onSubscribe(mock(Subscription.class));
+        // The delivery thread - the polling flux's Publish-thread in production, which hands on #3 once onNext(#2) returned
+        var deliveryThread = Thread.ofPlatform().start(() -> {
+            subscriber.onNext(event(2));
+            subscriber.onNext(event(3));
+        });
+        threadsToStop.add(deliveryThread);
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).until(() -> attemptsAtTwo.get() == 2);
+
+        // #2 is being retried: #3 waits, and the resume point - what a save stores - stays at the event still owed
+        assertThat(handled).isEmpty();
+        assertThat(resumePoint.getResumeFromAndIncluding()).isEqualTo(GlobalEventOrder.of(2));
+        mayRetry.countDown();
+
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).until(() -> !deliveryThread.isAlive());
+        assertThat(handled).containsExactly(2L, 3L);
+        assertThat(resumePoint.getResumeFromAndIncluding()).isEqualTo(GlobalEventOrder.of(4));
+        verifyNoInteractions(onErrorHandler);
+    }
+
+    @Test
+    void stop_at_an_event_that_failed_after_an_io_retry_holds_the_resume_point_at_it() {
         var mayFailTheRetry = new CountDownLatch(1);
         var attemptsAtTwo   = new AtomicInteger();
         var subscriber = new PersistedEventSubscriber(event -> {
             if (event.globalEventOrder().longValue() == 2) {
                 if (attemptsAtTwo.incrementAndGet() == 1) {
-                    // Retried asynchronously by the I/O RetryBackoffSpec, which frees the delivery thread for #3
                     throw new UncheckedIOException(new IOException("Intentional I/O failure handling #2"));
                 }
                 awaitQuietly(mayFailTheRetry);
@@ -103,13 +148,17 @@ class PersistedEventSubscriberResumePointTest {
                                                       SubscriptionErrorPolicy.stop());
         subscriber.onSubscribe(mock(Subscription.class));
 
-        subscriber.onNext(event(2));
-        subscriber.onNext(event(3));
-        // #3 completed while #2 waits for its I/O retry, so the resume point is past the event that is about to fail
-        assertThat(resumePoint.getResumeFromAndIncluding()).isEqualTo(GlobalEventOrder.of(4));
+        var deliveryThread = Thread.ofPlatform().start(() -> {
+            subscriber.onNext(event(2));
+            subscriber.onNext(event(3));
+        });
+        threadsToStop.add(deliveryThread);
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).until(() -> attemptsAtTwo.get() == 2);
+        assertThat(resumePoint.getResumeFromAndIncluding()).isEqualTo(GlobalEventOrder.of(2));
         mayFailTheRetry.countDown();
 
         Awaitility.waitAtMost(Duration.ofSeconds(10)).until(subscriber::isStoppedByErrorPolicy);
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).until(() -> !deliveryThread.isAlive());
         assertThat(resumePoint.getResumeFromAndIncluding()).isEqualTo(GlobalEventOrder.of(2));
         verify(observer, timeout(5000)).subscriptionStoppedByErrorPolicy(eq(GlobalEventOrder.of(2)), any(), same(eventStoreSubscription));
         verifyNoInteractions(onErrorHandler);
@@ -485,7 +534,10 @@ class PersistedEventSubscriberResumePointTest {
                                                       acknowledged.acknowledgement());
         subscriber.onSubscribe(mock(Subscription.class));
 
-        subscriber.onNext(event(2));
+        // The delivery thread is kept until the retry handled the event
+        var deliveryThread = Thread.ofPlatform().start(() -> subscriber.onNext(event(2)));
+        threadsToStop.add(deliveryThread);
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).until(() -> attemptsAtTwo.get() == 2);
         assertThat(acknowledged.globalOrders()).isEmpty();
         mayHandle.countDown();
 
