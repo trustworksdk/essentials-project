@@ -63,6 +63,12 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
     private final Object     subscriberLifecycleLock = new Object();
 
     /**
+     * How long a disposed subscriber is given to complete before the resume point is saved and, where it applies, a new
+     * subscriber is subscribed - on a lock release, a resume after an error-policy stop and a reset
+     */
+    private static final long DISPOSED_SUBSCRIBER_COMPLETION_MILLIS = 500;
+
+    /**
      * @param context                   the arguments shared by every subscription — see {@link EventStoreSubscriptionContext#builder()}
      * @param durableContext            the resume-point arguments shared by the asynchronous subscriptions
      * @param fencedLockManager         the lock manager that decides which node owns this subscription
@@ -166,11 +172,15 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
     /**
      * Every save of the resume point from now on carries the token of the lock just acquired, so the repository refuses a
      * late save of the previous lock holder once this holder has saved, and refuses this holder's saves once a later holder
-     * has - see {@link SubscriptionResumePoint#fencedBy(long)}
+     * has - see {@link SubscriptionResumePoint#fencedBy(long)}.<br>
+     * First, once per lock acquisition, a stored fence token higher than this lock's token - left by holders from before the
+     * lock's row was deleted, whose tokens restart at the initial value - is overwritten with this lock's token, after the
+     * repository verified the lock is held with it - see {@link DurableSubscriptionRepository#overwriteHigherStoredFenceToken}
      */
     private void fenceResumePointSaves(FencedLock fencedLock) {
         var fenceToken = fencedLock.getCurrentToken();
         if (fenceToken != null) {
+            durableSubscriptionRepository.overwriteHigherStoredFenceToken(subscriberId, aggregateType, fencedLock, fencedLockManager);
             resumePoint.fencedBy(fenceToken);
         } else {
             log.warn("[{}-{}] The acquired lock '{}' has no fence token - the resume point is saved without one",
@@ -243,14 +253,8 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
             autoResumer.cancel();
             // Already disposed by the stop itself (asynchronously) - disposing again makes sure it is before we subscribe anew
             stoppedSubscriber.dispose();
-            try {
-                // Allow the reactive components to complete, as on a lock release
-                if (!isShutdownCleanupAbandoned()) {
-                    Thread.sleep(500);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            // Allow the reactive components to complete, as on a lock release
+            allowTheDisposedSubscriberToComplete();
             persistResumePointUntilSettled(durableSubscriptionRepository, resumePoint);
             subscribeFromResumePoint();
             return true;
@@ -296,15 +300,8 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
             log.error(msg("FencedLockAwareSubscriber#onLockReleased failed for lock {}", fencedLock.getName()), e);
         }
 
-        try {
-            // Allow the reactive components to complete
-            if (!isShutdownCleanupAbandoned()) {
-                Thread.sleep(500);
-            }
-        } catch (InterruptedException e) {
-            // Ignore
-            Thread.currentThread().interrupt();
-        }
+        // Allow the reactive components to complete
+        allowTheDisposedSubscriberToComplete();
 
         // Save resume point to be the next global order event AFTER the one we know we just handled
         persistResumePointUntilSettled(durableSubscriptionRepository, resumePoint);
@@ -429,7 +426,7 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
                     aggregateType,
                     subscribeFromAndIncludingGlobalOrder);
             if (!overrideResumePointWhileHoldingTheLock(subscribeFromAndIncludingGlobalOrder)) {
-                log.info("[{}-{}] Cannot reset resume point to fromAndIncluding {} because the underlying lock was lost before the reset was saved",
+                log.info("[{}-{}] Cannot reset resume point to fromAndIncluding {} because the underlying lock was lost, or the reset was not saved, before the reset could be applied",
                          subscriberId,
                          aggregateType,
                          subscribeFromAndIncludingGlobalOrder);
@@ -450,15 +447,44 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
     }
 
     /**
+     * Gives a just disposed subscriber {@link #DISPOSED_SUBSCRIBER_COMPLETION_MILLIS} to complete, unless the shutdown
+     * cleanup was abandoned. An interrupt ends the wait and is kept on the thread
+     */
+    private void allowTheDisposedSubscriberToComplete() {
+        try {
+            if (!isShutdownCleanupAbandoned()) {
+                Thread.sleep(DISPOSED_SUBSCRIBER_COMPLETION_MILLIS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
      * Stores the reset while this instance still holds the fenced lock, and only then lets the lock go ({@link #resetFrom}
      * stops the subscription afterwards, which releases it). Saved after the release, as before, another instance could
      * acquire the lock and read the old resume point first - and its first save, carrying its newer lock token, would then
      * overwrite the reset. Saved before, the reset carries this holder's token: it passes the repository's guard, and every
      * later lock holder reads it.<br>
      * The subscriber is disposed first and given the time a lock release gives it to complete, so it does not move the
-     * resume point after the reset (a subscriber stopped during a retry holds the resume point at the retried event).
+     * resume point after the reset (a subscriber stopped during a retry holds the resume point at the retried event).<br>
+     * All of it - the dispose, the wait for the subscriber to complete, the save and the event handler's {@code onResetFrom} -
+     * runs under {@link #subscriberLifecycleLock} with the fenced lock held, on purpose, so a lock-release callback or
+     * {@link #resumeIfStoppedByErrorPolicy()} on another thread waits for it:
+     * <ul>
+     *     <li>Released between the dispose and the save, the lock could be acquired again, here or elsewhere, and a new
+     *     subscriber would run from the old resume point while the reset is saved under it.</li>
+     *     <li>Released between the save and {@code onResetFrom}, another instance could take the lock over and handle events
+     *     from the reset point before this instance's handler has reset - whatever {@code onResetFrom} clears could then
+     *     include what the new holder already did. Calling {@code onResetFrom} while holding the lock means no instance
+     *     delivers from the reset point until the handler has reset.</li>
+     * </ul>
+     * The cost is that a lock release arriving meanwhile is handled only after {@code onResetFrom} returns, so a handler's
+     * {@code onResetFrom} must not wait for the subscription's lock or for a lock release.
      *
-     * @return false if the lock was lost before the reset could be saved - nothing was reset
+     * @return false if the lock was lost before the reset could be saved, or the repository did not write it (the save failed,
+     * or was refused because a newer fenced lock holder has written the resume point) - nothing was reset, and the subscriber
+     * goes on from where it was
      */
     private boolean overrideResumePointWhileHoldingTheLock(GlobalEventOrder subscribeFromAndIncludingGlobalOrder) {
         synchronized (subscriberLifecycleLock) {
@@ -469,29 +495,49 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
             if (subscriber != null) {
                 subscriber.dispose();
                 subscription = null;
-                try {
-                    // Allow the reactive components to complete, as on a lock release
-                    if (!isShutdownCleanupAbandoned()) {
-                        Thread.sleep(500);
-                    }
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+                // Allow the reactive components to complete, as on a lock release
+                allowTheDisposedSubscriberToComplete();
             }
-            overrideResumePoint(subscribeFromAndIncludingGlobalOrder);
-            return true;
+            return overrideResumePoint(subscribeFromAndIncludingGlobalOrder);
         }
     }
 
-    private void overrideResumePoint(GlobalEventOrder subscribeFromAndIncludingGlobalOrder) {
+    /**
+     * Called with {@link #subscriberLifecycleLock} held and the subscriber disposed.
+     *
+     * @return true if the repository wrote the reset; false if it did not - the resume point is then moved back to where it
+     * was and a new subscriber is subscribed from it, so neither the event handler nor the stored resume point sees a reset
+     */
+    private boolean overrideResumePoint(GlobalEventOrder subscribeFromAndIncludingGlobalOrder) {
         requireNonNull(subscribeFromAndIncludingGlobalOrder, "No subscribeFromAndIncludingGlobalOrder value provided");
         // Override resume point
         log.info("[{}-{}] Overriding resume point to start from-and-including-globalOrder {}",
                 subscriberId,
                 aggregateType,
                 subscribeFromAndIncludingGlobalOrder);
-        resumePoint.setResumeFromAndIncluding(subscribeFromAndIncludingGlobalOrder);
-        durableSubscriptionRepository.saveResumePoint(resumePoint);
+        var resumeFromBeforeTheReset = resumePoint.getResumeFromAndIncluding();
+        var reset                    = resumePoint.setResumeFromAndIncluding(subscribeFromAndIncludingGlobalOrder).snapshot();
+        Exception saveFailure = null;
+        try {
+            durableSubscriptionRepository.saveResumePoint(resumePoint);
+        } catch (Exception e) {
+            saveFailure = e;
+        }
+        // The repository reports a failed or refused save only through the resume point: a refused one is marked superseded,
+        // a failed one is logged and left unwritten
+        if (!resumePoint.isWritten(reset)) {
+            log.warn(msg("[{}-{}] Did not reset the resume point to fromAndIncluding {}: the reset was not saved - it failed, or a newer fenced lock holder has written the resume point. " +
+                                 "Nothing was reset; the subscriber goes on from and including globalOrder {}",
+                         subscriberId,
+                         aggregateType,
+                         subscribeFromAndIncludingGlobalOrder,
+                         resumeFromBeforeTheReset),
+                     saveFailure);
+            // A new epoch, so a later save writes this value over a reset the failed save might still have stored
+            resumePoint.setResumeFromAndIncluding(resumeFromBeforeTheReset);
+            subscribeFromResumePoint();
+            return false;
+        }
         // The resume point moved deliberately: a middle of a wide gap awaited below it must not be delivered after the reset
         eventStore.forgetGapMiddlesAwaitedInMemory(subscriberId, aggregateType);
         try {
@@ -504,6 +550,7 @@ public class ExclusiveAsynchronousSubscription extends AbstractEventStoreSubscri
                             subscribeFromAndIncludingGlobalOrder),
                     e);
         }
+        return true;
     }
 
     @Override

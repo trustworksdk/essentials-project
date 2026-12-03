@@ -303,6 +303,8 @@ public interface Outboxes {
                                                                                    log.info("FencedLock '{}' for Outbox '{}' was RELEASED - will stop Exclusive DurableQueueConsumer: {}", lockName, config.outboxName, durableQueueConsumer);
                                                                                    durableQueueConsumer.cancel();
                                                                                    log.info("Stopped Exclusive DurableQueueConsumer for Outbox '{}': {}", config.outboxName, durableQueueConsumer);
+                                                                                   // Cleared, so isConsumingMessages() reports false and a later lockReleased that overlaps a lockAcquired (shutdown) WARNs instead of cancelling this stale consumer again
+                                                                                   durableQueueConsumer = null;
                                                                                } else {
                                                                                    log.warn("FencedLock '{}' for Outbox '{}' was RELEASED - didn't find an Exclusive DurableQueueConsumer!", lockName, config.outboxName);
                                                                                }

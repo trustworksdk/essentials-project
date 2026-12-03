@@ -1607,16 +1607,17 @@ public abstract class DBFencedLockManager<UOW extends UnitOfWork, LOCK extends D
             if (!started) {
                 // Every registration is a kept one while the lock manager is stopped: start() schedules it with this callback
                 var replaced = new boolean[1];
-                asyncLockAcquirings.computeIfPresent(lockName, (name, kept) -> {
+                var keptAcquiring = asyncLockAcquirings.computeIfPresent(lockName, (name, kept) -> {
                     if (kept.lockCallback() == lockCallback) {
                         return kept;
                     }
                     replaced[0] = true;
                     return new AsyncLockAcquiring(lockCallback, true, kept.scheduledFuture());
                 });
-                if (replaced[0]) {
-                    log.debug("[{}] Lock Manager isn't started - replaced the callback of the kept async lock acquiring for lock '{}', "
-                              + "which start() resumes", lockManagerInstanceId, lockName);
+                if (keptAcquiring != null) {
+                    // Called with the kept callback itself, or with another one replacing it: either way start() resumes it
+                    log.debug("[{}] Lock Manager isn't started - {} the kept async lock acquiring for lock '{}', which start() resumes",
+                              lockManagerInstanceId, replaced[0] ? "replaced the callback of" : "keeping", lockName);
                     return;
                 }
             }

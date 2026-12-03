@@ -744,6 +744,95 @@ class DBFencedLockManagerAcquiredCallbackErrorTest {
     }
 
     /**
+     * Called again with the kept callback itself while the lock manager is stopped, <code>acquireLockAsync</code> keeps the
+     * registration, which <code>start()</code> resumes - so it must not log the WARN for a lost call, which says the lock is
+     * not acquired for the callback after <code>start()</code> either
+     */
+    @Test
+    void acquireLockAsync_with_the_kept_callback_while_the_lock_manager_is_stopped_logs_no_warn_and_start_resumes_it() {
+        var callback = new CountingLockCallback();
+        node.acquireLockAsync(LOCK_NAME, callback);
+        Awaitility.waitAtMost(Duration.ofSeconds(5))
+                  .untilAsserted(() -> assertThat(callback.acquired.get()).isEqualTo(1));
+        node.stop();
+        assertThat(callback.released.get()).isEqualTo(1);
+
+        var logEvents = captureLockManagerLog();
+        try {
+            node.acquireLockAsync(LOCK_NAME, callback);
+
+            assertThat(logEvents.list.stream()
+                                     .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
+                                     .map(ILoggingEvent::getFormattedMessage)
+                                     .toList())
+                    .isEmpty();
+        } finally {
+            detachLockManagerLog(logEvents);
+        }
+
+        node.start();
+        Awaitility.waitAtMost(Duration.ofSeconds(5))
+                  .untilAsserted(() -> assertThat(callback.acquired.get()).isEqualTo(2));
+    }
+
+    /**
+     * The guarantee every late-<code>lockAcquired</code> guard (Inboxes, Outboxes, the scheduler, the subscriptions and view
+     * processors) relies on, and which <code>ShutdownOverlapFencedLockManager</code> in foundation-test replays without timing:
+     * when the shutdown's {@link DBFencedLockManager#cancelAsyncLockAcquiring(LockName)} gives up waiting for the tick that
+     * is delivering <code>lockAcquired</code> and releases the lock locally, the very {@link FencedLock} that
+     * <code>lockAcquired</code> was handed reads <code>isLocked() == false</code> from then on - so a guard checking it
+     * starts nothing.
+     */
+    @Test
+    void a_lock_released_locally_by_a_shutdown_cancel_while_lock_acquired_runs_reads_as_not_locked_in_lock_acquired() throws Exception {
+        var entered                = new CountDownLatch(1);
+        var proceed                = new CountDownLatch(1);
+        var checked                = new CountDownLatch(1);
+        var acquiredLock           = new AtomicReference<FencedLock>();
+        var releasedLock           = new AtomicReference<FencedLock>();
+        var isLockedAfterRelease   = new AtomicReference<Boolean>();
+        var isLockedByThisInstance = new AtomicReference<Boolean>();
+        node.acquireLockAsync(LOCK_NAME, LockCallback.builder()
+                                                     .onLockAcquired(lock -> {
+                                                         acquiredLock.set(lock);
+                                                         entered.countDown();
+                                                         // Uninterruptibly: shutdownStarting and the cancel interrupt the tick
+                                                         var interrupted = false;
+                                                         while (true) {
+                                                             try {
+                                                                 proceed.await();
+                                                                 break;
+                                                             } catch (InterruptedException e) {
+                                                                 interrupted = true;
+                                                             }
+                                                         }
+                                                         isLockedAfterRelease.set(lock.isLocked());
+                                                         isLockedByThisInstance.set(lock.isLockedByThisLockManagerInstance());
+                                                         checked.countDown();
+                                                         if (interrupted) {
+                                                             Thread.currentThread().interrupt();
+                                                         }
+                                                     })
+                                                     .onLockReleased(releasedLock::set)
+                                                     .build());
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(acquiredLock.get().isLocked()).isTrue();
+
+        // The tick holds the lock manager's lock while lockAcquired runs, so the shutdown's one bounded release attempt
+        // gives up waiting for it and the lock is released locally
+        node.shutdownStarting(ShutdownContext.startingNow(Duration.ofMillis(300)));
+        node.cancelAsyncLockAcquiring(LOCK_NAME);
+        assertThat(releasedLock.get()).isSameAs(acquiredLock.get());
+
+        proceed.countDown();
+        assertThat(checked.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(isLockedAfterRelease.get()).isFalse();
+        assertThat(isLockedByThisInstance.get()).isFalse();
+        // The bounded attempt gave up, so the release in the DB was skipped: the row is left to expire after the lock timeout
+        assertThat(storage.rows.get(LOCK_NAME).lockedBy()).isEqualTo("node");
+    }
+
+    /**
      * The replacement releases the lock the resumed acquiring acquired for the kept callback. When that callback's
      * <code>lockReleased</code> throws, the failure is logged at ERROR and the new callback is registered all the same: the
      * next tick acquires the lock for it, and the kept callback is not called again.

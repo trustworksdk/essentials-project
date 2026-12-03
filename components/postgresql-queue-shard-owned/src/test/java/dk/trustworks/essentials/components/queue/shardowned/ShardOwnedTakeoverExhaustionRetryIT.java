@@ -148,6 +148,46 @@ class ShardOwnedTakeoverExhaustionRetryIT {
         assertThat(deadLetterError(MessageId.Lane.UNORDERED, 3)).as("not dead-lettered by a reconnect").isEmpty();
     }
 
+    /**
+     * The dead letter keeps the row's stored {@code last_error}, and the observer must be told that same error - not
+     * {@link ShardOwnedStorage#EXHAUSTED_BY_TAKEOVERS}, whose text says no error was stored
+     */
+    @Test
+    void an_unordered_takeover_dead_letter_tells_the_observer_the_error_it_stored() throws Exception {
+        insertUnordered(1, MAX_ATTEMPTS - 2, -7L);
+        try (var connection = dataSource.getConnection()) {
+            assertThat(storage.failSessionRow(connection, SHARD, 1, -7L, "java.lang.IllegalStateException: stored failure")).isTrue();
+        }
+        var fence = storage.acquireLease("unordered", SHARD, OWNER, 60_000).orElseThrow();
+        var owner = new ShardOwner(storage, SHARD, fence, ShardOwnerSettings.defaults(), (id, payload, type) -> { },
+                                   metrics(), RedeliveryPolicy.fixed(Duration.ofSeconds(1), MAX_ATTEMPTS), new ShardWakeup(),
+                                   OWNER, HandlerDispatch.inline(), false);
+        try (var connection = dataSource.getConnection()) {
+            owner.onTakeover(connection);
+        }
+        assertThat(deadLetterError(MessageId.Lane.UNORDERED, 1)).contains("java.lang.IllegalStateException: stored failure");
+        assertThat(deadLettered).containsExactly(new DeadLettered(new MessageId(MessageId.Lane.UNORDERED, SHARD, 1), MAX_ATTEMPTS,
+                                                                  "java.lang.IllegalStateException: stored failure"));
+    }
+
+    @Test
+    void an_ordered_takeover_dead_letter_tells_the_observer_the_error_it_stored() throws Exception {
+        insertOrdered("key-1", 0, 1, MAX_ATTEMPTS - 1);
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.executeUpdate("UPDATE " + ORDERED_TABLE + " SET last_error = 'java.lang.IllegalStateException: stored failure' WHERE seq = 1");
+        }
+        var fence = storage.acquireLease("ordered", SHARD, OWNER, 60_000).orElseThrow();
+        var owner = new OrderedShardOwner(storage, SHARD, fence, ShardOwnerSettings.defaults(), (id, key, payload, type) -> { },
+                                          metrics(), RedeliveryPolicy.fixed(Duration.ofSeconds(1), MAX_ATTEMPTS), OWNER,
+                                          new ShardWakeup(), HandlerDispatch.inline(), false);
+        try (var connection = dataSource.getConnection()) {
+            owner.onTakeover(connection);
+        }
+        assertThat(deadLetterError(MessageId.Lane.ORDERED, 1)).contains("java.lang.IllegalStateException: stored failure");
+        assertThat(deadLettered).containsExactly(new DeadLettered(new MessageId(MessageId.Lane.ORDERED, SHARD, 1), MAX_ATTEMPTS,
+                                                                  "java.lang.IllegalStateException: stored failure"));
+    }
+
     @Test
     void an_ordered_takeover_whose_dead_letter_pass_fails_charges_once_and_parks_the_exhausted_row_on_the_retry() throws Exception {
         insertOrdered("key-1", 0, 1, MAX_ATTEMPTS - 1);

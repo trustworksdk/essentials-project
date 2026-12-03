@@ -16,11 +16,13 @@
 
 package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription;
 
+import dk.trustworks.essentials.components.distributed.fencedlock.postgresql.PostgresqlFencedLockManager;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.EventStore;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription.jdbi.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.GlobalEventOrder;
 import dk.trustworks.essentials.components.foundation.IOExceptionUtil;
+import dk.trustworks.essentials.components.foundation.fencedlock.*;
 import dk.trustworks.essentials.components.foundation.postgresql.*;
 import dk.trustworks.essentials.components.foundation.schema.*;
 import dk.trustworks.essentials.components.foundation.transaction.jdbi.HandleAwareUnitOfWorkFactory;
@@ -456,6 +458,100 @@ public final class PostgresqlDurableSubscriptionRepository implements DurableSub
                       snapshot.repositionEpoch());
         }
         subscriptionResumePoint.markAsSuperseded(snapshot);
+    }
+
+    /**
+     * When {@code fencedLockManager} is a {@link PostgresqlFencedLockManager}, ONE statement, in its own transaction, lowers a
+     * stored {@code fence_token} that is higher than {@code fencedLock}'s token to that token - and only while the lock's row
+     * in the lock manager's table ({@link PostgresqlFencedLockManager#getFencedLocksTableName()}) has exactly that
+     * {@code last_issued_fence_token} and is held by {@code fencedLock}'s lock manager instance. The lock row is read
+     * {@code FOR SHARE}, so a takeover of the lock cannot commit while the statement runs. A stale holder - its lock taken
+     * over, so the lock row's token is now higher than the one it holds - therefore never takes the row back.<br>
+     * The lock table must be in the same database as the durable subscriptions table. Any other lock manager: nothing is
+     * overwritten, and a stored token higher than the lock's is logged at WARN with the statement that clears it.
+     * A failure is logged at WARN, never thrown - the subscription then runs as without this check.
+     */
+    @Override
+    public boolean overwriteHigherStoredFenceToken(SubscriberId subscriberId,
+                                                   AggregateType aggregateType,
+                                                   FencedLock fencedLock,
+                                                   FencedLockManager fencedLockManager) {
+        requireNonNull(subscriberId, "No subscriberId provided");
+        requireNonNull(aggregateType, "No aggregateType provided");
+        requireNonNull(fencedLock, "No fencedLock provided");
+        requireNonNull(fencedLockManager, "No fencedLockManager provided");
+        var lockToken        = fencedLock.getCurrentToken();
+        var lockedByInstance = fencedLock.getLockedByLockManagerInstanceId();
+        if (lockToken == null || lockedByInstance == null) {
+            return false;
+        }
+        try {
+            if (!(fencedLockManager instanceof PostgresqlFencedLockManager postgresqlFencedLockManager)) {
+                warnIfStoredFenceTokenIsHigher(subscriberId, aggregateType, fencedLock, lockToken, fencedLockManager);
+                return false;
+            }
+            var fencedLocksTableName = postgresqlFencedLockManager.getFencedLocksTableName();
+            PostgresqlUtil.checkIsValidTableOrColumnName(fencedLocksTableName);
+            int rowsUpdated = unitOfWorkFactory.withUnitOfWork(uow -> uow.handle().createUpdate("UPDATE " + this.durableSubscriptionsTableName +
+                                                                                                        " SET fence_token = :fence_token" +
+                                                                                                        " WHERE aggregate_type = :aggregate_type AND subscriber_id = :subscriber_id" +
+                                                                                                        " AND fence_token > :fence_token" +
+                                                                                                        " AND EXISTS (SELECT 1 FROM " + fencedLocksTableName +
+                                                                                                        "   WHERE lock_name = :lock_name AND last_issued_fence_token = :fence_token" +
+                                                                                                        "   AND locked_by_lockmanager_instance_id = :locked_by_lockmanager_instance_id FOR SHARE)")
+                                                                                         .bind("fence_token", lockToken.longValue())
+                                                                                         .bind("aggregate_type", aggregateType)
+                                                                                         .bind("subscriber_id", subscriberId)
+                                                                                         .bind("lock_name", fencedLock.getName().toString())
+                                                                                         .bind("locked_by_lockmanager_instance_id", lockedByInstance)
+                                                                                         .execute());
+            if (rowsUpdated > 0) {
+                log.warn("[{}-{}] The stored fence token was higher than the token {} of the fenced lock '{}' this subscription has just acquired - " +
+                                 "the lock's row was deleted or the lock manager/table switched since. Verified that '{}' holds the lock with token {} and overwrote the stored fence token with it",
+                         subscriberId,
+                         aggregateType,
+                         lockToken,
+                         fencedLock.getName(),
+                         lockedByInstance,
+                         lockToken);
+                return true;
+            }
+            return false;
+        } catch (Exception e) {
+            log.warn(msg("[{}-{}] Could not check the stored fence token against the token {} of the acquired fenced lock '{}'. " +
+                                 "If resume point saves are refused because the lock's token restarted below the stored fence token, clear it with: {}",
+                         subscriberId,
+                         aggregateType,
+                         lockToken,
+                         fencedLock.getName(),
+                         clearFenceTokenStatement(subscriberId, aggregateType)), e);
+            return false;
+        }
+    }
+
+    private void warnIfStoredFenceTokenIsHigher(SubscriberId subscriberId, AggregateType aggregateType, FencedLock fencedLock, long lockToken, FencedLockManager fencedLockManager) {
+        var storedFenceToken = unitOfWorkFactory.withUnitOfWork(uow -> uow.handle().createQuery("SELECT fence_token FROM " + this.durableSubscriptionsTableName +
+                                                                                                        " WHERE aggregate_type = :aggregate_type AND subscriber_id = :subscriber_id")
+                                                                          .bind("aggregate_type", aggregateType)
+                                                                          .bind("subscriber_id", subscriberId)
+                                                                          .mapTo(Long.class)
+                                                                          .findOne());
+        storedFenceToken.filter(stored -> stored > lockToken)
+                        .ifPresent(stored -> log.warn("[{}-{}] The stored fence token {} is higher than the token {} of the fenced lock '{}' this subscription has just acquired, " +
+                                                              "so every resume point save of this lock holder will be refused. The lock manager ({}) is not a PostgresqlFencedLockManager, " +
+                                                              "so the lock cannot be verified and the stored token is not overwritten. If the lock's tokens restarted (its storage was deleted or switched), " +
+                                                              "stop the subscription on every node and clear the stored token with: {}",
+                                                      subscriberId,
+                                                      aggregateType,
+                                                      stored,
+                                                      lockToken,
+                                                      fencedLock.getName(),
+                                                      fencedLockManager.getClass().getName(),
+                                                      clearFenceTokenStatement(subscriberId, aggregateType)));
+    }
+
+    private String clearFenceTokenStatement(SubscriberId subscriberId, AggregateType aggregateType) {
+        return "UPDATE " + this.durableSubscriptionsTableName + " SET fence_token = NULL WHERE subscriber_id = '" + subscriberId + "' AND aggregate_type = '" + aggregateType + "'";
     }
 
     @Override

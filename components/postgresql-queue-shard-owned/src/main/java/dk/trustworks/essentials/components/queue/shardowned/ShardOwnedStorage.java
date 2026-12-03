@@ -719,18 +719,23 @@ public final class ShardOwnedStorage {
     /**
      * {@link #failSessionRow(Connection, int, long, long)}, also storing the failure as the row's {@code last_error}.
      *
-     * @param error the failure as {@link DeliveryErrorText} renders it; null leaves the stored one as it is
+     * @param error the failure as {@link DeliveryErrorText} renders it; null leaves the stored one as it is. Only named in
+     *              the statement when given, as in {@code scheduleRetry}, so a caller that stores none does not need the column
      * @return whether the row was still this session's
      */
     public boolean failSessionRow(Connection connection, int shard, long seq, long sessionFence, String error) throws SQLException {
         try (var statement = connection.prepareStatement(
-                "UPDATE " + UNORDERED_TABLE + " SET attempts = attempts + 1, visible_at = now(), lease = NULL, lease_until = NULL, last_error = COALESCE(?, last_error)"
+                "UPDATE " + UNORDERED_TABLE + " SET attempts = attempts + 1, visible_at = now(), lease = NULL, lease_until = NULL"
+                        + (error != null ? ", last_error = ?" : "")
                         + " WHERE queue_id = ? AND shard = ? AND seq = ? AND lease = ?")) {
-            statement.setString(1, error);
-            statement.setShort(2, queueId);
-            statement.setInt(3, shard);
-            statement.setLong(4, seq);
-            statement.setLong(5, sessionFence);
+            var index = 1;
+            if (error != null) {
+                statement.setString(index++, error);
+            }
+            statement.setShort(index++, queueId);
+            statement.setInt(index++, shard);
+            statement.setLong(index++, seq);
+            statement.setLong(index, sessionFence);
             return statement.executeUpdate() > 0;
         }
     }
@@ -1218,8 +1223,9 @@ public final class ShardOwnedStorage {
     }
 
     /**
-     * The error recorded for a message dead-lettered by {@link #exhaustedAfterTakeover}, and the message of the cause
-     * the owners hand to {@code QueueObserver.deadLettered} for it.
+     * The error recorded for a message dead-lettered by {@link #exhaustedAfterTakeover} whose live row stored no error of
+     * its own. The owners hand {@code QueueObserver.deadLettered} a cause whose message is the error the dead letter was
+     * actually stored with ({@link #moveExhaustedByTakeoversToDeadLetterIfOwned} returns it): this text, or the row's own.
      * <p>
      * It must hold for every row that pass can park, and the pass cannot tell them apart. Usually no failure was ever
      * recorded for the message - its handler never returned, or its owner lost the shard before recording one - but
@@ -2471,7 +2477,7 @@ public final class ShardOwnedStorage {
      *         succeed silently in that case, which let a caller report a dead letter that did not exist
      */
     public boolean moveToDeadLetter(Connection connection, String table, String lane, int shard, long seq, String error) throws SQLException {
-        return moveToDeadLetter(connection, table, lane, shard, seq, error, null, 0L, false);
+        return moveToDeadLetter(connection, table, lane, shard, seq, error, null, 0L, false).moved();
     }
 
     /**
@@ -2485,7 +2491,7 @@ public final class ShardOwnedStorage {
     public boolean moveToDeadLetterIfOwned(Connection connection, String table, String lane, int shard, long seq, String error,
                                            String owner, long fence) throws SQLException {
         requireNonNull(owner, "No owner provided");
-        return moveToDeadLetter(connection, table, lane, shard, seq, error, owner, fence, false);
+        return moveToDeadLetter(connection, table, lane, shard, seq, error, owner, fence, false).moved();
     }
 
     /**
@@ -2494,22 +2500,34 @@ public final class ShardOwnedStorage {
      * {@link #EXHAUSTED_BY_TAKEOVERS} only when the row stored none (no failure recorded, or recorded by a release
      * before 0.61.1, which kept no error on a live row).
      *
-     * @return false, with nothing changed, when the owner no longer holds the lease or the row is gone
+     * @return the {@code last_error} the dead letter was stored with - what the owners hand to
+     *         {@code QueueObserver.deadLettered} as the cause's message, so the observer is told what the dead-letter
+     *         table holds - or null, with nothing changed, when the owner no longer holds the lease or the row is gone
      */
-    public boolean moveExhaustedByTakeoversToDeadLetterIfOwned(Connection connection, String table, String lane, int shard, long seq,
-                                                               String owner, long fence) throws SQLException {
+    public String moveExhaustedByTakeoversToDeadLetterIfOwned(Connection connection, String table, String lane, int shard, long seq,
+                                                              String owner, long fence) throws SQLException {
         requireNonNull(owner, "No owner provided");
-        return moveToDeadLetter(connection, table, lane, shard, seq, EXHAUSTED_BY_TAKEOVERS, owner, fence, true);
+        var move = moveToDeadLetter(connection, table, lane, shard, seq, EXHAUSTED_BY_TAKEOVERS, owner, fence, true);
+        return move.moved() ? move.storedError() : null;
+    }
+
+    /**
+     * @param moved       whether the row was moved
+     * @param storedError the {@code last_error} the dead letter was stored with; meaningless when nothing was moved
+     */
+    private record DeadLetterMoveResult(boolean moved, String storedError) {
+        private static final DeadLetterMoveResult NOT_MOVED = new DeadLetterMoveResult(false, null);
     }
 
     /**
      * @param keepStoredError true: the row's own {@code last_error} wins, {@code error} is the fallback when it has none
      */
-    private boolean moveToDeadLetter(Connection connection, String table, String lane, int shard, long seq, String error,
+    private DeadLetterMoveResult moveToDeadLetter(Connection connection, String table, String lane, int shard, long seq, String error,
                                      String owner, long fence, boolean keepStoredError) throws SQLException {
         var autoCommit = connection.getAutoCommit();
         connection.setAutoCommit(false);
         try {
+            String storedError;
             var keyColumns = ORDERED_TABLE.equals(table) ? "msg_key, key_order" : "NULL, NULL";
             try (var insert = connection.prepareStatement(
                     "INSERT INTO " + DLQ_TABLE + " (queue_id, shard, source_lane, msg_key, key_order, seq,"
@@ -2517,7 +2535,10 @@ public final class ShardOwnedStorage {
                             + " SELECT queue_id, shard, ?, " + keyColumns + ", seq, payload, payload_type, attempts, "
                             + (keepStoredError ? "COALESCE(m.last_error, ?)" : "?")
                             + " FROM " + table + " m WHERE m.queue_id = ? AND m.shard = ? AND m.seq = ?"
-                            + (owner != null ? ownedByClause("m") : ""))) {
+                            + (owner != null ? ownedByClause("m") : "")
+                            // Only the takeover pass needs to read back what was stored (the row's own error may win);
+                            // every other move stores exactly the error it was given
+                            + (keepStoredError ? " RETURNING last_error" : ""))) {
                 insert.setString(1, lane);
                 insert.setString(2, error);
                 insert.setShort(3, queueId);
@@ -2528,9 +2549,20 @@ public final class ShardOwnedStorage {
                     insert.setString(7, owner);
                     insert.setLong(8, fence);
                 }
-                if (insert.executeUpdate() == 0) {
-                    connection.rollback();
-                    return false;
+                if (keepStoredError) {
+                    try (var inserted = insert.executeQuery()) {
+                        if (!inserted.next()) {
+                            connection.rollback();
+                            return DeadLetterMoveResult.NOT_MOVED;
+                        }
+                        storedError = inserted.getString(1);
+                    }
+                } else {
+                    if (insert.executeUpdate() == 0) {
+                        connection.rollback();
+                        return DeadLetterMoveResult.NOT_MOVED;
+                    }
+                    storedError = error;
                 }
             }
             try (var delete = connection.prepareStatement(
@@ -2541,7 +2573,7 @@ public final class ShardOwnedStorage {
                 delete.executeUpdate();
             }
             connection.commit();
-            return true;
+            return new DeadLetterMoveResult(true, storedError);
         } catch (SQLException e) {
             connection.rollback();
             throw e;

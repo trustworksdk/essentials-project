@@ -307,9 +307,12 @@ public abstract class DefaultDurableQueueConsumer<DURABLE_QUEUES extends Durable
                                                                                   return nextMessageReadyForDelivery;
                                                                               }
                                                                              )
-                                                                // No timeout here: a fetch on a stalled connection is bounded by the driver's socket timeout
-                                                                // (pgjdbc socketTimeout, MongoDB socketTimeoutMS), which also covers every other statement.
-                                                                // An optional per-consumer fetch timeout is on the roadmap (RW-6)
+                                                                // No timeout here: a fetch on a stalled (half-open) connection is bounded only when the
+                                                                // application configures a driver socket timeout (pgjdbc socketTimeout, MongoDB
+                                                                // socketTimeoutMS), which then covers every other statement too. Both default to 0 =
+                                                                // no timeout, so with the defaults nothing bounds the fetch and this consumer's polling
+                                                                // can hang until the OS drops the connection. An optional per-consumer fetch timeout is
+                                                                // on the roadmap (RW-6)
                                                                 .onErrorResume(throwable -> {
                                                                     if (isCriticalError(throwable)) {
                                                                         return Mono.error(throwable);

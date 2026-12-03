@@ -39,13 +39,23 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * {@link #deliverLockAcquired(LockName)} plays an ordinary acquisition, so a test can also check that the component still
  * starts its work when nothing overlaps.
  * <p>
+ * That the {@link FencedLock} a late <code>lockAcquired</code> is handed reads <code>isLocked() == false</code> once the
+ * shutdown release has released it locally - which this double hard-codes, and every late-<code>lockAcquired</code> guard
+ * relies on - is checked against the real {@link DBFencedLockManager} by foundation's
+ * <code>DBFencedLockManagerAcquiredCallbackErrorTest.a_lock_released_locally_by_a_shutdown_cancel_while_lock_acquired_runs_reads_as_not_locked_in_lock_acquired</code>.
+ * <p>
  * The foundation module's own tests that need it live in foundation-test's test tree, because foundation-test depends on
  * foundation.
  */
 public final class ShutdownOverlapFencedLockManager implements FencedLockManager {
-    private final Map<LockName, LockCallback> callbacks = new ConcurrentHashMap<>();
-    private final Map<LockName, TestLock>     locks     = new ConcurrentHashMap<>();
-    private final List<LockName>              cancelled = Collections.synchronizedList(new ArrayList<>());
+    private final Map<LockName, LockCallback> callbacks          = new ConcurrentHashMap<>();
+    /**
+     * The callback each {@link #cancelAsyncLockAcquiring(LockName)} removed, kept only so {@link #deliverLateLockAcquired(LockName)}
+     * has a target - as the real tick still holds the callback it was scheduled for
+     */
+    private final Map<LockName, LockCallback> cancelledCallbacks = new ConcurrentHashMap<>();
+    private final Map<LockName, OverlapLock>  locks              = new ConcurrentHashMap<>();
+    private final List<LockName>              cancelled          = Collections.synchronizedList(new ArrayList<>());
     private volatile boolean                  started;
     private          long                     nextToken = 1;
 
@@ -54,7 +64,9 @@ public final class ShutdownOverlapFencedLockManager implements FencedLockManager
         requireNonNull(lockName, "No lockName provided");
         requireNonNull(lockCallback, "No lockCallback provided");
         callbacks.put(lockName, lockCallback);
-        locks.put(lockName, new TestLock(lockName, nextToken++));
+        var token = nextToken;
+        nextToken++;
+        locks.put(lockName, new OverlapLock(lockName, token));
     }
 
     /**
@@ -62,8 +74,9 @@ public final class ShutdownOverlapFencedLockManager implements FencedLockManager
      */
     public void deliverLockAcquired(LockName lockName) {
         var lock = requireNonNull(locks.get(lockName), "Nothing called acquireLockAsync for " + lockName);
+        var callback = callbackFor(lockName);
         lock.locked = true;
-        callbackFor(lockName).lockAcquired(lock);
+        callback.lockAcquired(lock);
     }
 
     /**
@@ -75,19 +88,25 @@ public final class ShutdownOverlapFencedLockManager implements FencedLockManager
         if (!cancelled.contains(lockName)) {
             throw new IllegalStateException("cancelAsyncLockAcquiring was not called for " + lockName + " - nothing overlapped");
         }
-        callbackFor(lockName).lockAcquired(lock);
+        requireNonNull(cancelledCallbacks.get(lockName), "Nothing called acquireLockAsync for " + lockName).lockAcquired(lock);
     }
 
     /**
      * The shutdown release's local half: the lock, which the tick has recorded and is about to hand to
-     * <code>lockAcquired</code>, is marked released and <code>lockReleased</code> is called
+     * <code>lockAcquired</code>, is marked released and <code>lockReleased</code> is called. As in {@link DBFencedLockManager},
+     * the cancel removes the registration for good: a second cancel calls <code>lockReleased</code> no more, and
+     * {@link #deliverLockAcquired(LockName)} fails after it
      */
     @Override
     public void cancelAsyncLockAcquiring(LockName lockName) {
         cancelled.add(lockName);
-        var lock     = locks.get(lockName);
-        var callback = callbacks.get(lockName);
-        if (lock == null || callback == null) {
+        var callback = callbacks.remove(lockName);
+        if (callback == null) {
+            return;
+        }
+        cancelledCallbacks.put(lockName, callback);
+        var lock = locks.get(lockName);
+        if (lock == null) {
             return;
         }
         lock.locked = false;
@@ -158,13 +177,13 @@ public final class ShutdownOverlapFencedLockManager implements FencedLockManager
         return started;
     }
 
-    private static final class TestLock implements FencedLock {
+    private static final class OverlapLock implements FencedLock {
         private final    LockName       name;
         private final    long           token;
         private final    OffsetDateTime acquired = OffsetDateTime.now();
         private volatile boolean        locked;
 
-        private TestLock(LockName name, long token) {
+        private OverlapLock(LockName name, long token) {
             this.name = name;
             this.token = token;
         }

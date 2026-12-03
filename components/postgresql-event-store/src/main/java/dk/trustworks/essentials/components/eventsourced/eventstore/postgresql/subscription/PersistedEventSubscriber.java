@@ -30,6 +30,7 @@ import reactor.core.scheduler.Schedulers;
 import reactor.util.retry.*;
 
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 
@@ -319,6 +320,7 @@ public class PersistedEventSubscriber extends BaseSubscriber<PersistedEvent> {
         // Outside the callable, so an I/O retry (which re-subscribes the callable) doesn't reset the policy's retry budget
         var policyRetriesPerformed = new AtomicInteger();
         var attemptsStarted        = new AtomicInteger();
+        var handlingEnded          = new CountDownLatch(1);
         Mono.fromCallable(() -> {
                     if (attemptsStarted.getAndIncrement() > 0 && isStopped()) {
                         // An I/O retry must not outlive the subscriber - it would handle the event after the stop
@@ -394,14 +396,18 @@ public class PersistedEventSubscriber extends BaseSubscriber<PersistedEvent> {
                         }))
                 .doFinally(signalType -> {
                     // Runs after the error consumer below, so a STOP (or a stop mid-retry) has already been recorded when an event fails
-                    synchronized (resumePointLock) {
-                        if (!resumePointHeld) {
-                            // advance (not set): gap-filled events are delivered out of order, so an older
-                            // event can complete last and must not rewind the resume point. A gap fill's gap was
-                            // resolved with its acknowledgement, in the unit of work that handled it (or, by an event
-                            // store that does not honour the acknowledgement, once hookOnNext returned)
-                            resumePoint.advanceResumeFromAndIncluding(e.globalEventOrder().increment());
+                    try {
+                        synchronized (resumePointLock) {
+                            if (!resumePointHeld) {
+                                // advance (not set): gap-filled events are delivered out of order, so an older
+                                // event can complete last and must not rewind the resume point. A gap fill's gap was
+                                // resolved with its acknowledgement, in the unit of work that handled it (or, by an event
+                                // store that does not honour the acknowledgement, once hookOnNext returned)
+                                resumePoint.advanceResumeFromAndIncluding(e.globalEventOrder().increment());
+                            }
                         }
+                    } finally {
+                        handlingEnded.countDown();
                     }
                 })
                 .subscribe(requestSize -> {
@@ -450,6 +456,38 @@ public class PersistedEventSubscriber extends BaseSubscriber<PersistedEvent> {
                                 onErrorHandler.accept(e, failure.getCause());
                             }
                         });
+        awaitHandlingEnded(handlingEnded);
+    }
+
+    /**
+     * Keeps the delivery thread until the event's handling has ended - handled, given up on or abandoned by a stop.<br>
+     * The I/O retry ({@code forwardToEventHandlerRetryBackoffSpec}) waits out its backoff on a timer, so without this wait
+     * {@link #hookOnNext} returned as soon as the first attempt failed, and the events already requested were handled while the
+     * failed one waited for its retry: out of order, and each of them advanced the resume point past the event still owed.
+     * A resume point saved meanwhile (the manager's periodic save, a fenced-lock release) skipped that event for whoever
+     * resumed from it - after a crash, or on the node that took the fenced lock over while the database was unreachable.<br>
+     * An interrupt does not end the wait: a stop ends the retry at its next attempt (see {@link SubscriptionStoppedDuringRetryException}),
+     * and an interrupt without a stop (a CDC source switch) must not let later events overtake the event. The interrupt is kept on the thread
+     */
+    private static void awaitHandlingEnded(CountDownLatch handlingEnded) {
+        if (handlingEnded.getCount() == 0) {
+            return;
+        }
+        var interrupted = false;
+        try {
+            while (true) {
+                try {
+                    handlingEnded.await();
+                    return;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     /**

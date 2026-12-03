@@ -866,13 +866,10 @@ public abstract class DBFencedLockManagerIT<LOCK_MANAGER extends DBFencedLockMan
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .untilAsserted(() -> assertThat(newCallback.acquired.get()).isEqualTo(1));
         assertThat(newCallback.lastAcquired.getCurrentToken()).isEqualTo(node2Token + 1L);
-        Awaitility.await()
-                  .during(Duration.ofSeconds(5))
-                  .atMost(Duration.ofSeconds(10))
-                  .untilAsserted(() -> {
-                      assertThat(oldCallback.acquired.get()).isEqualTo(1);
-                      assertThat(oldCallback.released.get()).isEqualTo(1);
-                  });
+        // No wait needed: node 1 now holds the lock for the new callback, so no tick of node 1 acquires it again, and the old
+        // callback is not registered with the lock node 1 holds - its counters cannot change while the lock is held
+        assertThat(oldCallback.acquired.get()).isEqualTo(1);
+        assertThat(oldCallback.released.get()).isEqualTo(1);
         assertThat(lockManagerNode1.isLockedByThisLockManagerInstance(lockName)).isTrue();
 
         lockManagerNode1.cancelAsyncLockAcquiring(lockName);

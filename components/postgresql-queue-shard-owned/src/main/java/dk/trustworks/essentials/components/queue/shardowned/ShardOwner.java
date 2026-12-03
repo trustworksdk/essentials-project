@@ -441,13 +441,16 @@ final class ShardOwner implements LeasedOwner {
         // it. The charge above is the only count it has; once that reaches the policy's limit it is parked here.
         for (var seq : storage.exhaustedAfterTakeover(connection, ShardOwnedSchema.UNORDERED_TABLE, shard,
                                                        redeliveryPolicy.maxAttempts())) {
-            if (storage.moveExhaustedByTakeoversToDeadLetterIfOwned(connection, ShardOwnedSchema.UNORDERED_TABLE, "unordered", shard, seq,
-                                                                    instanceId, fence)) {
+            var storedError = storage.moveExhaustedByTakeoversToDeadLetterIfOwned(connection, ShardOwnedSchema.UNORDERED_TABLE, "unordered", shard, seq,
+                                                                                     instanceId, fence);
+            if (storedError != null) {
                 // Counted before the observer is told: the move has committed, so an observer that throws must not take
                 // the count with it - no later pass finds the row to move again.
                 metrics.deadLettered.increment();
+                // The cause carries what the dead letter stores: the row's last recorded failure when it kept one,
+                // EXHAUSTED_BY_TAKEOVERS otherwise
                 metrics.observer().deadLettered(new MessageId(MessageId.Lane.UNORDERED, shard, seq),
-                                                redeliveryPolicy.maxAttempts(), new IllegalStateException(ShardOwnedStorage.EXHAUSTED_BY_TAKEOVERS));
+                                                redeliveryPolicy.maxAttempts(), new IllegalStateException(storedError));
             }
         }
         exhaustionPending = false;
