@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription;
 
+import dk.trustworks.essentials.components.distributed.fencedlock.postgresql.PostgresqlFencedLockManager;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.PostgresqlEventStore;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.table_per_aggregate_type.*;
@@ -24,6 +25,7 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.se
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.test_data.OrderId;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.GlobalEventOrder;
+import dk.trustworks.essentials.components.foundation.fencedlock.*;
 import dk.trustworks.essentials.components.foundation.postgresql.*;
 import dk.trustworks.essentials.components.foundation.schema.*;
 import dk.trustworks.essentials.components.foundation.transaction.UnitOfWork;
@@ -42,6 +44,7 @@ import java.util.concurrent.*;
 
 import static dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription.PostgresqlDurableSubscriptionRepository.DEFAULT_DURABLE_SUBSCRIPTIONS_TABLE_NAME;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * The {@code reposition_epoch} guard: a save that captured a resume point before a reset must never overwrite the
@@ -390,6 +393,107 @@ class PostgresqlDurableSubscriptionRepositoryIT {
         assertThat(repository.getResumePoint(otherSubscriber, ORDERS).orElseThrow().getResumeFromAndIncluding()).isEqualTo(GlobalEventOrder.of(40));
         assertThat(lateSave.isChanged()).isFalse();
         assertThat(unfenced.isChanged()).isFalse();
+    }
+
+    /**
+     * F-007: the lock row was deleted, so the lock holder's token restarted below the stored fence token. On acquire the
+     * holder - verified against the lock row - overwrites the stored token, and its saves land again
+     */
+    @Test
+    void test_the_lock_holder_overwrites_a_higher_stored_fence_token_and_saves_again() {
+        var repository = new PostgresqlDurableSubscriptionRepository(jdbi, eventStore);
+        repository.createResumePoint(SUBSCRIBER_ID, ORDERS, GlobalEventOrder.of(1));
+        storeFenceToken(5);
+
+        var lockManager = startedLockManager("nodeA");
+        try {
+            var lock = lockManager.tryAcquireLock(LockName.of("F-007-lock")).orElseThrow();
+            assertThat(lock.getCurrentToken()).isLessThan(5L);
+
+            assertThat(repository.overwriteHigherStoredFenceToken(SUBSCRIBER_ID, ORDERS, lock, lockManager)).isTrue();
+            assertStoredFenceToken(lock.getCurrentToken());
+
+            var resumePoint = repository.getResumePoint(SUBSCRIBER_ID, ORDERS).orElseThrow().fencedBy(lock.getCurrentToken());
+            resumePoint.advanceResumeFromAndIncluding(GlobalEventOrder.of(42));
+            repository.saveResumePoint(resumePoint);
+            assertStored(42, 0);
+
+            assertThat(repository.overwriteHigherStoredFenceToken(SUBSCRIBER_ID, ORDERS, lock, lockManager))
+                    .as("nothing stored above the lock's token - nothing to overwrite")
+                    .isFalse();
+        } finally {
+            lockManager.stop();
+        }
+    }
+
+    /**
+     * F-007: a stale holder - its lock taken over by another node, so the lock row's token is now higher than the one it holds -
+     * does not overwrite the stored fence token, whatever it is
+     */
+    @Test
+    void test_a_stale_lock_holder_does_not_overwrite_the_stored_fence_token() {
+        var repository = new PostgresqlDurableSubscriptionRepository(jdbi, eventStore);
+        repository.createResumePoint(SUBSCRIBER_ID, ORDERS, GlobalEventOrder.of(1));
+
+        var lockManager = startedLockManager("nodeA");
+        try {
+            var staleLock = lockManager.tryAcquireLock(LockName.of("F-007-lock")).orElseThrow();
+            var takeOverToken = staleLock.getCurrentToken() + 1;
+            // nodeB takes the lock over (the next token) and saves with it
+            jdbi.useHandle(handle -> handle.createUpdate("UPDATE fenced_locks SET last_issued_fence_token = :token, locked_by_lockmanager_instance_id = 'nodeB' WHERE lock_name = 'F-007-lock'")
+                                           .bind("token", takeOverToken)
+                                           .execute());
+            storeFenceToken(takeOverToken);
+
+            assertThat(repository.overwriteHigherStoredFenceToken(SUBSCRIBER_ID, ORDERS, staleLock, lockManager)).isFalse();
+            assertStoredFenceToken(takeOverToken);
+
+            // Same token, but the lock was released - not held by the stale holder either
+            jdbi.useHandle(handle -> handle.createUpdate("UPDATE fenced_locks SET last_issued_fence_token = :token, locked_by_lockmanager_instance_id = NULL WHERE lock_name = 'F-007-lock'")
+                                           .bind("token", staleLock.getCurrentToken())
+                                           .execute());
+            assertThat(repository.overwriteHigherStoredFenceToken(SUBSCRIBER_ID, ORDERS, staleLock, lockManager)).isFalse();
+            assertStoredFenceToken(takeOverToken);
+        } finally {
+            lockManager.stop();
+        }
+    }
+
+    /**
+     * F-007: a lock manager whose lock storage the repository does not know - the lock cannot be verified, so nothing is overwritten
+     */
+    @Test
+    void test_a_lock_that_cannot_be_verified_does_not_overwrite_the_stored_fence_token() {
+        var repository = new PostgresqlDurableSubscriptionRepository(jdbi, eventStore);
+        repository.createResumePoint(SUBSCRIBER_ID, ORDERS, GlobalEventOrder.of(1));
+        storeFenceToken(5);
+        var lock = mock(FencedLock.class);
+        when(lock.getCurrentToken()).thenReturn(1L);
+        when(lock.getLockedByLockManagerInstanceId()).thenReturn("nodeA");
+        when(lock.getName()).thenReturn(LockName.of("F-007-lock"));
+
+        assertThat(repository.overwriteHigherStoredFenceToken(SUBSCRIBER_ID, ORDERS, lock, mock(FencedLockManager.class))).isFalse();
+        assertStoredFenceToken(5L);
+    }
+
+    private PostgresqlFencedLockManager startedLockManager(String instanceId) {
+        var lockManager = PostgresqlFencedLockManager.builder()
+                                                     .setJdbi(jdbi)
+                                                     .setUnitOfWorkFactory(new EventStoreManagedUnitOfWorkFactory(jdbi))
+                                                     .setLockManagerInstanceId(instanceId)
+                                                     .setLockTimeOut(Duration.ofSeconds(30))
+                                                     .setLockConfirmationInterval(Duration.ofSeconds(10))
+                                                     .build();
+        lockManager.start();
+        lockManager.deleteAllLocksInDB();
+        return lockManager;
+    }
+
+    private void storeFenceToken(long fenceToken) {
+        jdbi.useHandle(handle -> handle.createUpdate("UPDATE " + DEFAULT_DURABLE_SUBSCRIPTIONS_TABLE_NAME + " SET fence_token = :fence_token WHERE subscriber_id = :subscriber_id")
+                                       .bind("fence_token", fenceToken)
+                                       .bind("subscriber_id", SUBSCRIBER_ID.toString())
+                                       .execute());
     }
 
     @Test
