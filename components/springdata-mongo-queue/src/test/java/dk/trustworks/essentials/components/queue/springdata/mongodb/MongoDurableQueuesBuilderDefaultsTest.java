@@ -76,13 +76,13 @@ class MongoDurableQueuesBuilderDefaultsTest {
 
     @Test
     void test_the_claim_heartbeat_matches_the_postgresql_builder() {
-        // Default: ten timeouts, so messageHandlingTimeout() reports how long a handler may run before a second delivery
+        // Default: off (opt-in), so messageHandlingTimeout() is the plain timeout
         var defaults = minimalBuilder().setMessageHandlingTimeout(Duration.ofSeconds(30)).build();
-        assertThat(defaults.claimHeartbeat().interval()).isEqualTo(Duration.ofSeconds(10));
-        assertThat(defaults.claimHeartbeat().maxRefreshDuration()).isEqualTo(Duration.ofSeconds(300));
-        assertThat(defaults.messageHandlingTimeout()).contains(Duration.ofSeconds(300));
+        assertThat(defaults.claimHeartbeat().isEnabled()).isFalse();
+        assertThat(defaults.messageHandlingTimeout()).contains(Duration.ofSeconds(30));
 
         var configured = minimalBuilder().setMessageHandlingTimeout(Duration.ofSeconds(30)).setMaxClaimRefreshDuration(Duration.ofSeconds(90)).build();
+        assertThat(configured.claimHeartbeat().interval()).isEqualTo(Duration.ofSeconds(10));
         assertThat(configured.claimHeartbeat().maxRefreshDuration()).isEqualTo(Duration.ofSeconds(90));
         assertThat(configured.messageHandlingTimeout()).contains(Duration.ofSeconds(90));
 

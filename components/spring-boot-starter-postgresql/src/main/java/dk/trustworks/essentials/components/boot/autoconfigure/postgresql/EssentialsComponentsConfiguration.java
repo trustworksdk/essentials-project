@@ -298,7 +298,11 @@ public class EssentialsComponentsConfiguration {
                                        EssentialsComponentsProperties properties,
                                        List<DurableQueuesInterceptor> durableQueuesInterceptors,
                                        List<DurableQueueMessageObserver> durableQueueMessageObservers) {
-        var durableQueues = PostgresqlDurableQueues.builder()
+        var durableQueuesBuilder = PostgresqlDurableQueues.builder();
+        if (properties.getDurableQueues().getMaxClaimRefreshDuration() != null) {
+            durableQueuesBuilder.setMaxClaimRefreshDuration(properties.getDurableQueues().getMaxClaimRefreshDuration());
+        }
+        var durableQueues = durableQueuesBuilder
                                                    .setSchemaOwnership(properties.getSchema().getMode().schemaOwnership())
                                                    .setMessageObserver(DurableQueueMessageObserver.composite(durableQueueMessageObservers))
                                                    .setUnitOfWorkFactory(unitOfWorkFactory)

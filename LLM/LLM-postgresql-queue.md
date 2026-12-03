@@ -99,8 +99,8 @@ Created via `PostgresqlDurableQueues.builder()`.
 | `unitOfWorkFactory` | `HandleAwareUnitOfWorkFactory` | **Required** | JDBI transaction factory |
 | `jsonSerializer` | `JSONSerializer` | Jackson | Message serialization |
 | `sharedQueueTableName` | `String` | `durable_queues` | ⚠️ SQL injection risk - validate! |
-| `messageHandlingTimeout` | `Duration` | 30s | Stuck message timeout: a claim older than this is taken back. A live instance refreshes its running handlers' claims (claim heartbeat, every timeout/3, one batched UPDATE, only for handlers in flight that long), so only a dead instance's or a capped handler's claim ages out |
-| `maxClaimRefreshDuration` | `Duration` | 10 × `messageHandlingTimeout` | How long the claim heartbeat keeps a running handler's claim alive; past it a WARN is logged and the message can be redelivered beside the handler. `Duration.ZERO` = no heartbeat. `messageHandlingTimeout()` returns max(timeout, this) |
+| `messageHandlingTimeout` | `Duration` | 30s | Stuck message timeout: a claim older than this is taken back - also a live handler's, unless the claim heartbeat is on. With it on, a live instance refreshes its running handlers' claims (every timeout/3, one batched UPDATE, only for handlers in flight that long), so only a dead instance's or a capped handler's claim ages out |
+| `maxClaimRefreshDuration` | `Duration` | `null` = off | Claim heartbeat, **opt-in**: a positive duration (e.g. 10 × `messageHandlingTimeout`, `DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER`) is how long it keeps a running handler's claim alive; past it a WARN is logged and the message can be redelivered beside the handler. `null`/`Duration.ZERO` = no heartbeat: a handler slower than the timeout gets its message delivered a second time beside it. `messageHandlingTimeout()` returns max(timeout, this). Spring: `essentials.durable-queues.max-claim-refresh-duration` |
 | `useCentralizedMessageFetcher` | `boolean` | `true` | Centralized vs per-consumer |
 | `centralizedMessageFetcherPollingInterval` | `Duration` | 20ms | Polling interval |
 | `queuePollingOptimizerFactory` | `Function<ConsumeFromQueue,QueuePollingOptimizer>` | null | For `DefaultDurableQueueConsumer` |
@@ -108,6 +108,10 @@ Created via `PostgresqlDurableQueues.builder()`.
 | `multiTableChangeListener` | `MultiTableChangeListener` | created by `build()` | LISTEN/NOTIFY support |
 | `createMultiTableChangeListener` | `boolean` | `true` | `false`: no listener and no backoff, as before 0.60.1 |
 | `changeNotification` | `QueueChangeNotification` | `TABLE_TRIGGER` | How other instances' consumers are woken; `AFTER_COMMIT` is opt-in - see [After-commit notification](#after-commit-notification). No effect without a listener |
+
+Pool sizing (PostgreSQL): with the heartbeat on, it takes one connection from the `UnitOfWorkFactory`'s pool at `start()` and holds it (autocommit) until `stop()`, so a refresh never waits behind the handlers it protects; a failed refresh gives it back and the next heartbeat takes a new one. Size the pool for the running handlers (each holds a connection while it runs) + the `MultiTableChangeListener`'s connection (when on the same pool) + the heartbeat's + the rest of the application.
+
+Timing margin of the heartbeat: a claim is due once it has gone timeout/3 without a write, and the heartbeat runs every timeout/3, so the worst-case gap between two writes of a claim is about 2/3 of the timeout plus the refresh duration. The last third must absorb a slow or failed refresh (WARN once per run of failures), scheduling delay and clock skew between instances (the writer stamps the delivery timestamp from its clock, the resetting instance compares with its own) - keep clocks synchronised well within timeout/3.
 
 ## Transactions
 
@@ -297,7 +301,7 @@ Why: with the trigger, every enqueuing transaction takes PostgreSQL's global not
 
 | Before enabling | |
 |---|---|
-| Every instance sharing the table runs a release with this option | An older instance re-installs the trigger when it starts: costs the lock again, breaks nothing. Older consumers are woken by the new payload |
+| Every instance sharing the table runs a release with this option, and is configured `after-commit` | An older instance, or one left at `table-trigger`, re-installs the trigger when it starts: costs the lock again and consumers are notified twice, breaks nothing. Older consumers are woken by the new payload. An `AFTER_COMMIT` instance looks the trigger up at start and every 5 minutes (on its notifier thread) and WARNs once each time it finds it back |
 | Nothing relies on per-row `QueueTableNotification`s on the listener's event bus | `AFTER_COMMIT` publishes one per queue name per send; claims, acknowledgements, dead letters and delayed messages are not announced |
 | Nothing inserts queue rows with hand-written SQL and expects a prompt wake-up | Such rows are found by polling only (up to the backoff cap, `max-polling-interval`, 2 s by default) |
 | `essentials.schema.mode` | The trigger and its function are dropped by a schema change (`change-notification-trigger-removal`), so in `validate` startup fails until the emitted script has been run; `create` drops them on start. Switching back to `TABLE_TRIGGER` re-installs them |

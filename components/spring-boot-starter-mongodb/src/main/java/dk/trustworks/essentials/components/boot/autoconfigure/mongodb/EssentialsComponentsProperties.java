@@ -247,6 +247,11 @@ public class EssentialsComponentsProperties {
         private boolean requireActiveUnitOfWorkForEnqueue = false;
 
         /**
+         * How long a running handler's claim is kept alive (claim heartbeat, opt-in); unset or 0 = heartbeat off.
+         */
+        private Duration maxClaimRefreshDuration;
+
+        /**
          * Settings for the {@link DurableQueuesHealthIndicator}, which reports dead-letter counts on
          * {@code /actuator/health}.
          *
@@ -346,6 +351,29 @@ public class EssentialsComponentsProperties {
          */
         public void setRequireActiveUnitOfWorkForEnqueue(boolean requireActiveUnitOfWorkForEnqueue) {
             this.requireActiveUnitOfWorkForEnqueue = requireActiveUnitOfWorkForEnqueue;
+        }
+
+        /**
+         * How long a running handler's claim is kept alive by the claim heartbeat, which is <b>off by default</b>.
+         * Property {@code essentials.durable-queues.max-claim-refresh-duration}. Unset ({@code null}, the default) or
+         * {@code 0}: no heartbeat - a handler running longer than {@code message-handling-timeout} gets its message
+         * taken back as stuck and delivered a second time beside it. A positive duration (for example {@code 5m}, ten
+         * times the default timeout) enables it; a handler running longer than this duration is no longer kept alive,
+         * and a WARN names its message.
+         *
+         * @return the max claim refresh duration, or {@code null} when the heartbeat is off
+         */
+        public Duration getMaxClaimRefreshDuration() {
+            return maxClaimRefreshDuration;
+        }
+
+        /**
+         * See {@link #getMaxClaimRefreshDuration()}.
+         *
+         * @param maxClaimRefreshDuration the duration - positive to enable the heartbeat; {@code null} or {@code 0} for none
+         */
+        public void setMaxClaimRefreshDuration(Duration maxClaimRefreshDuration) {
+            this.maxClaimRefreshDuration = maxClaimRefreshDuration;
         }
 
         /**

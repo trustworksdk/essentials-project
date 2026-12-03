@@ -200,6 +200,18 @@ public class StarterAutoConfigurationIT {
     }
 
     @Test
+    void the_claim_heartbeat_is_off_by_default_and_the_max_claim_refresh_duration_is_bound_from_properties() {
+        // messageHandlingTimeout() reports the larger of the timeout (30 s by default) and the max claim refresh duration
+        contextRunner.run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).messageHandlingTimeout()).as("heartbeat off").contains(Duration.ofSeconds(30)));
+        contextRunner
+                .withPropertyValues("essentials.durable-queues.max-claim-refresh-duration=2m")
+                .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).messageHandlingTimeout()).contains(Duration.ofMinutes(2)));
+        contextRunner
+                .withPropertyValues("essentials.durable-queues.max-claim-refresh-duration=0")
+                .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).messageHandlingTimeout()).as("heartbeat off").contains(Duration.ofSeconds(30)));
+    }
+
+    @Test
     void queue_change_notification_is_the_table_trigger_by_default_and_bound_from_properties() {
         contextRunner.run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).getChangeNotification()).isEqualTo(QueueChangeNotification.TABLE_TRIGGER));
         contextRunner

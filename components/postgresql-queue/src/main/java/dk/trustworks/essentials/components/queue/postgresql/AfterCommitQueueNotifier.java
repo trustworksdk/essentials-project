@@ -37,7 +37,13 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * notifications are hints, polling is the source of truth.
  * <p>
  * {@link #stop()} sends what is still pending before the thread ends. Queue names handed over while it is stopped are
- * kept and sent after the next {@link #start()}.
+ * kept and sent after the next {@link #start()}. Each {@link #start()} runs a thread with its own stop signal, so a
+ * thread a timed-out {@link #stop()} left behind (stuck in a send) ends after that send and never keeps draining beside
+ * the thread of a later {@link #start()}.
+ * <p>
+ * The thread also runs an optional periodic check - first when it starts, then every {@code periodicCheckInterval} -
+ * which {@link PostgresqlDurableQueues} uses to notice the change-notification trigger being installed on the queue
+ * table again. It never runs on a producer's thread.
  */
 final class AfterCommitQueueNotifier {
     private static final Logger   log                = LoggerFactory.getLogger(AfterCommitQueueNotifier.class);
@@ -45,7 +51,7 @@ final class AfterCommitQueueNotifier {
      * How long the thread waits for a wake-up before it looks at the set anyway
      */
     private static final Duration IDLE_RECHECK       = Duration.ofMillis(500);
-    private static final Duration STOP_JOIN_TIMEOUT  = Duration.ofSeconds(5);
+    static final         Duration STOP_JOIN_TIMEOUT  = Duration.ofSeconds(5);
 
     /**
      * Sends one notification per queue name, in a single statement outside any caller's transaction
@@ -55,22 +61,52 @@ final class AfterCommitQueueNotifier {
         void send(List<String> queueNames);
     }
 
+    /**
+     * One {@link #start()}'s thread and its own stop signal
+     */
+    private static final class Worker {
+        volatile boolean stopRequested;
+        /**
+         * Only touched by this worker's thread
+         */
+        long             consecutiveFailures;
+        long             nextPeriodicCheckAtNanos;
+        Thread           thread;
+    }
+
     private final String      threadName;
     private final Sender      sender;
+    private final Runnable    periodicCheck;
+    private final Duration    periodicCheckInterval;
+    private final Duration    stopJoinTimeout;
     private final Set<String> pending       = ConcurrentHashMap.newKeySet();
     private final Semaphore   wakeUp        = new Semaphore(0);
     private final AtomicLong  sends         = new AtomicLong();
     private final AtomicLong  failedSends   = new AtomicLong();
-    private volatile boolean  running;
     /**
-     * Only touched by the notifier thread
+     * The current {@link #start()}'s worker; {@code null} while stopped
      */
-    private          long     consecutiveFailures;
-    private          Thread   thread;
+    private volatile Worker   worker;
 
     AfterCommitQueueNotifier(String threadName, Sender sender) {
+        this(threadName, sender, () -> {
+        }, Duration.ofMinutes(5), STOP_JOIN_TIMEOUT);
+    }
+
+    /**
+     * @param threadName            name of the notifier thread
+     * @param sender                sends the notifications
+     * @param periodicCheck         run by the notifier thread when it starts and then every {@code periodicCheckInterval};
+     *                              a failure is logged at DEBUG and ignored
+     * @param periodicCheckInterval how often {@code periodicCheck} runs
+     * @param stopJoinTimeout       how long {@link #stop()} waits for the thread to end
+     */
+    AfterCommitQueueNotifier(String threadName, Sender sender, Runnable periodicCheck, Duration periodicCheckInterval, Duration stopJoinTimeout) {
         this.threadName = requireNonNull(threadName, "No threadName provided");
         this.sender = requireNonNull(sender, "No sender provided");
+        this.periodicCheck = requireNonNull(periodicCheck, "No periodicCheck provided");
+        this.periodicCheckInterval = requireNonNull(periodicCheckInterval, "No periodicCheckInterval provided");
+        this.stopJoinTimeout = requireNonNull(stopJoinTimeout, "No stopJoinTimeout provided");
     }
 
     /**
@@ -82,35 +118,41 @@ final class AfterCommitQueueNotifier {
     }
 
     synchronized void start() {
-        if (running) {
+        if (worker != null) {
             return;
         }
-        running = true;
-        thread = Thread.ofPlatform().daemon(true).name(threadName).start(this::run);
+        var started = new Worker();
+        started.nextPeriodicCheckAtNanos = System.nanoTime();
+        worker = started;
+        started.thread = Thread.ofPlatform().daemon(true).name(threadName).unstarted(() -> run(started));
+        started.thread.start();
     }
 
     /**
      * Sends what is pending, then stops the thread
      */
     synchronized void stop() {
-        if (!running) {
+        var stopping = worker;
+        if (stopping == null) {
             return;
         }
-        running = false;
+        worker = null;
+        stopping.stopRequested = true;
         wakeUp.release();
         try {
-            thread.join(STOP_JOIN_TIMEOUT);
+            stopping.thread.join(stopJoinTimeout);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        if (thread.isAlive()) {
-            log.warn("'{}' did not stop within {}", threadName, STOP_JOIN_TIMEOUT);
+        if (stopping.thread.isAlive()) {
+            // It has its own stop signal: it sends what is pending once its current send returns, then ends - it never
+            // keeps draining beside the thread of a later start()
+            log.warn("'{}' did not stop within {}", threadName, stopJoinTimeout);
         }
-        thread = null;
     }
 
     boolean isRunning() {
-        return running;
+        return worker != null;
     }
 
     /**
@@ -127,10 +169,11 @@ final class AfterCommitQueueNotifier {
         return failedSends.get();
     }
 
-    private void run() {
+    private void run(Worker self) {
         while (true) {
-            var stopping = !running;
+            var stopping = self.stopRequested;
             if (!stopping) {
+                runPeriodicCheckIfDue(self);
                 try {
                     wakeUp.tryAcquire(IDLE_RECHECK.toMillis(), TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
@@ -139,14 +182,27 @@ final class AfterCommitQueueNotifier {
                 }
             }
             wakeUp.drainPermits();
-            sendPending();
+            sendPending(self);
             if (stopping) {
                 return;
             }
         }
     }
 
-    private void sendPending() {
+    private void runPeriodicCheckIfDue(Worker self) {
+        var now = System.nanoTime();
+        if (now - self.nextPeriodicCheckAtNanos < 0) {
+            return;
+        }
+        self.nextPeriodicCheckAtNanos = now + periodicCheckInterval.toNanos();
+        try {
+            periodicCheck.run();
+        } catch (Throwable e) {
+            log.debug("'{}' periodic check failed", threadName, e);
+        }
+    }
+
+    private void sendPending(Worker self) {
         var drained = new ArrayList<String>();
         for (var iterator = pending.iterator(); iterator.hasNext(); ) {
             drained.add(iterator.next());
@@ -158,12 +214,12 @@ final class AfterCommitQueueNotifier {
         try {
             sender.send(drained);
             sends.incrementAndGet();
-            consecutiveFailures = 0;
+            self.consecutiveFailures = 0;
         } catch (Throwable e) {
             failedSends.incrementAndGet();
             // Not re-queued: the consumers find the messages by polling, and a database that is down would otherwise
             // be retried in a tight loop. WARN once per run of failures, so an outage does not flood the log
-            if (consecutiveFailures++ == 0) {
+            if (self.consecutiveFailures++ == 0) {
                 log.warn("'{}' could not notify other instances about queues {} - their consumers find the messages by polling. " +
                          "Further failures are logged at DEBUG until a send succeeds", threadName, drained, e);
             } else {

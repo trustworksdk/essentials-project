@@ -37,9 +37,15 @@ class ClaimHeartbeatTest {
     private final AtomicLong                        nanos     = new AtomicLong(1_000_000_000L);
     private final List<Map<QueueEntryId, Instant>>  calls     = new ArrayList<>();
     private final Set<QueueEntryId>                 stillHeld = new HashSet<>();
+    /**
+     * Runs inside the refresher, before it answers; may throw to simulate a failed refresh
+     */
+    private       Runnable                          duringRefresh = () -> {
+    };
     private final ClaimHeartbeat                    heartbeat = new ClaimHeartbeat(INTERVAL, MAX,
                                                                                    (claims, now) -> {
                                                                                        calls.add(Map.copyOf(claims));
+                                                                                       duringRefresh.run();
                                                                                        var refreshed = new HashSet<>(claims.keySet());
                                                                                        refreshed.retainAll(stillHeld);
                                                                                        return refreshed;
@@ -138,6 +144,51 @@ class ClaimHeartbeatTest {
         assertThat(heartbeat.trackedCount()).isZero();
     }
 
+    @Test
+    void a_failed_refresh_keeps_the_claims_and_the_next_tick_retries_them_with_the_same_fence() {
+        var a = claim("a");
+        advance(INTERVAL);
+        duringRefresh = () -> {
+            throw new IllegalStateException("database blip");
+        };
+        try {
+            heartbeat.tick();
+            throw new AssertionError("the refresh should have failed");
+        } catch (IllegalStateException expected) {
+            // tickSafely logs it
+        }
+        assertThat(heartbeat.isTracked(a)).isTrue();
+
+        duringRefresh = () -> {
+        };
+        assertThat(heartbeat.tick()).as("still due, retried on the next tick").isEqualTo(1);
+        assertThat(calls).hasSize(2);
+        assertThat(calls.get(1)).isEqualTo(Map.of(a, CLAIMED));
+        assertThat(heartbeat.isTracked(a)).isTrue();
+    }
+
+    @Test
+    void a_claim_tracked_again_while_a_tick_runs_survives_the_old_claims_miss() {
+        var a          = claim("a");
+        var reclaimed  = CLAIMED.plusSeconds(30);
+        advance(INTERVAL);
+        duringRefresh = () -> {
+            heartbeat.release(a);
+            heartbeat.track(message("a", reclaimed));
+            stillHeld.remove(a);
+        };
+        assertThat(heartbeat.tick()).isZero();
+        assertThat(heartbeat.isTracked(a)).as("the new claim survives the old claim's miss").isTrue();
+
+        // The tracked claim is the new one: fenced on its delivery timestamp once it is due
+        duringRefresh = () -> {
+        };
+        stillHeld.add(a);
+        advance(INTERVAL);
+        assertThat(heartbeat.tick()).isEqualTo(1);
+        assertThat(calls.getLast()).isEqualTo(Map.of(a, reclaimed));
+    }
+
     private QueueEntryId claim(String id) {
         var message = message(id);
         stillHeld.add(message.getId());
@@ -146,12 +197,16 @@ class ClaimHeartbeatTest {
     }
 
     private static QueuedMessage message(String id) {
+        return message(id, CLAIMED);
+    }
+
+    private static QueuedMessage message(String id, Instant claimed) {
         return DefaultQueuedMessage.builder()
                                    .setId(QueueEntryId.of(id))
                                    .setQueueName(QUEUE)
                                    .setMessage(Message.of("payload"))
                                    .setAddedTimestamp(OffsetDateTime.ofInstant(CLAIMED, ZoneOffset.UTC))
-                                   .setDeliveryTimestamp(OffsetDateTime.ofInstant(CLAIMED, ZoneOffset.UTC))
+                                   .setDeliveryTimestamp(OffsetDateTime.ofInstant(claimed, ZoneOffset.UTC))
                                    .setBeingDelivered(true)
                                    .build();
     }

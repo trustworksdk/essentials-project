@@ -26,16 +26,20 @@ import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.mongodb.test.autoconfigure.DataMongoTest;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.test.context.*;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.mongodb.MongoDBContainer;
 
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.data.mongodb.core.query.Criteria.where;
+import static org.springframework.data.mongodb.core.query.Query.query;
 
 /**
  * A handler that runs longer than {@code messageHandlingTimeout} on a live instance: is its message (or, for an
@@ -114,6 +118,42 @@ class MongoDurableQueuesSlowHandlerIT {
         assertNoConcurrentDelivery(maxPerKey, "the same key");
     }
 
+    @Test
+    void a_claim_refresh_with_one_claim_lost_refreshes_and_returns_only_the_claim_still_held() {
+        // Heartbeat off, so only the refresh called here writes, and a long timeout so the reset takes nothing back
+        var queues = MongoDurableQueues.builder()
+                                       .setMongoTemplate(mongoTemplate)
+                                       .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
+                                       .setSharedQueueCollectionName(QUEUE_COLLECTION)
+                                       .setMessageHandlingTimeout(Duration.ofMinutes(5))
+                                       .setMaxClaimRefreshDuration(Duration.ZERO)
+                                       .build();
+        instances.add(queues);
+        queues.start();
+        queues.queueMessage(QUEUE, Message.of("held"));
+        queues.queueMessage(QUEUE, Message.of("lost"));
+        var held      = queues.getNextMessageReadyForDelivery(QUEUE).orElseThrow();
+        var lost      = queues.getNextMessageReadyForDelivery(QUEUE).orElseThrow();
+        var heldClaim = held.getDeliveryTimestamp().toInstant();
+        var lostClaim = lost.getDeliveryTimestamp().toInstant();
+
+        // Taken back and claimed again elsewhere: the document now carries another instance's delivery timestamp
+        var reclaimedElsewhere = lostClaim.plusSeconds(7).truncatedTo(ChronoUnit.MILLIS);
+        mongoTemplate.updateFirst(query(where("id").is(lost.getId())), new Update().set("deliveryTimestamp", reclaimedElsewhere),
+                                 MongoDurableQueues.DurableQueuedMessage.class, QUEUE_COLLECTION);
+
+        var now       = Instant.now().plusSeconds(3).truncatedTo(ChronoUnit.MILLIS);
+        var refreshed = queues.refreshClaims(Map.of(held.getId(), heldClaim, lost.getId(), lostClaim), now);
+
+        assertThat(refreshed).containsExactly(held.getId());
+        assertThat(deliveryTimestampOf(held.getId())).isEqualTo(now);
+        assertThat(deliveryTimestampOf(lost.getId())).as("a claim this instance no longer holds is never extended").isEqualTo(reclaimedElsewhere);
+    }
+
+    private Instant deliveryTimestampOf(QueueEntryId id) {
+        return mongoTemplate.findOne(query(where("id").is(id)), MongoDurableQueues.DurableQueuedMessage.class, QUEUE_COLLECTION).getDeliveryTimestamp().toInstant();
+    }
+
     private void assertNoConcurrentDelivery(AtomicInteger max, String what) {
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .pollInterval(Duration.ofMillis(10))
@@ -142,6 +182,7 @@ class MongoDurableQueuesSlowHandlerIT {
                                        .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
                                        .setSharedQueueCollectionName(QUEUE_COLLECTION)
                                        .setMessageHandlingTimeout(HANDLING_TIMEOUT)
+                                       .setMaxClaimRefreshDuration(HANDLING_TIMEOUT.multipliedBy(10)) // the claim heartbeat is opt-in
                                        .build();
         instances.add(queues);
         queues.start();

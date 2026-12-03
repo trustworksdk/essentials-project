@@ -193,7 +193,8 @@ public final class MongoDurableQueues implements DurableQueues {
         MongoUtil.checkIsValidCollectionName(this.sharedQueueCollectionName);
         initializeQueueCollection();
         this.messageListenerContainer = new DefaultMessageListenerContainer(mongoTemplate);
-        configureClaimHeartbeat(ClaimHeartbeat.defaultMaxRefreshDuration(this.messageHandlingTimeout.get()));
+        // Off unless the builder enables it (setMaxClaimRefreshDuration)
+        configureClaimHeartbeat(Duration.ZERO);
     }
 
     /**
@@ -414,11 +415,10 @@ public final class MongoDurableQueues implements DurableQueues {
      * A claim is taken back by the stuck-message reset once its {@code deliveryTimestamp} is older than the configured
      * {@code messageHandlingTimeout} ({@link Builder#setMessageHandlingTimeout(Duration)}). While a handler runs on a live
      * instance, that instance refreshes its claim (a claim heartbeat every third of the timeout, written only for
-     * handlers that have run that long), so the message is not taken back - for up to
-     * {@link Builder#setMaxClaimRefreshDuration(Duration)} (default ten times the timeout). After that the claim is no
-     * longer refreshed and a WARN is logged, so a hung handler's message is still recovered. The value returned is
-     * therefore the larger of the timeout and that maximum; with the heartbeat disabled ({@link Duration#ZERO}) it is
-     * the timeout.
+     * handlers that have run that long) when the heartbeat is enabled, so the message is not taken back - for up to
+     * {@link Builder#setMaxClaimRefreshDuration(Duration)}. After that the claim is no longer refreshed and a WARN is
+     * logged, so a hung handler's message is still recovered. The value returned is therefore the larger of the timeout
+     * and that maximum; with the heartbeat off (the default) it is the timeout.
      * <p>
      * A message claimed by an instance that dies is not refreshed, and is taken back after the timeout - see
      * {@link #maxUnservedAfterInstanceLoss()}.
@@ -429,8 +429,9 @@ public final class MongoDurableQueues implements DurableQueues {
     }
 
     /**
-     * The default of {@link Builder#setMaxClaimRefreshDuration(Duration)}: how many {@code messageHandlingTimeout}s a
-     * running handler's claim is kept alive by the claim heartbeat. Same as on {@code PostgresqlDurableQueues}
+     * A common choice for {@link Builder#setMaxClaimRefreshDuration(Duration)}, which is off by default: how many
+     * {@code messageHandlingTimeout}s a running handler's claim is kept alive by the claim heartbeat. Same as on
+     * {@code PostgresqlDurableQueues}
      */
     public static final int DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER = ClaimHeartbeat.DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER;
 
@@ -466,8 +467,9 @@ public final class MongoDurableQueues implements DurableQueues {
      * on the claim it refreshes - the document must still be being delivered with exactly the {@code deliveryTimestamp}
      * this instance last wrote - so a claim taken back, and possibly claimed by another instance since, is never
      * extended. When every claim matched (the usual case) that one write is all; otherwise one query finds which did.
+     * Package-private for tests.
      */
-    private Set<QueueEntryId> refreshClaims(Map<QueueEntryId, Instant> claims, Instant now) {
+    Set<QueueEntryId> refreshClaims(Map<QueueEntryId, Instant> claims, Instant now) {
         var bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, DurableQueuedMessage.class, this.sharedQueueCollectionName);
         claims.forEach((id, deliveryTimestamp) -> bulk.updateOne(query(where("id").is(id)
                                                                                   .and("isBeingDelivered").is(true)
@@ -1879,7 +1881,7 @@ public final class MongoDurableQueues implements DurableQueues {
 
         private boolean requireActiveUnitOfWorkForEnqueue = false;
         /**
-         * {@code null}: {@link #DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER} x {@link #messageHandlingTimeout}
+         * {@code null} (or {@link Duration#ZERO}): no claim heartbeat - see {@link #setMaxClaimRefreshDuration(Duration)}
          */
         private Duration maxClaimRefreshDuration = null;
 
@@ -1967,20 +1969,27 @@ public final class MongoDurableQueues implements DurableQueues {
         }
 
         /**
-         * How long a running handler's claim is kept alive.<br>
+         * How long a running handler's claim is kept alive - the claim heartbeat, <b>off by default</b>.<br>
          * The stuck-message reset takes back a claim whose {@code deliveryTimestamp} is older than the
-         * {@link #setMessageHandlingTimeout(Duration) messageHandlingTimeout}. While a handler runs, the instance running
-         * it refreshes that timestamp (a claim heartbeat: one bulk write every third of the timeout, written only for
-         * handlers that have run that long, so fast handlers cost nothing), so a slow handler on a live instance does not
-         * get its message delivered a second time beside it. A handler that runs longer than this duration is no longer
-         * refreshed and a WARN is logged, so the message of a hung handler is still taken back and redelivered. A message
-         * claimed by an instance that dies is not refreshed and is taken back after the timeout, as before.<br>
-         * Default (or {@code null}): {@link #DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER} times the
-         * {@code messageHandlingTimeout} (5 minutes with the default 30 second timeout).
-         * {@link Duration#ZERO} disables the heartbeat - the behaviour before it existed. Same option, default and
-         * semantics as {@code PostgresqlDurableQueuesBuilder#setMaxClaimRefreshDuration}
+         * {@link #setMessageHandlingTimeout(Duration) messageHandlingTimeout}, so without the heartbeat a handler that
+         * runs longer than the timeout on a live instance gets its message delivered a second time beside it. With a
+         * positive duration, the instance running a handler refreshes that timestamp (one bulk write every third of the
+         * timeout, written only for handlers that have run that long, so fast handlers cost nothing). A handler that runs
+         * longer than this duration is no longer refreshed and a WARN is logged, so the message of a hung handler is
+         * still taken back and redelivered. A message claimed by an instance that dies is not refreshed and is taken back
+         * after the timeout. A common choice is {@link #DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER} times the timeout (5
+         * minutes with the default 30 second timeout). {@code null} or {@link Duration#ZERO}: no heartbeat (the
+         * default). Same option and semantics as {@code PostgresqlDurableQueuesBuilder#setMaxClaimRefreshDuration}; the
+         * MongoDB driver's connection pool is not shared with the handlers' work the way a JDBC pool is, so no dedicated
+         * connection is needed.<br>
+         * Timing margin: a claim is due for a refresh once it has gone a third of the timeout without a write, and the
+         * heartbeat runs every third of the timeout, so the worst-case gap between two writes of a claim is about two
+         * thirds of the timeout plus the duration of a refresh. The remaining third must absorb a slow or failed refresh
+         * (a failure is logged at WARN), the heartbeat thread running late, and the clock skew between this instance,
+         * which writes the {@code deliveryTimestamp} from its own clock, and the instance running the stuck-message
+         * reset. Keep the instances' clocks synchronised well within a third of the timeout.
          *
-         * @param maxClaimRefreshDuration the duration - not negative, or {@code null} for the default
+         * @param maxClaimRefreshDuration the duration - positive to enable the heartbeat; {@code null} or {@link Duration#ZERO} for none
          * @return this builder
          */
         public Builder setMaxClaimRefreshDuration(Duration maxClaimRefreshDuration) {

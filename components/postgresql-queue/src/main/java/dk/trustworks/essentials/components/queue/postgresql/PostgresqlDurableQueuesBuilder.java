@@ -81,7 +81,7 @@ public final class PostgresqlDurableQueuesBuilder {
     private QueueChangeNotification                    changeNotification                       = QueueChangeNotification.TABLE_TRIGGER;
     private Duration                                   orderedClaimSlowThreshold                = PostgresqlDurableQueues.DEFAULT_ORDERED_CLAIM_SLOW_THRESHOLD;
     /**
-     * {@code null}: {@link PostgresqlDurableQueues#DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER} x {@link #messageHandlingTimeout}
+     * {@code null} (or {@link Duration#ZERO}): no claim heartbeat - see {@link #setMaxClaimRefreshDuration(Duration)}
      */
     private Duration                                   maxClaimRefreshDuration                  = null;
 
@@ -290,19 +290,30 @@ public final class PostgresqlDurableQueuesBuilder {
     }
 
     /**
-     * How long a running handler's claim is kept alive.<br>
+     * How long a running handler's claim is kept alive - the claim heartbeat, <b>off by default</b>.<br>
      * The stuck-message reset takes back a claim whose delivery timestamp is older than the
-     * {@link #setMessageHandlingTimeout(Duration) messageHandlingTimeout}. While a handler runs, the instance running it
-     * refreshes that timestamp (a claim heartbeat: one batched UPDATE every third of the timeout, written only for
-     * handlers that have run that long, so fast handlers cost nothing), so a slow handler on a live instance does not get
-     * its message delivered a second time beside it. A handler that runs longer than this duration is no longer refreshed
-     * and a WARN is logged, so the message of a hung handler is still taken back and redelivered. A message claimed by an
-     * instance that dies is not refreshed and is taken back after the timeout, as before.<br>
-     * Default (or {@code null}): {@link PostgresqlDurableQueues#DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER} times the
-     * {@code messageHandlingTimeout} (5 minutes with the default 30 second timeout).
-     * {@link Duration#ZERO} disables the heartbeat - the behaviour before it existed.
+     * {@link #setMessageHandlingTimeout(Duration) messageHandlingTimeout}, so without the heartbeat a handler that runs
+     * longer than the timeout on a live instance gets its message delivered a second time beside it. With a positive
+     * duration, the instance running a handler refreshes that timestamp (one batched UPDATE every third of the timeout,
+     * written only for handlers that have run that long, so fast handlers cost nothing). A handler that runs longer than
+     * this duration is no longer refreshed and a WARN is logged, so the message of a hung handler is still taken back and
+     * redelivered. A message claimed by an instance that dies is not refreshed and is taken back after the timeout, as
+     * without the heartbeat. A common choice is {@link PostgresqlDurableQueues#DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER}
+     * times the timeout (5 minutes with the default 30 second timeout). {@code null} or {@link Duration#ZERO}: no
+     * heartbeat (the default).<br>
+     * Connections: when enabled, the heartbeat takes one connection from the {@code UnitOfWorkFactory}'s pool when the
+     * queues start and holds it (autocommit) until they stop, so its refresh never waits behind the handlers it protects
+     * for a pool connection. Size the pool for the running handlers (each holds a connection while it runs) + the
+     * {@code MultiTableChangeListener}'s connection (when it uses the same pool) + this one, plus what the rest of the
+     * application needs. If the held connection fails, it is given back and a new one is taken on the next heartbeat.<br>
+     * Timing margin: a claim is due for a refresh once it has gone a third of the timeout without a write, and the
+     * heartbeat runs every third of the timeout, so the worst-case gap between two writes of a claim is about two thirds
+     * of the timeout plus the duration of a refresh. The remaining third must absorb a slow or failed refresh (a failure
+     * is logged at WARN), the heartbeat thread running late, and the clock skew between this instance, which writes
+     * the delivery timestamp from its own clock, and the instance running the stuck-message reset. Keep the instances'
+     * clocks synchronised well within a third of the timeout.
      *
-     * @param maxClaimRefreshDuration the duration - not negative, or {@code null} for the default
+     * @param maxClaimRefreshDuration the duration - positive to enable the heartbeat; {@code null} or {@link Duration#ZERO} for none
      * @return this builder instance
      */
     public PostgresqlDurableQueuesBuilder setMaxClaimRefreshDuration(Duration maxClaimRefreshDuration) {

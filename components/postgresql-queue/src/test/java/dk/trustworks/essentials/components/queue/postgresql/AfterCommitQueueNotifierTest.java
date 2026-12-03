@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.queue.postgresql;
 import dk.trustworks.essentials.components.foundation.messaging.queue.QueueName;
 import org.junit.jupiter.api.*;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -124,6 +125,52 @@ class AfterCommitQueueNotifierTest {
 
         notifier.start();
         assertThat(sends.poll(5, TimeUnit.SECONDS)).containsExactly("early");
+    }
+
+    @Test
+    void a_thread_left_behind_by_a_timed_out_stop_ends_after_its_send_and_never_drains_beside_the_next_one() throws Exception {
+        var firstStarted   = new CountDownLatch(1);
+        var releaseFirst   = new CountDownLatch(1);
+        var sendingThreads = new LinkedBlockingQueue<Thread>();
+        var calls          = new java.util.concurrent.atomic.AtomicInteger();
+        notifier = new AfterCommitQueueNotifier("test-notifier", queueNames -> {
+            sendingThreads.add(Thread.currentThread());
+            if (calls.incrementAndGet() == 1) {
+                firstStarted.countDown();
+                await(releaseFirst);
+            }
+        }, () -> {
+        }, Duration.ofMinutes(5), Duration.ofMillis(50));
+        notifier.start();
+        notifier.queued(QueueName.of("stuck"));
+        assertThat(firstStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        var oldThread = sendingThreads.take();
+
+        // The send blocks past the join timeout: stop() gives up on the thread
+        notifier.stop();
+        assertThat(oldThread.isAlive()).isTrue();
+        notifier.start();
+
+        releaseFirst.countDown();
+        oldThread.join(5_000);
+        assertThat(oldThread.isAlive()).as("the abandoned thread ends after its send").isFalse();
+
+        // Only the new thread drains from now on
+        for (var i = 0; i < 3; i++) {
+            notifier.queued(QueueName.of("q" + i));
+            var sender = sendingThreads.poll(5, TimeUnit.SECONDS);
+            assertThat(sender).isNotNull().isNotSameAs(oldThread);
+        }
+        assertThat(notifier.isRunning()).isTrue();
+    }
+
+    @Test
+    void the_periodic_check_runs_when_the_thread_starts() throws Exception {
+        var checked = new CountDownLatch(1);
+        notifier = new AfterCommitQueueNotifier("test-notifier", queueNames -> {
+        }, checked::countDown, Duration.ofMinutes(5), Duration.ofSeconds(5));
+        notifier.start();
+        assertThat(checked.await(5, TimeUnit.SECONDS)).isTrue();
     }
 
     private static void await(CountDownLatch latch) {

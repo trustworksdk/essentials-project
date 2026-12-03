@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.foundation.json.EssentialsObjectMappe
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.operations.ConsumeFromQueue;
+import dk.trustworks.essentials.components.foundation.postgresql.ListenNotify;
 import dk.trustworks.essentials.components.foundation.schema.SchemaOwnership;
 import dk.trustworks.essentials.components.foundation.test.EssentialsTestContainers;
 import dk.trustworks.essentials.components.foundation.transaction.jdbi.JdbiUnitOfWorkFactory;
@@ -115,6 +116,63 @@ class AfterCommitChangeNotificationIT {
 
         build(table, QueueChangeNotification.TABLE_TRIGGER, SchemaOwnership.COMPONENT, null);
         assertThat(userTriggersOn(table)).as("TABLE_TRIGGER installs it again").containsExactly("notify_on_" + table + "_changes");
+    }
+
+    @Test
+    void only_committed_messages_deliverable_now_are_announced_with_a_payload_older_releases_parse() throws Exception {
+        var table    = "after_commit_filter_queue";
+        var instance = build(table, QueueChangeNotification.AFTER_COMMIT, SchemaOwnership.COMPONENT, null);
+        instance.start();
+        var delayedQueue    = QueueName.of("DelayedQueue");
+        var rolledBackQueue = QueueName.of("RolledBackQueue");
+
+        try (var listener = java.sql.DriverManager.getConnection(postgreSQLContainer.getJdbcUrl(), postgreSQLContainer.getUsername(), postgreSQLContainer.getPassword())) {
+            try (var statement = listener.createStatement()) {
+                statement.execute("LISTEN " + ListenNotify.resolveTableChangeChannelName(table));
+            }
+            // A message scheduled for later: not announced
+            unitOfWorkFactory.usingUnitOfWork(() -> instance.queueMessage(delayedQueue, Message.of("later"), Duration.ofMinutes(10)));
+            // An enqueue whose transaction rolls back: not announced
+            try {
+                unitOfWorkFactory.usingUnitOfWork(() -> {
+                    instance.queueMessage(rolledBackQueue, Message.of("rolled back"));
+                    throw new IllegalStateException("roll back");
+                });
+            } catch (RuntimeException expected) {
+                // rolled back
+            }
+            // A committed message deliverable now: announced. The two above were handed over (or not) before it, so
+            // they would be in the same or an earlier notification batch
+            unitOfWorkFactory.usingUnitOfWork(() -> instance.queueMessage(QUEUE, Message.of("now")));
+
+            var payloads = new ArrayList<String>();
+            var deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (payloads.stream().noneMatch(payload -> payload.contains("\"" + QUEUE + "\"")) && System.nanoTime() < deadline) {
+                var notifications = listener.unwrap(org.postgresql.PGConnection.class).getNotifications(200);
+                if (notifications != null) {
+                    Arrays.stream(notifications).forEach(notification -> payloads.add(notification.getParameter()));
+                }
+            }
+
+            assertThat(payloads).as("only the queue with a committed, due message").hasSize(1);
+            var json = EssentialsObjectMappers.createJSONSerializer().deserialize(payloads.getFirst(), Map.class);
+            assertThat(json.get("table_name")).isEqualTo(table);
+            assertThat(json.get("queue_name")).isEqualTo(QUEUE.toString());
+            assertThat(json.get("added_ts")).as("older releases' DefaultQueuedMessage requires added_ts").isNotNull();
+        }
+    }
+
+    @Test
+    void an_after_commit_instance_detects_the_trigger_another_instance_installed() {
+        var table = "after_commit_detect_queue";
+        build(table, QueueChangeNotification.TABLE_TRIGGER, SchemaOwnership.COMPONENT, null);
+        // HARNESS: this instance runs no DDL, so the trigger stays - as after a TABLE_TRIGGER instance re-installed it
+        var afterCommit = build(table, QueueChangeNotification.AFTER_COMMIT, SchemaOwnership.HARNESS, null);
+        assertThat(afterCommit.isChangeNotificationTriggerInstalled()).isTrue();
+        afterCommit.warnIfChangeNotificationTriggerInstalled();
+
+        build(table, QueueChangeNotification.AFTER_COMMIT, SchemaOwnership.COMPONENT, null);
+        assertThat(afterCommit.isChangeNotificationTriggerInstalled()).as("dropped by an AFTER_COMMIT instance that owns the schema").isFalse();
     }
 
     private PostgresqlDurableQueues build(String table, QueueChangeNotification changeNotification, SchemaOwnership schemaOwnership, QueuePollingOptimizer optimizer) {

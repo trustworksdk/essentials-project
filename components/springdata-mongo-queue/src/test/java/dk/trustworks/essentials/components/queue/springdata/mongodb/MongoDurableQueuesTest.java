@@ -51,7 +51,8 @@ class MongoDurableQueuesTest {
                                               .build();
 
         assertThat(durableQueues.maxUnservedAfterInstanceLoss()).contains(Duration.ofSeconds(60));
-        assertThat(durableQueues.messageHandlingTimeout()).contains(Duration.ofSeconds(300));
+        // The claim heartbeat is opt-in: off by default, so the plain timeout
+        assertThat(durableQueues.messageHandlingTimeout()).contains(Duration.ofSeconds(30));
     }
 
     @Test

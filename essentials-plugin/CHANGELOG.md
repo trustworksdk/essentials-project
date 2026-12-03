@@ -3,19 +3,21 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
-## 0.61.0-2 — targets Essentials 0.61.0
+## 0.61.0-4 — targets Essentials 0.61.0
 
-- **Durable-queue references: the `PostgresqlDurableQueues` claim heartbeat** — the foundation, event-store and
-  postgresql-queue references say that a slow handler's message is no longer redelivered beside it on PostgreSQL until
-  `maxClaimRefreshDuration` (default 10 x `messageHandlingTimeout`). No skill, rule or script changed.
-- **Durable-queue references: the claim heartbeat on MongoDB too** — the springdata-mongo-queue reference documents
-  `MongoDurableQueues.builder().setMaxClaimRefreshDuration(Duration)` (same default and `Duration.ZERO` meaning as on
-  PostgreSQL), and the foundation and event-store references no longer say MongoDB queues have no heartbeat. No skill,
-  rule or script changed.
+- **Durable-queue references: the opt-in claim heartbeat of `PostgresqlDurableQueues` and `MongoDurableQueues`** — the
+  foundation, postgresql-queue, springdata-mongo-queue and Spring Boot starter references document
+  `setMaxClaimRefreshDuration(Duration)` / `essentials.durable-queues.max-claim-refresh-duration`: off by default, a
+  positive duration (for example 10 x `messageHandlingTimeout`) keeps a running handler's claim alive that long, so a
+  handler slower than the timeout is not redelivered beside itself; `messageHandlingTimeout()` reports the larger of the
+  two only while it is on. On PostgreSQL the heartbeat holds one pool connection of its own, so size the pool for the
+  running handlers + the change listener + the heartbeat. They also give the heartbeat's timing margin (keep clocks
+  synchronised well within a third of the timeout). No skill, rule or script changed.
 - **Durable-queue references: opt-in after-commit change notification** — the postgresql-queue and Spring Boot starter
   references document `QueueChangeNotification.AFTER_COMMIT` / `essentials.durable-queues.change-notification=after-commit`:
-  when to enable it (every instance upgraded), what it removes (the notify-lock wait on enqueue commits) and what is
-  lost (per-row `QueueTableNotification`s, wake-ups for hand-inserted rows). No skill, rule or script changed.
+  when to enable it (every instance upgraded and configured `after-commit`), what it removes (the notify-lock wait on
+  enqueue commits), what is lost (per-row `QueueTableNotification`s, wake-ups for hand-inserted rows), and the WARN an
+  `AFTER_COMMIT` instance logs when it finds the trigger re-installed. No skill, rule or script changed.
 
 ## 0.61.0-1 — targets Essentials 0.61.0
 

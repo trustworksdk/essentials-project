@@ -385,7 +385,7 @@ public class DurableQueuesSql {
      * @deprecated {@link PostgresqlDurableQueues} no longer uses it: it takes stuck messages back in bounded chunks with
      * {@link #getResetMessagesStuckBeingDeliveredChunkSql()}
      */
-    @Deprecated
+    @Deprecated(since = "0.62.0")
     public String getResetMessagesStuckBeingDeliveredSql() {
         return bind("""
                     UPDATE {:tableName} SET
@@ -587,7 +587,7 @@ public class DurableQueuesSql {
      * @deprecated {@link PostgresqlDurableQueues} no longer uses it: it takes stuck messages back in bounded chunks with
      * {@link #getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesChunkSql()}
      */
-    @Deprecated
+    @Deprecated(since = "0.62.0")
     public String getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql() {
         return bind("""
                     UPDATE {:tableName} SET

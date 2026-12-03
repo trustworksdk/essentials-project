@@ -60,6 +60,12 @@ public enum QueueChangeNotification {
      * queue table without going through {@link PostgresqlDurableQueues} are not announced at all - they are found by
      * polling. Enable it once every instance sharing the queue table runs a release that has this option: an older
      * instance re-installs the trigger when it starts, which costs the commit lock again but breaks nothing.
+     * <p>
+     * The same happens when an instance of this release is left at {@link #TABLE_TRIGGER} (the default): whether the
+     * trigger exists is a property of the shared table, not of an instance. To make that mixed configuration visible,
+     * an {@code AFTER_COMMIT} instance looks the trigger up in {@code pg_trigger} on its notifier thread - when it
+     * starts and then every five minutes, never per enqueue or poll - and logs a WARN, once each time it finds it back,
+     * naming the table. The trigger is dropped again the next time an {@code AFTER_COMMIT} instance starts.
      */
     AFTER_COMMIT
 }

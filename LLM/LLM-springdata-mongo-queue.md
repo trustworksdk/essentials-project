@@ -56,11 +56,13 @@ MongoDurableQueues.builder()
 | Builder setter | Type | Purpose |
 |-------|------|---------|
 | `setMongoTemplate` | `MongoTemplate` | Spring Data MongoDB template. Required |
-| `setMessageHandlingTimeout` | `Duration` | Stuck message timeout: a claim whose `deliveryTimestamp` is older is taken back. Defaults to `DEFAULT_MESSAGE_HANDLING_TIMEOUT` (30s). A live instance refreshes its running handlers' claims (claim heartbeat, every timeout/3, one bulk write, only for handlers in flight that long), so only a dead instance's or a capped handler's claim ages out |
-| `setMaxClaimRefreshDuration` | `Duration` | How long the claim heartbeat keeps a running handler's claim alive. Default 10 × `messageHandlingTimeout`; past it a WARN is logged and the message can be redelivered beside the handler. `Duration.ZERO` = no heartbeat. `messageHandlingTimeout()` returns max(timeout, this). Same option and default as `PostgresqlDurableQueues` |
+| `setMessageHandlingTimeout` | `Duration` | Stuck message timeout: a claim whose `deliveryTimestamp` is older is taken back. Defaults to `DEFAULT_MESSAGE_HANDLING_TIMEOUT` (30s). A live handler's claim is taken back too, unless the claim heartbeat is on; with it on, a live instance refreshes its running handlers' claims (every timeout/3, one bulk write, only for handlers in flight that long), so only a dead instance's or a capped handler's claim ages out |
+| `setMaxClaimRefreshDuration` | `Duration` | Claim heartbeat, **opt-in** (default `null` = off): a positive duration (e.g. 10 × `messageHandlingTimeout`) is how long it keeps a running handler's claim alive; past it a WARN is logged and the message can be redelivered beside the handler. `null`/`Duration.ZERO` = no heartbeat. `messageHandlingTimeout()` returns max(timeout, this). Same option and default as `PostgresqlDurableQueues` (no dedicated connection needed on MongoDB). Spring: `essentials.durable-queues.max-claim-refresh-duration` |
 | `setSharedQueueCollectionName` | `String` | Collection name (⚠️ [injection risk](#security)) |
 | `setQueuePollingOptimizerFactory` | `Function<ConsumeFromQueue, QueuePollingOptimizer>` | Custom optimizer |
 | `setUnitOfWorkFactory` | `SpringMongoTransactionAwareUnitOfWorkFactory` | Optional; handle each message in a `UnitOfWork` - see [Transactions](#transactions) |
+
+Timing margin of the heartbeat: a claim is due once it has gone timeout/3 without a write, and the heartbeat runs every timeout/3, so the worst-case gap between two writes of a claim is about 2/3 of the timeout plus the refresh duration. The last third must absorb a slow or failed refresh (WARN once per run of failures), scheduling delay and clock skew between instances (the writer stamps the delivery timestamp from its clock, the resetting instance compares with its own) - keep clocks synchronised well within timeout/3.
 
 ### Basic Setup
 ```java

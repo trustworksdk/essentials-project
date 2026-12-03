@@ -317,12 +317,18 @@ public interface DurableQueues extends Lifecycle {
     /**
      * How long a delivery may run before the implementation may take its message back as stuck and deliver it again,
      * while the first handler may still be running: the message-handling timeout of an implementation that resets
-     * stuck deliveries by age - or, for one that keeps a running handler's claim alive (the claim heartbeat of
-     * {@code PostgresqlDurableQueues} and {@code MongoDurableQueues}), how long it does so. The consumers WARN about a handler that ran longer
+     * stuck deliveries by age - or, for one that keeps a running handler's claim alive (the opt-in claim heartbeat of
+     * {@code PostgresqlDurableQueues} and {@code MongoDurableQueues}, when enabled), how long it does so. The consumers WARN about a handler that ran longer
      * ({@code HandlerTimeoutOverrun}).
      * <p>
-     * Shorter than {@link #maxUnservedAfterInstanceLoss()} when the implementation only looks for stuck deliveries on a
-     * cadence: a delivery can be taken back as soon as it is this old, but may stay unserved for longer.
+     * No ordering between this value and {@link #maxUnservedAfterInstanceLoss()} is implied. For an implementation that
+     * only resets stuck deliveries by age on a cadence, this is typically the shorter of the two: a delivery can be taken
+     * back as soon as it is this old, but may stay unserved for longer. An implementation that keeps a running handler's
+     * claim alive may report a value <em>longer</em> than {@link #maxUnservedAfterInstanceLoss()} (for
+     * {@code PostgresqlDurableQueues} and {@code MongoDurableQueues} with the claim heartbeat enabled, its max claim
+     * refresh duration, for example ten times the message-handling timeout): a live handler
+     * keeps refreshing its claim, while the loss of its instance stops the refresh, so the message is recovered after
+     * the plain message-handling timeout.
      *
      * @return the timeout, or {@link Optional#empty()} (the default) for an implementation that does not take a delivery
      * back on a timeout, or does not say
@@ -1008,7 +1014,33 @@ public interface DurableQueues extends Lifecycle {
     }
 
     /**
-     * Delete all messages (Queued or Dead letter Messages) in the given queue
+     * Delete all messages (Queued or Dead letter Messages) in the given queue.
+     * <p>
+     * Contract every implementation meets:
+     * <ul>
+     *     <li>Inside an active unit of work (or a transaction the implementation joins) the purge is part of it and is
+     *     atomic with it: committed or rolled back together with the caller's work.</li>
+     *     <li>Outside one, an implementation may purge non-atomically - for example in chunks, each in its own short
+     *     transaction, or one statement per table. A failure part-way can then leave the queue <em>partly</em> purged:
+     *     what was deleted before the failure stays deleted. A caller that needs the queue empty retries the purge;
+     *     a repeated purge is safe.</li>
+     *     <li>Messages queued while the purge runs may survive it. Only what was in the queue when the purge started is
+     *     guaranteed to be considered.</li>
+     * </ul>
+     * Where the implementations differ:
+     * <ul>
+     *     <li>{@code PostgresqlDurableQueues}: inside a unit of work one {@code DELETE}; outside one, chunks of at most
+     *     1000 rows, each in its own transaction, deleting only messages whose {@code added_ts} is no later than the
+     *     purging JVM's clock at the start of the purge. {@code added_ts} is stamped from the <em>enqueuing</em> JVM's
+     *     clock, so with clock skew between instances a message queued by an instance whose clock runs ahead may be
+     *     kept.</li>
+     *     <li>{@code MongoDurableQueues}: one multi-document delete. Inside a MongoDB transaction it joins, it is atomic
+     *     with it; outside one MongoDB applies it document by document, so a failure can leave the queue partly purged,
+     *     and documents inserted while it runs may or may not be deleted.</li>
+     *     <li>{@code ShardOwnedDurableQueues}: never joins the caller's unit of work. It deletes the queue's ordered,
+     *     unordered and dead-letter rows with one statement per table on a connection of its own, so it is not atomic
+     *     with the caller's work, and a failure between the statements leaves the queue partly purged.</li>
+     * </ul>
      *
      * @param operation the {@link PurgeQueue} operation
      * @return the number of deleted messages

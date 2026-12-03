@@ -71,7 +71,9 @@ class PostgresqlDurableQueuesTest {
                                                         .setMessageHandlingTimeout(Duration.ofSeconds(30))
                                                         .build()) {
             assertThat(durableQueues.maxUnservedAfterInstanceLoss()).contains(Duration.ofSeconds(60));
-            assertThat(durableQueues.messageHandlingTimeout()).contains(Duration.ofSeconds(300));
+            // The claim heartbeat is opt-in: off by default, so the plain timeout
+            assertThat(durableQueues.claimHeartbeat().isEnabled()).isFalse();
+            assertThat(durableQueues.messageHandlingTimeout()).contains(Duration.ofSeconds(30));
         }
     }
 

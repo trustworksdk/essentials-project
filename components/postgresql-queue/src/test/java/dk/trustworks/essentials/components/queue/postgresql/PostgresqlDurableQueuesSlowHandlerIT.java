@@ -144,6 +144,7 @@ class PostgresqlDurableQueuesSlowHandlerIT {
                                             .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
                                             .setSharedQueueTableName(QUEUE_TABLE)
                                             .setMessageHandlingTimeout(HANDLING_TIMEOUT)
+                                            .setMaxClaimRefreshDuration(HANDLING_TIMEOUT.multipliedBy(10)) // the claim heartbeat is opt-in
                                             .setUseCentralizedMessageFetcher(centralized)
                                             .setCentralizedMessageFetcherPollingInterval(Duration.ofMillis(20))
                                             .build();

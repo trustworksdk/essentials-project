@@ -46,13 +46,23 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * the delivery timestamp this instance last wrote, so it never extends a claim another instance has taken since. A
  * message the refresh does not find any more is forgotten. After {@link #maxRefreshDuration()} a message is no longer
  * refreshed and a WARN is logged once, so a handler that hangs is still taken back by the reset.
+ * <p>
+ * Timing margin: a claim is refreshed by the first tick that finds it at least {@link #interval()} (a third of the
+ * message-handling timeout) without a write, and ticks run {@link #interval()} apart (fixed delay, so plus the duration
+ * of the previous refresh). A claim written just after a tick is therefore not due on the next one, so the worst-case
+ * gap between two writes of the same claim is about two intervals - about two thirds of the message-handling timeout -
+ * plus the duration of a refresh. The remaining third of the timeout must absorb a slow or failed refresh, the
+ * heartbeat thread being scheduled late, and the clock difference between this instance (which writes the delivery
+ * timestamp from its own clock) and the instance running the stuck-message reset (which compares it with its own).
+ * A clock skew between instances approaching a third of the timeout, or a refresh that fails, can let a live handler's
+ * message be taken back and delivered a second time; a failed refresh is logged at WARN (once per run of failures).
  */
 public final class ClaimHeartbeat {
     private static final Logger log = LoggerFactory.getLogger(ClaimHeartbeat.class);
 
     /**
-     * How many {@code messageHandlingTimeout}s a running handler's claim is kept alive by default
-     * ({@code setMaxClaimRefreshDuration} on the queue builders)
+     * A common choice for how many {@code messageHandlingTimeout}s a running handler's claim is kept alive, once the heartbeat is enabled
+     * ({@code setMaxClaimRefreshDuration} on the queue builders, which leave the heartbeat off by default)
      */
     public static final int DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER = 10;
 
@@ -93,12 +103,17 @@ public final class ClaimHeartbeat {
     private final TemporalUnit                       precision;
     private final String                             threadName;
     private       ScheduledExecutorService           executor;
+    /**
+     * Only touched by the heartbeat thread: refreshes failed in a row, so a failure is logged at WARN once per run of
+     * failures
+     */
+    private       long                               consecutiveFailures;
 
     /**
-     * The default max refresh duration: {@link #DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER} x the timeout
+     * The common max refresh duration: {@link #DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER} x the timeout
      *
      * @param messageHandlingTimeout the queue's message-handling timeout
-     * @return the default max refresh duration
+     * @return that max refresh duration
      */
     public static Duration defaultMaxRefreshDuration(Duration messageHandlingTimeout) {
         return requireNonNull(messageHandlingTimeout, "No messageHandlingTimeout provided").multipliedBy(DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER);
@@ -118,7 +133,11 @@ public final class ClaimHeartbeat {
 
     /**
      * A heartbeat for a queue with the given message-handling timeout: it runs, and refreshes a claim that has gone
-     * that long without a write, every third of the timeout
+     * that long without a write, every third of the timeout.
+     * <p>
+     * The worst-case gap between two writes of a claim is about two thirds of the timeout plus the duration of a
+     * refresh (see the class documentation); the last third must absorb a slow or failed refresh, scheduling delay and
+     * the clock skew between this instance and the one running the stuck-message reset.
      *
      * @param messageHandlingTimeout the queue's message-handling timeout
      * @param maxRefreshDuration     how long after its claim a message stops being refreshed; {@link Duration#ZERO} disables the heartbeat
@@ -205,7 +224,16 @@ public final class ClaimHeartbeat {
     }
 
     /**
-     * Forget a message: its delivery ended (acknowledged, retried, dead-lettered, released or deleted)
+     * Forget a message: its delivery ended (acknowledged, retried, dead-lettered, released or deleted). O(1), no
+     * database access.
+     * <p>
+     * Releasing by id alone is correct even when this instance holds a newer claim of the same message (the message
+     * was taken back as stuck and claimed again while the first handler still ran): acknowledge, retry and dead-letter
+     * act on the message's row/document by its id alone, so the operation that ends one delivery overwrites the newer
+     * claim in the database as well. A refresh of that newer claim would no longer match its fence anyway, so there is
+     * nothing left to keep alive.
+     *
+     * @param queueEntryId the id of the message whose delivery ended; {@code null} is ignored
      */
     public void release(QueueEntryId queueEntryId) {
         if (queueEntryId != null) {
@@ -256,11 +284,22 @@ public final class ClaimHeartbeat {
     private void tickSafely() {
         try {
             tick();
+            if (consecutiveFailures > 0) {
+                log.info("The claim heartbeat '{}' refreshes claims again after {} failed attempt(s)", threadName, consecutiveFailures);
+                consecutiveFailures = 0;
+            }
         } catch (Throwable e) {
-            if (IOExceptionUtil.isIOException(e)) {
-                log.debug("The claim heartbeat '{}' failed", threadName, e);
+            if (consecutiveFailures++ == 0 && !IOExceptionUtil.isIOException(e)) {
+                log.error("The claim heartbeat '{}' failed with an unexpected error ({} claims tracked). Until a refresh succeeds, a running " +
+                                  "handler's message may be taken back as stuck once its claim is older than the message-handling-timeout, " +
+                                  "and delivered again beside the running handler", threadName, claims.size(), e);
+            } else if (consecutiveFailures == 1) {
+                log.warn("The claim heartbeat '{}' could not refresh the claims of the messages being handled ({} tracked). Until a refresh " +
+                                 "succeeds, a running handler's message may be taken back as stuck once its claim is older than the " +
+                                 "message-handling-timeout, and delivered again beside the running handler. Further failures are " +
+                                 "logged at DEBUG until a refresh succeeds", threadName, claims.size(), e);
             } else {
-                log.error("The claim heartbeat '{}' failed", threadName, e);
+                log.debug("The claim heartbeat '{}' failed ({} failures in a row)", threadName, consecutiveFailures, e);
             }
         }
     }
