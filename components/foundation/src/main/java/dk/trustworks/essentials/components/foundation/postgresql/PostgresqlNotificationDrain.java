@@ -24,7 +24,7 @@ import java.lang.reflect.Field;
 import java.sql.*;
 import java.util.concurrent.locks.LockSupport;
 
-import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+import static dk.trustworks.essentials.shared.FailFast.*;
 
 /**
  * Takes LISTEN notifications off a dedicated pgjdbc connection without the driver holding them back while the
@@ -144,9 +144,13 @@ public final class PostgresqlNotificationDrain implements AutoCloseable {
      *
      * @param timeoutMillis how long to wait for the first notification; must be positive
      * @return the notifications received, possibly empty or {@code null} (pgjdbc's convention) when none arrived in time
-     * @throws SQLException if the connection failed
+     * @throws SQLException             if the connection failed
+     * @throws IllegalArgumentException if {@code timeoutMillis} is not positive (pgjdbc would treat 0 as "block until a
+     *                                  notification arrives" in {@link Mode#PINNED_PEEK}, while {@link Mode#QUERY_POLL}
+     *                                  would return after a single poll)
      */
     public PGNotification[] next(int timeoutMillis) throws SQLException {
+        requireTrue(timeoutMillis > 0, "timeoutMillis must be positive");
         if (mode == Mode.PINNED_PEEK) {
             return pg.getNotifications(timeoutMillis);
         }

@@ -258,4 +258,38 @@ class ShardOwnedRowLeaseSessionIT {
         }
     }
 
+    /**
+     * A failure without a cause leaves the stored {@code last_error} alone, so - like {@code scheduleRetry} - the statement
+     * must not name the column at all: a table without it (a schema managed outside the harness, or validate mode before
+     * the column was added) must still count and hand back the message
+     */
+    @Test
+    void fail_without_a_cause_does_not_need_the_last_error_column() throws Exception {
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + ShardOwnedSchema.UNORDERED_TABLE + " DROP COLUMN last_error");
+        }
+        try (var queue = queue("row-5")) {
+            queue.enqueue(messages(1, "y-"));
+
+            try (var session = queue.openSession(SessionScope.MESSAGE, Duration.ofSeconds(10))) {
+                var pulled = new ArrayList<QueueSession.PulledMessage>();
+                for (var attempt = 0; attempt < 20 && pulled.isEmpty(); attempt++) {
+                    pulled.addAll(session.poll(1));
+                }
+                assertThat(pulled).hasSize(1);
+
+                assertThatNoException().isThrownBy(() -> session.fail(pulled.getFirst().id(), null));
+
+                try (var other = queue.openSession(SessionScope.MESSAGE, Duration.ofSeconds(10))) {
+                    var again = new ArrayList<QueueSession.PulledMessage>();
+                    for (var attempt = 0; attempt < 20 && again.isEmpty(); attempt++) {
+                        again.addAll(other.poll(1));
+                    }
+                    assertThat(again).as("the failure was counted and the message handed back").hasSize(1);
+                    assertThat(again.getFirst().attempts()).isEqualTo(1);
+                }
+            }
+        }
+    }
+
 }

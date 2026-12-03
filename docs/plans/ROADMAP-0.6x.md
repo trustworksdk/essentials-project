@@ -25,7 +25,7 @@ The open fixes and improvements planned for the 0.6x line. Every item here was c
 because a patch must not reject a setup that works today:
 
 - N-15's "the shard-owned builder requires a UnitOfWork factory" becomes a WARN.
-- QL-3's redelivery-policy validation WARNs in 0.60.1 and fails from 0.61.
+- QL-3's redelivery-policy validation WARNs in 0.60.1 and fails in a later release.
 
 Added to 0.60.1 on 2026-10-08:
 
@@ -66,13 +66,13 @@ Additive features.
 
 ### Turn the 0.60.1 warnings into failures
 
-0.60.1 shipped three checks as a WARN, because a patch must not reject a setup that works today. In 0.61 they fail:
+0.60.1 shipped three checks as a WARN, because a patch must not reject a setup that works today. In a later release they fail (not 0.61):
 
 - **The shard-owned queue builder requires a UnitOfWork factory (N-15).** Without one, every enqueue commits on its
   own, outside the caller's transaction. 0.60.1 logs a WARN at build time.
 - **Redelivery-policy builders reject an incomplete policy (QL-3).** Unset delays, a multiplier below 1.0 or unset,
-  and a `maximumNumberOfRedeliveries` never set explicitly. 0.60.1 logs one WARN naming each setter; 0.61 throws
-  `IllegalArgumentException`.
+  and a `maximumNumberOfRedeliveries` never set explicitly. 0.60.1 logs one WARN naming each setter; a later
+  release throws `IllegalArgumentException`.
 - **A command type registered twice fails at construction (CB-3).** 0.60.1 WARNs when an
   `EventStreamDeciderAndAggregateTypeConfigurator` registers a command type that another of its adapters already
   handles. A complete check needs a way to list a `CommandBus`'s handlers, e.g. a
