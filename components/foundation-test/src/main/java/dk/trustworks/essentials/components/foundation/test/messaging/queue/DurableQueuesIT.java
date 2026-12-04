@@ -1086,6 +1086,10 @@ public abstract class DurableQueuesIT<DURABLE_QUEUES extends DurableQueues, UOW 
             Awaitility.waitAtMost(Duration.ofSeconds(5))
                       .untilAsserted(() -> assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isEqualTo(0));
             assertThat(handler.messages).hasSize(1);
+            // The acknowledge can become visible (MongoDB deletes outside any transaction) before the consumer
+            // thread records its result, so wait for the interceptor to record it instead of reading it at once
+            Awaitility.waitAtMost(Duration.ofSeconds(5))
+                      .untilAsserted(() -> assertThat(inner.acknowledgeResults).isNotEmpty());
             assertThat(inner.acknowledgeResults).containsExactly(true);
             // Exactly once: an interceptor that acknowledges in the handler's transaction (PostgreSQL's
             // SingleOperationTransactionDurableQueuesInterceptor) must not acknowledge again on top of the inner one

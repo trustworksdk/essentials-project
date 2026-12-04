@@ -30,6 +30,10 @@ remove it, instead of keeping it because nobody can tell._
 - Exclusive subscriptions: a stored fence token left from before a deleted lock row no longer blocks resume-point saves,
   and a reset whose resume point was not stored no longer resets the processor (§3).
 - Shard-owned queues: the wake-up listener no longer returns its pooled connection still listening (§3).
+- Durable queues (`postgresql-queue`, `springdata-mongo-queue`): a handler slower than `message-handling-timeout` is no
+  longer delivered a second time beside itself once the new opt-in claim heartbeat is enabled (`max-claim-refresh-duration`, §3). Opt-in:
+  enqueues no longer serialise their commits on `NOTIFY` with `essentials.durable-queues.change-notification=after-commit`
+  (§2.1). The stuck-message reset and `purgeQueue` outside a transaction run in bounded chunks (§2.2).
 
 There are no API removals. One schema change adds a nullable `fence_token` column to the durable subscriptions table
 (§1).
@@ -41,6 +45,8 @@ There are no API removals. One schema change adds a nullable `fence_token` colum
 1. [Breaking — what you MUST apply](#1-breaking--what-you-must-apply)
    - [1.1 ⚠️ Silent behaviour changes](#11-️-silent-behaviour-changes)
 2. [New features](#2-new-features)
+   - [2.1 Durable queues: enqueues can stop serialising their commits on `NOTIFY`, opt-in (`postgresql-queue`, Spring Boot starter)](#21-durable-queues-enqueues-can-stop-serialising-their-commits-on-notify-opt-in-postgresql-queue-spring-boot-starter)
+   - [2.2 Durable queues: the stuck-message reset and `purgeQueue` work in bounded chunks (`postgresql-queue`)](#22-durable-queues-the-stuck-message-reset-and-purgequeue-work-in-bounded-chunks-postgresql-queue)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -87,7 +93,70 @@ None so far.
 
 ## 2. New features
 
-None so far.
+### 2.1 Durable queues: enqueues can stop serialising their commits on `NOTIFY`, opt-in (`postgresql-queue`, Spring Boot starter)
+
+`PostgresqlDurableQueues` wakes the consumers on other instances through LISTEN/NOTIFY. Until now, and still by
+default, a per-row `INSERT OR UPDATE` trigger on the queue table sends the notification inside the enqueuing
+transaction, so every enqueue's commit takes PostgreSQL's global notify lock. With many small concurrent enqueue
+transactions - the outbox shape - they queue up on that lock: in the `ClassicQueueCostIT` benchmark 8 one-message
+producers spent about 65 % of active backend time waiting on it.
+
+New: `PostgresqlDurableQueuesBuilder.setChangeNotification(QueueChangeNotification.AFTER_COMMIT)`, in Spring Boot
+`essentials.durable-queues.change-notification=after-commit` (default `table-trigger`, unchanged behaviour). The trigger
+is dropped, and after a transaction that queued a deliverable message commits, one background thread per
+`PostgresqlDurableQueues` sends one `pg_notify` per queue name for everything queued since its previous send, in one
+statement outside the caller's transaction. In the benchmark the lock wait went to 0 % and throughput doubled. The
+payload is accepted by older releases' consumers, and consumers of this release accept both payloads.
+
+Enable it once every instance that shares the queue table runs this release (an older instance re-installs the
+trigger when it starts; nothing breaks, it just costs the lock again). What you lose: code subscribed to
+`QueueTableNotification` on the `MultiTableChangeListener` no longer sees per-row events (claims, retries, dead
+letters, delayed messages), and rows inserted with hand-written SQL are not announced - they are found by polling,
+within the backoff cap (`max-polling-interval`, 2 s by default). Dropping the trigger is a schema change
+(`change-notification-trigger-removal`): with `essentials.schema.mode=validate`, run the emitted script first. No effect
+without a `MultiTableChangeListener`.
+
+Whether the trigger exists is a property of the shared table, so one instance left at `table-trigger` (or still on an
+older release) re-installs it and takes the benefit away from every `after-commit` instance. That is now visible: an
+`AFTER_COMMIT` instance looks the trigger up when it starts and every five minutes, on its notifier thread (never per
+enqueue or poll), and logs a WARN naming the table once each time it finds it back - `This instance uses
+QueueChangeNotification.AFTER_COMMIT, but the change-notification trigger 'notify_on_<table>_changes' is installed on the
+queue table ...`. Configure every instance sharing the table with `after-commit`.
+
+### 2.2 Durable queues: the stuck-message reset and `purgeQueue` work in bounded chunks (`postgresql-queue`)
+
+Two statements of `PostgresqlDurableQueues` had no upper bound on the rows they touched, so a large backlog became one
+long statement holding row locks that the claim and acknowledgement paths of every instance wait for.
+
+- **Stuck-message reset.** The reset that takes back messages whose delivery is older than
+  `messageHandlingTimeout` now takes back at most 1 000 messages per run
+  (`PostgresqlDurableQueues.DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE`), and skips a row another transaction holds (an
+  acknowledgement, or the claim heartbeat refreshing it) instead of waiting for it. A run that takes back a full chunk
+  leaves its once-per-timeout throttle where it was, so the next poll resets the next chunk: a backlog of more than
+  1 000 stuck messages, for example after an instance with many claimed messages dies, is taken back over a few
+  consecutive polls rather than in one statement. Each run logs its own `Took back N message(s) ...` INFO line. When
+  nothing is stuck, nothing changes: still one statement per queue per timeout.
+- **`purgeQueue`.** Called outside a unit of work (or Spring transaction), it now deletes the queue's messages in
+  chunks of at most 1 000 (`DEFAULT_PURGE_QUEUE_CHUNK_SIZE`), each in its own short transaction, until a chunk deletes
+  nothing, and returns the total as before. Only messages queued before the purge started are deleted - judged by
+  their `added_ts`, which the enqueuing instance stamps from its own clock, so clock skew between instances blurs that
+  line by the skew - so messages queued while it runs are kept and the purge ends even while producers keep queueing.
+  It is no longer all-or-nothing: if a chunk fails, the chunks before it stay deleted. Called inside a unit of work,
+  it still joins it and deletes in one statement, atomic with the caller's work - which is how `Inbox`/`Outbox`
+  `deleteAllMessages()` and event-processor resets behave when they run in a transaction.
+  `SingleOperationTransactionDurableQueuesInterceptor` no longer opens a unit of work around `PurgeQueue`;
+  `purgeQueue` manages its transactions itself. A custom `DurableQueuesInterceptor` that intercepts `PurgeQueue` and
+  needs a unit of work must open it itself.
+
+`DurableQueuesSql` keeps `getResetMessagesStuckBeingDeliveredSql()` and
+`getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql()` unchanged but deprecated; the engine uses the new
+`getResetMessagesStuckBeingDelivered[AcrossMultipleQueues]ChunkSql()` and `getPurgeQueueChunkSql()`. Nothing to do on
+upgrade. They now carry `@Deprecated(since = "0.62.0")`.
+
+The `DurableQueues.purgeQueue(PurgeQueue)` contract now says what every implementation guarantees: inside a unit of
+work it is atomic with it; outside one it may purge non-atomically (a failure can leave the queue partly purged, so
+retry it), and messages queued while it runs may survive. It also documents where `PostgresqlDurableQueues`,
+`MongoDurableQueues` and `ShardOwnedDurableQueues` differ. No behaviour change.
 
 ---
 
@@ -119,6 +188,7 @@ None so far.
 | Exclusive subscriptions (`postgresql-event-store`) | `EventStoreSubscription.resetFrom` on an exclusive subscription (`ExclusiveAsynchronousSubscription`, `ExclusiveBatchedAsynchronousSubscription`) reset the event processor - for a view processor, purging the view - even when the new resume point could not be stored: refused because another instance had saved under a newer fence token (it had taken the lock over), or failed with an error. The view was then rebuilt from a point no instance would resume from. Such a reset is now logged at WARN and skipped: neither the processor nor the event handler's `onResetFrom` is called, the subscription goes on from the resume point it had, so request the reset again if it is still wanted. How to observe: a `resetFrom` whose save was refused purged the view and called `onResetFrom`; it now logs the WARN `Did not reset the resume point to fromAndIncluding …: the reset was not saved - it failed, or a newer fenced lock holder has written the resume point. Nothing was reset; …` and leaves the view as it was. Pinned by `EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT`. | `c008d6c1d` |
 | Exclusive subscriptions (`postgresql-event-store`, `postgresql-distributed-fenced-lock`) | The fence token stored with an exclusive subscription's resume point (`durable_subscriptions.fence_token`, new in this release) outlived a deleted fenced-lock row. Deleting the row (`DBFencedLockManager.deleteAllLocksInDB()`, a `DELETE` on the lock table) or switching the lock manager or its table restarts the lock's tokens at the initial value, so the stored, higher token refused every resume point save of every later lock holder: the resume point stopped moving for good and each restart redelivered everything since. Now, each time an exclusive subscription acquires its lock, `PostgresqlDurableSubscriptionRepository` overwrites a stored token that is higher than the lock's with the lock's token, in one statement that first verifies the `PostgresqlFencedLockManager`'s lock row has exactly that token and is held by this lock manager instance, so a stale holder whose lock was taken over can never take the row back. Once per lock acquisition, never per save or event. The lock table must be in the same database as the durable subscriptions table. With a lock manager other than `PostgresqlFencedLockManager` nothing is overwritten; when the stored token is higher than the lock's, a WARN names both tokens and tells you to stop the subscription on every node and clear the stored token with `UPDATE durable_subscriptions SET fence_token = NULL WHERE subscriber_id = '…' AND aggregate_type = '…'`. If the check itself fails, it is logged at WARN with the same statement and never thrown; the subscription then runs as it would without the check. Additive API: `DurableSubscriptionRepository.overwriteHigherStoredFenceToken` (a `default` that does nothing) and `PostgresqlFencedLockManager.getFencedLocksTableName()`. How to observe: after `deleteAllLocksInDB()` the resume point stopped being saved; it is now saved again, with a WARN when the stored token is overwritten. Pinned by `EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT#after_the_lock_row_is_deleted_the_next_lock_holder_saves_its_resume_point` and `PostgresqlDurableSubscriptionRepositoryIT` (`test_a_stale_lock_holder_does_not_overwrite_the_stored_fence_token` and two more). | `da8a21666` |
 | Asynchronous subscriptions (`postgresql-event-store`) | An event whose handling hit an I/O failure (database unreachable) could be skipped for good. `PersistedEventSubscriber` - the subscriber behind every non-batched asynchronous subscription, exclusive or not, and so behind `EventProcessor` and `ViewEventProcessor` with the default batch size of 1 - retried the event after a backoff on a timer and let the delivery thread go meanwhile, so the events already requested (up to the polling batch size) were handled before it, out of order, and each moved the resume point past the event still being retried. A resume point saved in that window (the manager's periodic save, a fenced-lock release) made whoever resumed from it skip the event: after a crash, or, for an exclusive subscription, on the node that took the fenced lock over when the database came back. Present in earlier releases too (0.50.0 already had it, as do 0.60.0 and 0.61.0). Fix: the delivery thread now waits until the event's handling has ended - handled, given up on by the `SubscriptionErrorPolicy`, or abandoned by a stop - before the next event is handed on, so events are handled in order and the resume point never passes an event still owed. Only the failure path changes: an event handled on the first attempt does not wait. The batched subscriber (`BatchedPersistedEventSubscriber`, used for `EventProcessor.getForwardBatchSize()` / `ViewEventProcessor.getDirectHandlingBatchSize()` above 1, and by `PartitionedEventProcessor` / `PartitionedViewEventProcessor`) had the same flaw per batch: while one batch waited for its I/O retry, the batches already collected were handled and moved the resume point past it. It now starts a batch only once the handling of the batch before it has ended, retries included; no thread waits for that - the end of one batch starts the next. A stop during the backoff ends the retry at its next attempt, and the batches still waiting are left to the restarted subscription. When the subscription's event stream completes, the batched subscriber's handler thread is now shut down only once every batch still waiting has been handled (it was shut down right after the last batch was scheduled, which was enough while every batch was scheduled at once). How to observe: during a database outage events were handled out of order, and after a fenced-lock hand-over one event (or one batch) could be missing for good (`EventStoreSubscriptionManager_2_node_exclusivelySubscribeToAggregateEventsAsynchronously_IT`: 211 of 212 events delivered); now the events and batches after a failed one wait for it. Pinned by `PersistedEventSubscriberResumePointTest#an_event_waiting_for_its_io_retry_is_not_overtaken_by_the_events_after_it`, `#batched_a_batch_waiting_for_its_io_retry_is_not_overtaken_by_the_batches_after_it`, `#batched_stop_at_a_batch_that_failed_after_an_io_retry_holds_the_resume_point_at_it` and `#batched_stopping_the_subscriber_during_an_io_retry_backoff_handles_none_of_the_batches_after_it`. | `3fcbc0f0c`, `5048f314b` |
+| Durable queues (`postgresql-queue`, `springdata-mongo-queue`) | A handler that ran longer than `messageHandlingTimeout` (`essentials.durable-queues.message-handling-timeout`, 30 s by default) on a live instance had its message taken back as stuck and delivered a second time while the first handler still ran - for an `OrderedMessage`, the same key in two handlers at once, across instances. Cause: a claim was recovered purely by age and nothing refreshed its `delivery_ts` while the handler ran. Now a `PostgresqlDurableQueues` instance can keep a claim heartbeat - **opt-in, off by default**, so nothing changes until it is enabled: every third of the timeout it refreshes, in one batched `UPDATE`, `delivery_ts` of the messages it is handling that have been in flight that long (fast handlers cause no write), fenced on the value it last wrote so it never extends a claim another instance has taken. It is enabled by giving `PostgresqlDurableQueuesBuilder.setMaxClaimRefreshDuration(Duration)` (new) a positive duration - how long a handler is kept alive at most, for example 10 x the timeout (`DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER`), 5 minutes with the default timeout; `null` (the default) or `Duration.ZERO` leaves it off; past it the claim is no longer refreshed, `ClaimHeartbeat` logs a WARN naming the message, and a hung handler's message is still recovered. A message claimed by an instance that dies is recovered after the timeout as before (`maxUnservedAfterInstanceLoss()` is unchanged). On PostgreSQL the heartbeat takes one connection from the `UnitOfWorkFactory`'s pool when the queues start and holds it (autocommit) until they stop, so its refresh never waits for a pool connection behind the very handlers it protects - a refresh through the shared pool starved when the slow handlers held every connection, and the messages were delivered twice anyway (`PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT`). A failed refresh gives the connection back and the next heartbeat takes a new one. Size the pool for the running handlers (each holds a connection while it runs) + the `MultiTableChangeListener`'s connection + the heartbeat's. How to observe, with the heartbeat enabled: with a 1 s timeout and a handler that blocks 3 s, before the fix the handler is called a second time for the same message about 1-2 s in (`redeliveryAttempts` 1), the stuck-message reset logs `Took back 1 message(s) ...` and the first handler's acknowledgement fails with `Couldn't Acknowledge with id ...`; after it, the handler runs once. With the heartbeat enabled, `PostgresqlDurableQueues.messageHandlingTimeout()` returns the larger of the timeout and the max claim refresh duration (e.g. 300 s instead of 30 s), so the consumers' `HandlerTimeoutOverrun` WARN fires only when a second delivery has become possible. With it off it returns the timeout, as before. A workaround that raised the timeout far above the slowest handler can be reverted once the heartbeat is enabled: a lower timeout then only shortens recovery after an instance loss. `MongoDurableQueues` had the same bug (its `deliveryTimestamp` was only set on claim) and gets the same opt-in heartbeat, with the same option, default (off) and `messageHandlingTimeout()` result (no dedicated connection: the MongoDB driver's pool is not held by the handlers): `MongoDurableQueues.builder().setMaxClaimRefreshDuration(Duration)` (new); in Spring Boot both starters bind it from `essentials.durable-queues.max-claim-refresh-duration` (new; unset or `0` = off, a positive duration such as `5m` enables it). On MongoDB the refresh is one unordered bulk write of `updateOne`s, each fenced on `isBeingDelivered` and the exact `deliveryTimestamp` the instance last wrote. On MongoDB before the fix, with a 1 s timeout and a 3 s handler, the same message was handed to a second handler about 1 s in (`redeliveryAttempts` 1), and an ordered key ran on two instances at once (`MongoDurableQueuesSlowHandlerIT`). A refresh that fails (a database blip) is logged at WARN once per run of failures - `The claim heartbeat '...' could not refresh the claims of the messages being handled ...`, saying that a running handler's message may be taken back and delivered again after the message-handling timeout - and at DEBUG until a refresh succeeds. The heartbeat leaves a claim unwritten for at most about two thirds of the timeout plus a refresh; the rest must absorb a failed refresh, scheduling delay and clock skew between instances, so keep the instances' clocks synchronised well within a third of the timeout. `DurableQueues.messageHandlingTimeout()`'s javadoc no longer claims it is shorter than `maxUnservedAfterInstanceLoss()`. The heartbeat logic moved to foundation (`ClaimHeartbeat`, implementation support shared by both queues). | `ed4b182af`, `36f480078`, `38396c863` |
 
 ---
 
