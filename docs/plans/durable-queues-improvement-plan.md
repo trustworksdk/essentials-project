@@ -14,10 +14,21 @@ Measurement rule: no performance change is committed without before/after number
 
 Default the worker pool to virtual threads, with a semaphore of `parallelConsumers` permits, as the shard-owned engine does in `ShardRuntime`. The plan's precondition is met: D0 (measure) and D1 (acknowledge inside the handler's unit of work) are done, so connection waits no longer hide the effect of the threads.
 
-- Benchmark first, with no code change: `ConsumeFromQueue.consumerExecutorService` already accepts a caller's executor. Run `QueueDrainThroughputIT` with a virtual-thread executor and compare it with the D1 baseline (about 14.9k msg/s, about 0.8 threads waiting for a connection, 2 queues × 32 consumers, pool of 10).
-- Expect connections, not threads, to remain the limit. Change the default only if the benchmark shows a gain.
-- Check that thread-local unit-of-work state still works. It should, because each handler runs on its own virtual thread.
-- Watch for pinning: a handler that blocks inside `synchronized` code pins its carrier thread.
+**Closed, not built (2026-11-28): no measured gain.** `QueueDrainThroughputIT` now drains once per handler executor in every round, alternating: the default pool of `parallelConsumers` platform threads, a pool of that many virtual threads, and one virtual thread per message (the centralized fetcher's free-slot count is the bound, so no extra semaphore is needed). The two virtual variants are passed through `consumerExecutorService`; the platform pool is the consumer's own default. 2 queues × 20 000 messages, 32 consumers each, 3 rounds.
+
+| Executor | Pool of 10 connections, msg/s | Pool of 40 connections (`-Ddrain.poolSize=40`), msg/s |
+| --- | --- | --- |
+| Platform pool (default) | 12 300 / 13 587 / 13 889 | 12 808 / 35 682 / 37 951 |
+| Virtual pool | 12 618 / 13 042 / 13 436 | 14 987 / 26 560 / 29 851 |
+| Virtual per task | 12 465 / 13 500 / 13 193 | 28 409 / 28 189 / 13 004 |
+
+With 10 connections the pool is the limit and the three are within about ±4%; the virtual variants only put more threads in the connection queue (average 5–6 waiting against about 1). With 40 connections the platform pool is fastest in the steadier rounds; those drains last 1–3 s, so the spread is noisy. Handlers here wait on the database, which virtual threads do not make faster.
+
+The conclusion is therefore limited: no gain was observed up to 40 connections. The 40-connection run was still connection-bound, because the benchmark runs 64 handlers at once (2 queues × 32 consumers), each holding a connection for its unit of work while the acknowledgement takes another, so 40 connections are still fewer than the handlers need. Virtual threads were not measured with a pool larger than that, where connections would stop being the limit. The default stays.
+
+The numbers above were recorded when every round ran the executors in the same order, so the platform pool always drained first and absorbed the warm-up. The benchmark has since been changed to run one untimed warm-up drain, rotate which executor drains first in each round, empty the `handled` table before every drain, and assert that the virtual variants really run every handler on a virtual thread (and the platform pool none). It has not been re-run since that change.
+
+An application that wants virtual threads can pass its own executor through `consumerExecutorService`, but only with the centralized message fetcher, which is the default. The centralized fetcher only calls `submit` on that executor and bounds the number of handlers in flight by its own free-slot count, so a per-task virtual-thread executor works there. The traditional `DefaultDurableQueueConsumer` is different: it calls `scheduleAtFixedRate` on the executor to run its poll loop, so a per-task virtual executor, which cannot schedule, would throw, and it would no longer bound parallelism. In both modes the consumer calls `shutdownNow()` on the executor it was given when the consumer stops, so the executor must not be shared with anything that outlives the consumer.
 
 ### C4. Skip the ordered claim on queues without ordered messages
 
