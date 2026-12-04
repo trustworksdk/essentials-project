@@ -1742,9 +1742,31 @@ Every schema-owning class - `SeparateTablePerAggregateTypePersistenceStrategy`, 
 harness ran go through its applier, so in `validate` mode registering an `AggregateType` whose table is not in the
 ledger throws `SchemaValidationException`.
 
-NOTIFY-driven polling wake-up: use `strategy.enableNotifyTriggers(tableName -> listener.listenToNotificationsFor(tableName, EventStreamTableChangeNotification.class))`.
+NOTIFY-driven polling wake-up (without Spring): `var eventStreamTables = EventStreamTableNotificationDuplicationFilter.registerWith(listener);`
+then `strategy.enableNotifyTriggers(eventStreamTables::listenTo)`. The filter collapses each event-stream table's
+notifications to one per listener poll (it needs the listener's `filterDuplicateNotifications=true`, else it only WARNs)
+and leaves every other table's notifications - the durable queues' - alone; without it the listener publishes one bus
+event per appended transaction, and a slow asynchronous subscriber on the bus delays every subscription wake-up.
+Spring wires it for you.
 The `pg_notify` trigger is then part of each table's schema. `enableNotifyTriggerInstallation(NotifyTriggerInstaller)`
 is deprecated - it runs the trigger DDL itself, where `validate`/`emit` cannot see it - and the two exclude each other.
+
+Interruptible wake-up (opt-in, S2): `new NotifyPollingSettings(true, initialDelay, maxDelay, multiplier, true)` (or
+`.withInterruptibleWait(true)`; Spring: `essentials.eventstore.subscription-manager.notify-polling.interruptible-wait=true`)
+makes `NotifyAwareEventStorePollingOptimizer` end the wait between polls when the table's notify epoch moves, instead of
+only shortening the next wait. `max-delay` then caps the query rate of a quiet subscription without being its wake-up
+latency; the latency floor is the shared `MultiTableChangeListener` polling interval (Spring
+`essentials.multi-table-change-listener.polling-interval`, default 50 ms - lowering it runs no SQL, but also changes the
+durable queues' wake-ups). Early wake-ups are capped at one per `initialDelay` per subscription. A custom
+`EventStorePollingOptimizer` can do the same through the default methods `eventStorePollingStarting()` (read what you
+compare against **before** the poll, or a NOTIFY landing mid-poll is lost) and `awaitNextPoll(delayMs)` (default
+`Thread.sleep`; must return within `delayMs` and let an interrupt end it). A **decorating** optimizer (metrics/logging
+wrapper) must forward **both** methods to its delegate: forwarding neither silently makes the wake-up latency the full
+`max-delay`; forwarding only `awaitNextPoll` makes the subscription poll every `initialDelay` for ever. Nothing logs either.
+Lost NOTIFYs: when the listener re-establishes a lost LISTEN connection it publishes `ListenConnectionReestablished` on its
+bus and `NotifyEpochSource` advances every epoch, so every waiting subscription polls once at once (one extra poll each)
+instead of sleeping out `max-delay`. A NOTIFY lost any other way (a bus dropping on overflow) still costs up to `max-delay`,
+so keep `max-delay` an acceptable worst-case latency even with the interruptible wait.
 
 ### IdentifierColumnType
 

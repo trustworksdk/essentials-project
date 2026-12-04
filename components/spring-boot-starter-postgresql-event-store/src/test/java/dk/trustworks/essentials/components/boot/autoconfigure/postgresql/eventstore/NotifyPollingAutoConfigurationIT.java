@@ -21,6 +21,9 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ev
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.AggregateEventStreamPersistenceStrategy;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.table_per_aggregate_type.SeparateTablePerAggregateEventStreamConfiguration;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.AggregateIdSerializer;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.EventStorePollingOptimizer;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription.*;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription.notify.NotifyAwareEventStorePollingOptimizer;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription.notify.NotifyEpochSource;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreUnitOfWork;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreUnitOfWorkFactory;
@@ -39,6 +42,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Duration;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -133,7 +137,61 @@ public class NotifyPollingAutoConfigurationIT {
                     assertThat(props.getInitialDelay()).isEqualTo(Duration.ofMillis(20));
                     assertThat(props.getMaxDelay()).isEqualTo(Duration.ofMillis(500));
                     assertThat(props.getBackoffMultiplier()).isEqualTo(1.5d);
+                    assertThat(props.isInterruptibleWait()).as("S2 stays opt-in").isFalse();
                 });
+    }
+
+    @Test
+    void notifyPolling_interruptibleWait_bindsFromConfiguration() {
+        contextRunner
+                .withPropertyValues(
+                        "essentials.eventstore.subscription-manager.notify-polling.enabled=true",
+                        "essentials.eventstore.subscription-manager.notify-polling.interruptible-wait=true"
+                )
+                .run(ctx -> assertThat(ctx.getBean(EssentialsEventStoreProperties.class)
+                                          .getSubscriptionManager()
+                                          .getNotifyPolling()
+                                          .isInterruptibleWait()).isTrue());
+    }
+
+    /**
+     * F-018: the property must reach the optimizer the subscription manager's factory builds, not only bind - the
+     * four-argument {@code NotifyPollingSettings} constructor still compiles and silently means {@code false}
+     */
+    @Test
+    void notifyPolling_interruptibleWait_reachesTheOptimizerTheSubscriptionManagerBuilds() {
+        contextRunner
+                .withPropertyValues(
+                        "essentials.eventstore.subscription-manager.notify-polling.enabled=true",
+                        "essentials.eventstore.subscription-manager.notify-polling.interruptible-wait=true")
+                .run(ctx -> assertThat(optimizerBuiltFor(ctx, "Interruptible")).contains("interruptibleWait=true"));
+    }
+
+    @Test
+    void notifyPolling_withoutInterruptibleWait_theOptimizerTheSubscriptionManagerBuildsDoesNotWaitInterruptibly() {
+        contextRunner
+                .withPropertyValues("essentials.eventstore.subscription-manager.notify-polling.enabled=true")
+                .run(ctx -> assertThat(optimizerBuiltFor(ctx, "Uninterruptible")).contains("interruptibleWait=false"));
+    }
+
+    /**
+     * @return {@code toString()} of the optimizer the subscription manager's factory builds for a subscription to a newly
+     * registered aggregate type - it must be a {@link NotifyAwareEventStorePollingOptimizer}
+     */
+    @SuppressWarnings("unchecked")
+    private static String optimizerBuiltFor(org.springframework.context.ApplicationContext ctx, String aggregateTypePrefix) throws Exception {
+        var persistenceStrategy = (AggregateEventStreamPersistenceStrategy<SeparateTablePerAggregateEventStreamConfiguration>)
+                ctx.getBean(AggregateEventStreamPersistenceStrategy.class);
+        var aggregateType = AggregateType.of(aggregateTypePrefix + UUID.randomUUID().toString().replace("-", "").substring(0, 8));
+        persistenceStrategy.addAggregateEventStreamConfiguration(aggregateType, AggregateIdSerializer.serializerFor(String.class));
+
+        var manager      = ctx.getBean(EventStoreSubscriptionManager.class);
+        var factoryField = DefaultEventStoreSubscriptionManager.class.getDeclaredField("eventStorePollingOptimizerFactory");
+        factoryField.setAccessible(true);
+        var factory   = (Function<String, EventStorePollingOptimizer>) factoryField.get(manager);
+        var optimizer = factory.apply("EventStream:" + aggregateType + ":subscriber");
+        assertThat(optimizer).isInstanceOf(NotifyAwareEventStorePollingOptimizer.class);
+        return optimizer.toString();
     }
 
     @Test

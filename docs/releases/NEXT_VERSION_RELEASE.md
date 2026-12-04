@@ -13,7 +13,7 @@ _A bug-fix entry also says how to observe the fix: the call, and what it returns
 and after it. A project that worked around the bug can then check whether its workaround is still needed and
 remove it, instead of keeping it because nobody can tell._
 
-**So far:** a patch-sized set of bug fixes and corrected documentation.
+**So far:** a patch-sized set of bug fixes and corrected documentation, plus opt-in features (§2).
 
 - Event store: an exclusive subscription's resume point no longer freezes after a lock hand-over - saves are fenced by
   the lock token (new `fence_token` column, §1, §3); the Spring unit of work now calls `afterRollback` (§3).
@@ -25,6 +25,8 @@ remove it, instead of keeping it because nobody can tell._
 - Documentation: no more "from 0.61" promises for redelivery-policy and shard-owned builder checks; the MongoDB queue
   handler does not run in a `UnitOfWork`; which shard-owned sweep counter to alert on (§3).
 - Notify-polling: a slow asynchronous subscriber on the shared event bus no longer delays subscription wake-ups (§3).
+- Notify-polling: an opt-in interruptible wait lets a NOTIFY wake a backed-off subscription at once, so `max-delay` no
+  longer sets the wake-up latency of a quiet subscription (§2.3).
 - Asynchronous subscriptions: an event (or batch) waiting for its I/O retry during a database outage can no longer be
   overtaken by later ones and then skipped for good after a crash or lock hand-over (§3).
 - Exclusive subscriptions: a stored fence token left from before a deleted lock row no longer blocks resume-point saves,
@@ -49,6 +51,7 @@ There are no API removals. One schema change adds a nullable `fence_token` colum
 2. [New features](#2-new-features)
    - [2.1 Durable queues: enqueues can stop serialising their commits on `NOTIFY`, opt-in (`postgresql-queue`, Spring Boot starter)](#21-durable-queues-enqueues-can-stop-serialising-their-commits-on-notify-opt-in-postgresql-queue-spring-boot-starter)
    - [2.2 Durable queues: the stuck-message reset and `purgeQueue` work in bounded chunks (`postgresql-queue`)](#22-durable-queues-the-stuck-message-reset-and-purgequeue-work-in-bounded-chunks-postgresql-queue)
+   - [2.3 Notify-polling: a NOTIFY can end the wait between polls, opt-in (`postgresql-event-store`, Spring Boot starter)](#23-notify-polling-a-notify-can-end-the-wait-between-polls-opt-in-postgresql-event-store-spring-boot-starter)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -178,6 +181,47 @@ The `DurableQueues.purgeQueue(PurgeQueue)` contract now says what every implemen
 work it is atomic with it; outside one it may purge non-atomically (a failure can leave the queue partly purged, so
 retry it), and messages queued while it runs may survive. It also documents where `PostgresqlDurableQueues`,
 `MongoDurableQueues` and `ShardOwnedDurableQueues` differ. No behaviour change.
+
+### 2.3 Notify-polling: a NOTIFY can end the wait between polls, opt-in (`postgresql-event-store`, Spring Boot starter)
+
+With notify-polling on, a NOTIFY used to shorten only the *next* wait of a backed-off polling subscription: the wait in
+progress ran to its end, so on a quiet system `max-delay` was both the cap on the query rate and the wake-up latency.
+The new opt-in `essentials.eventstore.subscription-manager.notify-polling.interruptible-wait=true` (without Spring:
+`NotifyPollingSettings.withInterruptibleWait(true)`, or the new fifth record component) ends the wait as soon as the
+aggregate type's notify epoch moves. `max-delay` can then be raised (for example to `5s`) to lower the query rate of a
+quiet subscription without raising its wake-up latency, which becomes the listener's polling interval plus one poll.
+
+- **What you must do:** nothing. It is off by default, and only applies when `notify-polling.enabled=true`. With
+  notify-polling off nothing changes.
+- **Wake-up latency floor:** NOTIFYs are read by the shared `MultiTableChangeListener`, every
+  `essentials.multi-table-change-listener.polling-interval` (default 50 ms), so a wake-up takes up to that long.
+  Lowering the interval (for example to `PT0.01S`) runs no extra SQL - a listener poll only reads what the server has
+  already pushed to the socket - but it is shared, so the durable queues' NOTIFY wake-ups get faster too.
+- **Bounded:** NOTIFYs collapse into one epoch change, and an early wake-up comes at most once per
+  `notify-polling.initial-delay` per subscription, so a burst of appends cannot turn into a poll storm. The wait runs on
+  the subscription's existing polling thread (no thread is added) and ends at once when the subscription is stopped.
+- **SPI, additive:** `EventStorePollingOptimizer` gains two default methods, `eventStorePollingStarting()` (called
+  before every poll; does nothing by default) and `awaitNextPoll(long delayMs)` (sleeps `delayMs` by default), so a
+  custom optimizer is unaffected. `NotifyEpochSource.awaitEpochChange(...)` and the new `NotifyEpoch` are the wait primitive.
+- **Measured** (`NotifyWakeUpLatencyBenchmarkIT`; full tables in `docs/archive/subscription-improvements.md`, "S2:
+  implemented and measured 2026-11-27"): at one append every 10 s per aggregate type and `max-delay=5s`, p95 wake-up
+  latency 56 ms (17 ms with a 10 ms listener interval) against 903 ms for Phase 1 at `max-delay=1s`, and 0.79 polls per
+  second per subscription against 1.36 (plain polling: 1.99).
+- **Listener reconnect:** NOTIFYs sent while the `MultiTableChangeListener`'s LISTEN connection is down are lost. Once it
+  re-establishes the connection, the listener now publishes a `ListenConnectionReestablished` on its event bus (new type in
+  `foundation`, published once per reconnect, before any notification from the new connection), and `NotifyEpochSource`
+  advances every table's epoch on it, so every waiting subscription polls once at once instead of sleeping out up to
+  `max-delay`. Cost: one extra poll per subscription per reconnect. An application subscriber on the bus that assumes
+  every event it receives is a `TableChangeNotification` or `PersistedEvents` must ignore the new type. A NOTIFY lost any
+  other way (a bus dropping notifications on overflow) still costs up to `max-delay`, so keep `max-delay` an acceptable
+  worst-case latency. Pinned by `NotifyInterruptibleWaitIT`.
+- **Decorating optimizers:** a wrapper around an optimizer must forward both new methods to its delegate. Forwarding
+  neither makes the wake-up latency the full `max-delay`; forwarding only `awaitNextPoll` makes the subscription poll every
+  `initial-delay` instead of backing off. Nothing logs either.
+- **Known limit:** the wake-up is only as fast as the NOTIFY. When other aggregate types with the notify trigger take
+  tens of thousands of appends per second on the same database, the listener falls seconds behind and a subscription
+  wakes on its backoff timeout instead, up to `max-delay`. Keep notify-polling for aggregate types that are appended to
+  rarely, or use a smaller `max-delay`.
 
 ---
 
