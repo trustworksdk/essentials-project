@@ -27,6 +27,7 @@ import dk.trustworks.essentials.components.foundation.postgresql.stats.Postgresq
 import dk.trustworks.essentials.components.foundation.scheduler.api.*;
 import dk.trustworks.essentials.components.foundation.ttl.TTLJob;
 import dk.trustworks.essentials.components.queue.postgresql.PostgresqlDurableQueues;
+import dk.trustworks.essentials.components.queue.postgresql.QueueChangeNotification;
 import dk.trustworks.essentials.shared.network.Network;
 import dk.trustworks.essentials.shared.security.EssentialsSecurityProvider;
 import dk.trustworks.essentials.components.foundation.test.classpath.WithoutJarsClassLoader;
@@ -196,6 +197,26 @@ public class StarterAutoConfigurationIT {
         contextRunner
                 .withPropertyValues("essentials.durable-queues.require-active-unit-of-work-for-enqueue=true")
                 .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).isRequireActiveUnitOfWorkForEnqueue()).isTrue());
+    }
+
+    @Test
+    void the_claim_heartbeat_is_off_by_default_and_the_max_claim_refresh_duration_is_bound_from_properties() {
+        // messageHandlingTimeout() reports the larger of the timeout (30 s by default) and the max claim refresh duration
+        contextRunner.run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).messageHandlingTimeout()).as("heartbeat off").contains(Duration.ofSeconds(30)));
+        contextRunner
+                .withPropertyValues("essentials.durable-queues.max-claim-refresh-duration=2m")
+                .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).messageHandlingTimeout()).contains(Duration.ofMinutes(2)));
+        contextRunner
+                .withPropertyValues("essentials.durable-queues.max-claim-refresh-duration=0")
+                .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).messageHandlingTimeout()).as("heartbeat off").contains(Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void queue_change_notification_is_the_table_trigger_by_default_and_bound_from_properties() {
+        contextRunner.run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).getChangeNotification()).isEqualTo(QueueChangeNotification.TABLE_TRIGGER));
+        contextRunner
+                .withPropertyValues("essentials.durable-queues.change-notification=after-commit")
+                .run(ctx -> assertThat(ctx.getBean(PostgresqlDurableQueues.class).getChangeNotification()).isEqualTo(QueueChangeNotification.AFTER_COMMIT));
     }
 
     @Test

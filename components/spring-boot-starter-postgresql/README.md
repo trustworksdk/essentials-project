@@ -204,6 +204,8 @@ essentials.durable-queues.queue-metrics-enabled=true
 |----------|---------|-----------------------------------------------------------------------------|
 | `shared-queue-table-name` | `durable_queues` | PostgreSQL table for messages. **See [Security](#security)** |
 | `message-handling-timeout` | `30s` | Timeout before an unacknowledged message is redelivered                     |
+| `max-claim-refresh-duration` | unset | Claim heartbeat, opt-in: how long a running handler's claim is kept alive, so a handler slower than `message-handling-timeout` is not delivered a second time beside itself. Unset or `0` = off; e.g. `5m` (10 × the default timeout) to enable. When set, the heartbeat holds one pool connection of its own: size the pool for running handlers + the change listener + the heartbeat. |
+| `change-notification` | `table-trigger` | How other instances' consumers are woken. `after-commit` (opt-in): no queue-table trigger; one coalesced `NOTIFY` per queue after the enqueuing transaction commits. Enable only once every instance sharing the table is upgraded - see [LLM-postgresql-queue.md § After-commit notification](../../LLM/LLM-postgresql-queue.md#after-commit-notification) |
 | `use-centralized-message-fetcher` | `true` | Use optimized centralized message fetching                                  |
 | `centralized-message-fetcher-polling-interval` | `20ms` | Base polling interval for centralized fetcher                               |
 | `centralized-polling-delay-back-off-factor` | `1.5` | Backoff factor when no messages found                                       |

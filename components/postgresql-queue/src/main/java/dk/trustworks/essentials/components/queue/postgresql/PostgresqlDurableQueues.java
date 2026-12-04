@@ -27,15 +27,17 @@ import dk.trustworks.essentials.components.foundation.transaction.jdbi.*;
 import dk.trustworks.essentials.components.queue.postgresql.jdbi.*;
 import dk.trustworks.essentials.reactive.*;
 import dk.trustworks.essentials.shared.collections.Lists;
-import org.jdbi.v3.core.Handle;
+import org.jdbi.v3.core.*;
 import org.jdbi.v3.core.mapper.RowMapper;
 import org.jdbi.v3.core.statement.StatementContext;
 import org.slf4j.*;
 
 import java.sql.*;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -94,6 +96,10 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     static final         int     DEFAULT_BATCHED_FETCH_WARN_ROWS_THRESHOLD = 5000;
 
     private static final Object NO_PAYLOAD = new Object();
+    /**
+     * The {@link QueueEntryId} of the stub message built from a {@link QueueChangeNotification#AFTER_COMMIT} notification
+     */
+    private static final String AFTER_COMMIT_NOTIFICATION_ID = "after-commit-notification";
 
     private final       HandleAwareUnitOfWorkFactory<? extends HandleAwareUnitOfWork>           unitOfWorkFactory;
     private final       JSONSerializer                                                          jsonSerializer;
@@ -117,6 +123,12 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     private final       QueueTableNotificationHandler                                           queueTableNotificationHandler    = new QueueTableNotificationHandler();
     private volatile    boolean                                                                 closed;
     private final       SchemaOwnership                                                         schemaOwnership;
+    private final       QueueChangeNotification                                                 changeNotification;
+    /**
+     * Present when {@link #changeNotification} is {@link QueueChangeNotification#AFTER_COMMIT} and there is a
+     * {@link #multiTableChangeListener}: announces committed enqueues to other instances' consumers
+     */
+    private final       AfterCommitQueueNotifier                                                afterCommitQueueNotifier;
     private final       Function<ConsumeFromQueue, QueuePollingOptimizer>                       queuePollingOptimizerFactory;
     /**
      * The {@code messageHandlingTimeout} applied by the constructors that do not take one, matching
@@ -154,6 +166,11 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      */
     private   Optional<Duration>                         messageHandlingTimeout;
     private   Optional<Duration>                         maxUnservedAfterInstanceLoss;
+    /**
+     * Refreshes {@code delivery_ts} of the messages this instance is handling, so the stuck-message reset does not take
+     * them back while their handler runs - see {@link ClaimHeartbeat} and {@link #messageHandlingTimeout()}
+     */
+    private volatile ClaimHeartbeat                      claimHeartbeat;
     private final LocalEnqueueSignal                    localEnqueueSignal = new LocalEnqueueSignal();
     /**
      * Per queue: whether the ordered claim currently uses {@link DurableQueuesSql#buildOrderedHeadScanSqlStatement}
@@ -180,6 +197,15 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      * Contains the timestamp of the last performed {@link #resetMessagesStuckBeingDelivered(QueueName)} check<br>
      */
     protected ConcurrentMap<QueueName, Instant>          lastResetStuckMessagesCheckTimestamps = new ConcurrentHashMap<>();
+    /**
+     * At most this many stuck messages are taken back per reset run - see {@link #DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE}
+     */
+    private volatile int                                 stuckMessageResetChunkSize = DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE;
+    /**
+     * At most this many messages are deleted per transaction by {@link #purgeQueue(PurgeQueue)} - see
+     * {@link #DEFAULT_PURGE_QUEUE_CHUNK_SIZE}
+     */
+    private volatile int                                 purgeQueueChunkSize        = DEFAULT_PURGE_QUEUE_CHUNK_SIZE;
 
     private volatile boolean started;
 
@@ -325,7 +351,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
              DEFAULT_USE_BATCHED_FETCH,
              DEFAULT_BATCHED_FETCH_SWITCH_THRESHOLD,
              DEFAULT_BATCHED_FETCH_WARN_ROWS_THRESHOLD,
-             SchemaOwnership.COMPONENT);
+             SchemaOwnership.COMPONENT,
+             QueueChangeNotification.TABLE_TRIGGER);
     }
 
     /**
@@ -346,6 +373,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      * @param batchedFetchSwitchThreshold              only consulted when {@code useBatchedFetch} is {@code true}: per-queue fetch for active
      *                                                 queue counts &lt;= threshold, batched fetch above it
      * @param batchedFetchWarnRowsThreshold            warning threshold for the number of rows returned by a single batched fetch
+     * @param schemaOwnership                          who creates the queue's schema
+     * @param changeNotification                       how queue changes are announced to other instances - see {@link QueueChangeNotification}
      */
     PostgresqlDurableQueues(HandleAwareUnitOfWorkFactory<? extends HandleAwareUnitOfWork> unitOfWorkFactory,
                                    JSONSerializer jsonSerializer,
@@ -359,9 +388,11 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                    boolean useBatchedFetch,
                                    int batchedFetchSwitchThreshold,
                                    int batchedFetchWarnRowsThreshold,
-                                   SchemaOwnership schemaOwnership) {
+                                   SchemaOwnership schemaOwnership,
+                                   QueueChangeNotification changeNotification) {
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory instance provided");
         this.schemaOwnership = requireNonNull(schemaOwnership, "No schemaOwnership provided");
+        this.changeNotification = requireNonNull(changeNotification, "No changeNotification provided");
         this.jsonSerializer = requireNonNull(jsonSerializer, "No jsonSerializer");
         this.sharedQueueTableName = requireNonNull(sharedQueueTableName, "No sharedQueueTableName provided").toLowerCase(Locale.ROOT);
         PostgresqlUtil.checkIsValidTableOrColumnName(sharedQueueTableName);
@@ -383,6 +414,13 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         );
 
         this.multiTableChangeListener = Optional.ofNullable(multiTableChangeListener);
+        this.afterCommitQueueNotifier = multiTableChangeListener != null && changeNotification == QueueChangeNotification.AFTER_COMMIT
+                                        ? new AfterCommitQueueNotifier("DurableQueues-" + this.sharedQueueTableName + "-AfterCommitNotifier",
+                                                                       new AfterCommitNotificationSender(),
+                                                                       this::warnIfChangeNotificationTriggerInstalled,
+                                                                       CHANGE_NOTIFICATION_TRIGGER_CHECK_INTERVAL,
+                                                                       AfterCommitQueueNotifier.STOP_JOIN_TIMEOUT)
+                                        : null;
         this.queuePollingOptimizerFactory = queuePollingOptimizerFactory != null ? queuePollingOptimizerFactory : this::createQueuePollingOptimizerFor;
 
         // Initialize the centralized message fetcher
@@ -398,6 +436,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         messageHandlingTimeoutMs = (int) requireNonNull(messageHandlingTimeout, "No messageHandlingTimeout provided").toMillis();
         this.messageHandlingTimeout = Optional.of(Duration.ofMillis(messageHandlingTimeoutMs));
         this.maxUnservedAfterInstanceLoss = Optional.of(Duration.ofMillis(2L * messageHandlingTimeoutMs));
+        // Off unless the builder enables it (setMaxClaimRefreshDuration)
+        configureClaimHeartbeat(Duration.ZERO);
         addInterceptor(new SingleOperationTransactionDurableQueuesInterceptor(unitOfWorkFactory));
         this.multiTableChangeListener.ifPresent(listener -> listener.addDuplicationFilterAsFirst(new QueueNameDuplicationFilter()));
 
@@ -463,13 +503,111 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                                                      bindTable("idx_{:tableName}_ordered_head"),
                                                                      durableQueuesSql.getCreateOrderedMessageHeadIndexSql())));
         changes.add(SchemaChange.repeatable("legacy-queue-statistics-removal", sharedQueueTableName, legacyQueueStatisticsRemovalSql()));
-        multiTableChangeListener.ifPresent(listener -> changes.add(new SchemaChange("change-notification-trigger",
-                                                                                   sharedQueueTableName,
-                                                                                   ListenNotify.changeNotificationTriggerStatements(sharedQueueTableName,
-                                                                                                                                    List.of(ListenNotify.SqlOperation.INSERT, ListenNotify.SqlOperation.UPDATE),
-                                                                                                                                    "id", "queue_name", "added_ts", "next_delivery_ts", "delivery_ts", "is_dead_letter_message", "is_being_delivered"),
-                                                                                   true)));
+        if (multiTableChangeListener.isPresent()) {
+            if (changeNotification == QueueChangeNotification.TABLE_TRIGGER) {
+                changes.add(new SchemaChange("change-notification-trigger",
+                                             sharedQueueTableName,
+                                             ListenNotify.changeNotificationTriggerStatements(sharedQueueTableName,
+                                                                                              List.of(ListenNotify.SqlOperation.INSERT, ListenNotify.SqlOperation.UPDATE),
+                                                                                              "id", "queue_name", "added_ts", "next_delivery_ts", "delivery_ts", "is_dead_letter_message", "is_being_delivered"),
+                                             true));
+            } else {
+                changes.add(SchemaChange.repeatable("change-notification-trigger-removal", sharedQueueTableName, changeNotificationTriggerRemovalSql()));
+            }
+        }
         return changes;
+    }
+
+    /**
+     * {@link QueueChangeNotification#AFTER_COMMIT}: remove the trigger {@link QueueChangeNotification#TABLE_TRIGGER}
+     * installs, and its function. One {@code DO} block that looks the trigger up first, because {@code DROP TRIGGER IF EXISTS}
+     * takes an {@code ACCESS EXCLUSIVE} lock on the table even when there is no trigger - and this runs on every start,
+     * against a table the other instances keep using. So only the start that finds the trigger locks the table.
+     */
+    private String changeNotificationTriggerRemovalSql() {
+        return bindTable("""
+                         DO $drop_notify_trigger$
+                         BEGIN
+                             IF EXISTS (""" + CHANGE_NOTIFICATION_TRIGGER_LOOKUP + """
+                         ) THEN
+                                 DROP TRIGGER IF EXISTS notify_on_{:tableName}_changes ON {:tableName};
+                             END IF;
+                             IF to_regprocedure('notify_{:tableName}_change()') IS NOT NULL THEN
+                                 DROP FUNCTION IF EXISTS notify_{:tableName}_change();
+                             END IF;
+                         END
+                         $drop_notify_trigger$""");
+    }
+
+    /**
+     * The lookup of the trigger {@link QueueChangeNotification#TABLE_TRIGGER} installs - shared by its removal and by
+     * {@link #isChangeNotificationTriggerInstalled()}
+     */
+    private static final String   CHANGE_NOTIFICATION_TRIGGER_LOOKUP         = """
+                                                                               SELECT 1 FROM pg_trigger t
+                                                                               WHERE t.tgrelid = to_regclass('{:tableName}')
+                                                                                 AND t.tgname = left(lower('notify_on_{:tableName}_changes'), 63)""";
+    /**
+     * How often an {@link QueueChangeNotification#AFTER_COMMIT} instance looks for the trigger on the queue table
+     */
+    static final         Duration CHANGE_NOTIFICATION_TRIGGER_CHECK_INTERVAL = Duration.ofMinutes(5);
+    private final        AtomicBoolean changeNotificationTriggerWarned       = new AtomicBoolean();
+    /**
+     * Connections outside any caller's transaction, for the {@link AfterCommitQueueNotifier}'s thread and the claim
+     * heartbeat
+     */
+    private volatile     Jdbi          standaloneJdbi;
+
+    private Jdbi standaloneJdbi() {
+        var jdbi = this.standaloneJdbi;
+        if (jdbi == null) {
+            jdbi = unitOfWorkFactory.withUnitOfWork(unitOfWork -> unitOfWork.handle().getJdbi());
+            this.standaloneJdbi = jdbi;
+        }
+        return jdbi;
+    }
+
+    /**
+     * Whether the trigger {@link QueueChangeNotification#TABLE_TRIGGER} installs is on the queue table. One catalog
+     * lookup on a connection of its own; the {@link QueueChangeNotification#AFTER_COMMIT} notifier thread runs it at
+     * start and then every {@link #CHANGE_NOTIFICATION_TRIGGER_CHECK_INTERVAL} - never per poll or per enqueue
+     */
+    boolean isChangeNotificationTriggerInstalled() {
+        return standaloneJdbi().withHandle(handle -> handle.createQuery(bindTable("SELECT EXISTS (" + CHANGE_NOTIFICATION_TRIGGER_LOOKUP + ")"))
+                                                             .mapTo(Boolean.class)
+                                                             .one());
+    }
+
+    /**
+     * {@link QueueChangeNotification#AFTER_COMMIT}: WARN once each time the trigger is found back on the queue table
+     */
+    void warnIfChangeNotificationTriggerInstalled() {
+        if (isChangeNotificationTriggerInstalled()) {
+            if (changeNotificationTriggerWarned.compareAndSet(false, true)) {
+                log.warn("[{}] This instance uses QueueChangeNotification.AFTER_COMMIT, but the change-notification trigger 'notify_on_{}_changes' " +
+                                 "is installed on the queue table - re-installed by an instance configured with TABLE_TRIGGER (the default, " +
+                                 "'essentials.durable-queues.change-notification'), or running a release without AFTER_COMMIT. Every enqueue " +
+                                 "takes the notify commit lock again and consumers are notified twice. Configure every instance sharing the " +
+                                 "table with AFTER_COMMIT; the trigger is dropped the next time an AFTER_COMMIT instance starts",
+                         sharedQueueTableName, sharedQueueTableName);
+            }
+        } else {
+            changeNotificationTriggerWarned.set(false);
+        }
+    }
+
+    /**
+     * @return how this instance announces queue changes to other instances - see {@link QueueChangeNotification}
+     */
+    public QueueChangeNotification getChangeNotification() {
+        return changeNotification;
+    }
+
+    /**
+     * For tests: the notifier {@link QueueChangeNotification#AFTER_COMMIT} uses, when this instance has one
+     */
+    Optional<AfterCommitQueueNotifier> getAfterCommitQueueNotifier() {
+        return Optional.ofNullable(afterCommitQueueNotifier);
     }
 
     private String bindTable(String statement) {
@@ -604,6 +742,17 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
             interceptors.forEach(durableQueuesInterceptor -> durableQueuesInterceptor.setDurableQueues(this));
             sortInterceptorsByOrder(interceptors);
 
+            // Before any consumer can claim a message
+            if (claimHeartbeat.isEnabled()) {
+                try {
+                    // Taken now, before the handlers can hold every pool connection
+                    claimHeartbeatHandle();
+                } catch (RuntimeException e) {
+                    log.warn("Could not take the claim heartbeat's connection at start; the heartbeat takes one on its first refresh", e);
+                }
+            }
+            claimHeartbeat.start();
+
             if (useCentralizedMessageFetcher) {
                 // Start the centralized message fetcher first
                 centralizedMessageFetcher.start();
@@ -625,6 +774,9 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                                   QueueTableNotification.class);
                 listener.getEventBus().addAsyncSubscriber(queueTableNotificationHandler);
             });
+            if (afterCommitQueueNotifier != null) {
+                afterCommitQueueNotifier.start();
+            }
 
             log.info("Started PostgresqlDurableQueues");
         }
@@ -673,10 +825,11 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
 
     private static DefaultQueuedMessage createDefaultQueuedMessage(QueueTableNotification e, QueueName queueName) {
         return DefaultQueuedMessage.builder()
-                                   .setId(QueueEntryId.of(String.valueOf(e.id)))
+                                   // An AFTER_COMMIT notification is about a queue, not a row, so it carries no id
+                                   .setId(QueueEntryId.of(e.id != null ? e.id : AFTER_COMMIT_NOTIFICATION_ID))
                                    .setQueueName(queueName)
                                    .setMessage(Message.of(NO_PAYLOAD))
-                                   .setAddedTimestamp(e.addedTimestamp)
+                                   .setAddedTimestamp(e.addedTimestamp != null ? e.addedTimestamp : OffsetDateTime.now())
                                    .setNextDeliveryTimestamp(e.nextDeliveryTimestamp)
                                    .setDeliveryTimestamp(e.deliveryTimestamp)
                                    .setTotalDeliveryAttempts(-1)
@@ -747,6 +900,14 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                 // resumes it
                 multiTableChangeListener.get().stop();
             }
+            if (afterCommitQueueNotifier != null) {
+                // Sends what producers on this instance committed so far
+                afterCommitQueueNotifier.stop();
+            }
+            // After the consumers: a handler still finishing is no longer refreshed, and the reset takes its message
+            // back once the claim is older than the message-handling-timeout
+            claimHeartbeat.stop();
+            releaseClaimHeartbeatHandle();
             started = false;
             log.info("Stopped");
         }
@@ -801,12 +962,114 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     }
 
     /**
-     * The {@code messageHandlingTimeout}: once a claim is that old, a stuck-message reset may take the message back and
-     * deliver it again while its first handler still runs.
+     * How long a handler may run before its message may be taken back as stuck and delivered again beside it.
+     * <p>
+     * A claim is taken back by the stuck-message reset once its {@code delivery_ts} is older than the configured
+     * {@code messageHandlingTimeout} ({@link PostgresqlDurableQueuesBuilder#setMessageHandlingTimeout(Duration)}). While a
+     * handler runs on a live instance, that instance refreshes its claim (a claim heartbeat every third of the timeout,
+     * written only for handlers that have run that long) when the heartbeat is enabled, so the message is not taken
+     * back - for up to {@link PostgresqlDurableQueuesBuilder#setMaxClaimRefreshDuration(Duration)}. After that the claim
+     * is no longer refreshed and a WARN is logged, so a hung handler's message is still recovered. The value returned
+     * is therefore the larger of the timeout and that maximum; with the heartbeat off (the default) it is the timeout.
+     * <p>
+     * A message claimed by an instance that dies is not refreshed, and is taken back after the timeout - see
+     * {@link #maxUnservedAfterInstanceLoss()}.
      */
     @Override
     public Optional<Duration> messageHandlingTimeout() {
         return messageHandlingTimeout;
+    }
+
+    /**
+     * A common choice for {@link PostgresqlDurableQueuesBuilder#setMaxClaimRefreshDuration(Duration)}, which is off by
+     * default: how many {@code messageHandlingTimeout}s a running handler's claim is kept alive by the claim heartbeat
+     */
+    public static final int DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER = ClaimHeartbeat.DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER;
+
+    /**
+     * Set by the {@link PostgresqlDurableQueuesBuilder} - see {@link PostgresqlDurableQueuesBuilder#setMaxClaimRefreshDuration(Duration)}.
+     * Must be called before {@link #start()}
+     *
+     * @param maxClaimRefreshDuration how long a running handler's claim is refreshed; {@link Duration#ZERO} disables the heartbeat
+     */
+    synchronized void configureClaimHeartbeat(Duration maxClaimRefreshDuration) {
+        requireNonNull(maxClaimRefreshDuration, "No maxClaimRefreshDuration provided");
+        requireFalse(maxClaimRefreshDuration.isNegative(), "maxClaimRefreshDuration must not be negative");
+        requireFalse(started, "The claim heartbeat cannot be configured while PostgresqlDurableQueues is started");
+        var timeout = Duration.ofMillis(messageHandlingTimeoutMs);
+        // delivery_ts is a timestamptz: microsecond precision
+        claimHeartbeat = ClaimHeartbeat.forMessageHandlingTimeout(timeout,
+                                                                  maxClaimRefreshDuration,
+                                                                  this::refreshClaims,
+                                                                  ChronoUnit.MICROS,
+                                                                  "DurableQueues-" + sharedQueueTableName + "-ClaimHeartbeat");
+        messageHandlingTimeout = Optional.of(ClaimHeartbeat.effectiveMessageHandlingTimeout(timeout, maxClaimRefreshDuration));
+    }
+
+    /**
+     * For tests: the claim heartbeat
+     */
+    ClaimHeartbeat claimHeartbeat() {
+        return claimHeartbeat;
+    }
+
+    /**
+     * The claim heartbeat's own connection: taken from the pool once, when the queues start, and held (autocommit) until
+     * they stop - so a refresh never waits for a pool connection behind the running handlers it protects (each holds one
+     * while it runs). Given back when a refresh fails; the next refresh takes a new one. Only the heartbeat thread uses
+     * it between {@link #start()} and {@link #stop()}
+     */
+    private Handle claimHeartbeatHandle;
+
+    private synchronized Handle claimHeartbeatHandle() {
+        if (claimHeartbeatHandle == null) {
+            var handle = standaloneJdbi().open();
+            try {
+                handle.getConnection().setAutoCommit(true);
+            } catch (Exception e) {
+                handle.close();
+                throw new DurableQueueException("Could not prepare the claim heartbeat's connection", e, null);
+            }
+            claimHeartbeatHandle = handle;
+        }
+        return claimHeartbeatHandle;
+    }
+
+    private synchronized void releaseClaimHeartbeatHandle() {
+        if (claimHeartbeatHandle != null) {
+            try {
+                claimHeartbeatHandle.close();
+            } catch (Exception e) {
+                log.debug("Closing the claim heartbeat's connection failed", e);
+            }
+            claimHeartbeatHandle = null;
+        }
+    }
+
+    /**
+     * The {@link ClaimHeartbeat.Refresher}: one fenced UPDATE for every due claim, on the heartbeat's own connection
+     * (autocommit) - never a pool connection taken per refresh
+     */
+    private Set<QueueEntryId> refreshClaims(Map<QueueEntryId, Instant> claims, Instant now) {
+        var ids                = new ArrayList<String>(claims.size());
+        var deliveryTimestamps = new ArrayList<String>(claims.size());
+        claims.forEach((id, deliveryTs) -> {
+            ids.add(id.toString());
+            deliveryTimestamps.add(deliveryTs.toString());
+        });
+        try {
+            return claimHeartbeatHandle().createQuery(durableQueuesSql.getRefreshClaimsSql())
+                                         .bind("now", now)
+                                         .bindArray("ids", String.class, ids)
+                                         .bindArray("deliveryTimestamps", String.class, deliveryTimestamps)
+                                         .mapTo(String.class)
+                                         .map(QueueEntryId::of)
+                                         .collect(Collectors.toSet());
+        } catch (RuntimeException e) {
+            // A broken connection is never reused: the next heartbeat takes a new one
+            releaseClaimHeartbeatHandle();
+            throw e;
+        }
     }
 
     /**
@@ -1194,6 +1457,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     public Optional<QueuedMessage> retryMessage(RetryMessage operation) {
         requireNonNull(operation, "You must provide a RetryMessage instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -1220,6 +1484,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     public Optional<QueuedMessage> releaseUndeliveredMessage(ReleaseUndeliveredMessage operation) {
         requireNonNull(operation, "You must provide a ReleaseUndeliveredMessage instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -1247,6 +1512,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     public Optional<QueuedMessage> markAsDeadLetterMessage(MarkAsDeadLetterMessage operation) {
         requireNonNull(operation, "You must provide a MarkAsDeadLetterMessage instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -1270,6 +1536,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     public boolean markAsDeadLetterMessageDirect(MarkAsDeadLetterMessageDirect operation) {
         requireNonNull(operation, "You must provide a MarkAsDeadLetterMessageDirect instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -1326,6 +1593,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     @Override
     public boolean acknowledgeMessageAsHandled(AcknowledgeMessageAsHandled operation) {
         requireNonNull(operation, "You must provide a AcknowledgeMessageAsHandled instance");
+        claimHeartbeat.release(operation.queueEntryId);
 
         return unitOfWorkFactory.withUnitOfWork(() -> newInterceptorChainForOperation(operation,
                                                                                       interceptors,
@@ -1354,6 +1622,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     @Override
     public boolean deleteMessage(DeleteMessage operation) {
         requireNonNull(operation, "You must provide a DeleteMessage instance");
+        claimHeartbeat.release(operation.queueEntryId);
 
         return newInterceptorChainForOperation(operation,
                                                interceptors,
@@ -1377,7 +1646,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         requireNonNull(operation, "You must provide a GetNextMessageReadyForDelivery instance");
         log.trace("[{}] Entered GetNextMessageReadyForDelivery", operation.queueName);
 
-        return newInterceptorChainForOperation(operation,
+        Optional<QueuedMessage> claimed = newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptors, interceptorChain) -> interceptors.intercept(operation, interceptorChain),
                                                () -> {
@@ -1401,6 +1670,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                                        return Optional.<QueuedMessage>empty();
                                                    }
                                                }).proceed();
+        claimHeartbeat.track(claimed);
+        return claimed;
     }
 
     private Optional<QueuedMessage> fetchNextMessageReadyForDeliveryOrderedUnordered(QueueName queueName, Collection<String> excludes, Instant now, long orderedClaimSkipEpoch) {
@@ -1458,22 +1729,46 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                     log.debug("[{}] Looking for messages stuck marked as isBeingDelivered. Last check was performed: {}", queueName, lastStuckMessageResetTimestamp);
                 }
 
-                var numberOfChanges = unitOfWorkFactory.getRequiredUnitOfWork().handle().createUpdate(durableQueuesSql.getResetMessagesStuckBeingDeliveredSql())
-                                                       .bind("threshold", now.minusMillis(messageHandlingTimeoutMs))
-                                                       .bind("error", "Handler Processing of the Message was determined to have Timed Out")
-                                                       .bind("now", now)
-                                                       .execute();
+                var chunkSize       = stuckMessageResetChunkSize;
+                var numberOfChanges = resetStuckMessagesChunk(null, now, chunkSize);
                 if (numberOfChanges > 0) {
-                    // INFO: either a consumer died with these in hand (normal recovery), or a handler outlasted the timeout
-                    // and is now running beside a second delivery - the consumer's own WARN says which
+                    // INFO: either a consumer died with these in hand (normal recovery), or a handler outlasted the max claim
+                    // refresh duration and is now running beside a second delivery - the claim heartbeat's WARN says which
                     log.info("[{}] Took back {} message(s) whose delivery was older than the message-handling-timeout ({} ms) " +
                                      "and redelivered them", queueName, numberOfChanges, messageHandlingTimeoutMs);
                 } else {
                     log.debug("[{}] Didn't find any messages being stuck marked as isBeingDelivered", queueName);
                 }
-                lastResetStuckMessagesCheckTimestamps.put(queueName, now);
+                if (numberOfChanges < chunkSize) {
+                    lastResetStuckMessagesCheckTimestamps.put(queueName, now);
+                } else {
+                    // A full chunk: more may be stuck - leave the throttle where it is, so the next poll resets the next chunk
+                    log.debug("[{}] Stuck-message reset took back a full chunk of {} - the next poll resets the next chunk", queueName, chunkSize);
+                }
             }
         }
+    }
+
+    /**
+     * Takes back one chunk of at most {@code chunkSize} messages stuck being delivered, in the current unit of work
+     *
+     * @param queueNames the queues to reset, or {@code null} for the single-queue statement - which, like before chunking,
+     *                   is not limited to one queue
+     * @return the number of messages taken back
+     */
+    int resetStuckMessagesChunk(List<String> queueNames, Instant now, int chunkSize) {
+        var sql = queueNames == null
+                  ? durableQueuesSql.getResetMessagesStuckBeingDeliveredChunkSql()
+                  : durableQueuesSql.getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesChunkSql();
+        var update = unitOfWorkFactory.getRequiredUnitOfWork().handle().createUpdate(sql)
+                                      .bind("threshold", now.minusMillis(messageHandlingTimeoutMs))
+                                      .bind("error", "Handler Processing of the Message was determined to have Timed Out")
+                                      .bind("now", now)
+                                      .bind("limit", chunkSize);
+        if (queueNames != null) {
+            update.bindList("queueNames", queueNames);
+        }
+        return update.execute();
     }
 
     @Override
@@ -1537,16 +1832,65 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                 .proceed();
     }
 
+    /**
+     * Deletes every message (queued or dead letter) of the queue.
+     * <p>
+     * Called inside a caller's unit of work (or Spring transaction) the purge joins it and is one {@code DELETE}, atomic
+     * with the caller's work. Called outside one, the messages are deleted in chunks of at most
+     * {@link #DEFAULT_PURGE_QUEUE_CHUNK_SIZE}, each in its own short transaction, until a chunk deletes nothing - so a
+     * huge queue never becomes one long transaction holding the row locks that claims and acknowledgements need. Only
+     * messages added no later than the purge's start are deleted (by the {@code added_ts} the enqueuing instance stamped
+     * from its own clock, so clock skew between instances blurs that line by the skew), which keeps messages queued
+     * during the purge and lets it end even while producers keep queueing. It ends with the first chunk that deletes
+     * nothing. If a chunk fails, the chunks before it stay deleted.
+     *
+     * @param operation the {@link PurgeQueue} operation
+     * @return the total number of deleted messages
+     */
     @Override
     public final int purgeQueue(PurgeQueue operation) {
         requireNonNull(operation, "You must specify a PurgeQueue instance");
+        // SingleOperationTransactionDurableQueuesInterceptor opens no unit of work for PurgeQueue: an active one here is
+        // the caller's (or another interceptor's), and joining it keeps the purge atomic with that work
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
-                                               () -> unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createUpdate(durableQueuesSql.getPurgeQueueSql())
-                                                                                                                                    .bind("queueName", operation.queueName)
-                                                                                                                                    .execute()))
+                                               () -> TransactionProbe.isUnitOfWorkActive(unitOfWorkFactory)
+                                                     ? purgeQueueInOneStatement(operation.queueName)
+                                                     : purgeQueueInChunks(operation.queueName))
                 .proceed();
+    }
+
+    int purgeQueueInOneStatement(QueueName queueName) {
+        return unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createUpdate(durableQueuesSql.getPurgeQueueSql())
+                                                                                              .bind("queueName", queueName)
+                                                                                              .execute());
+    }
+
+    private int purgeQueueInChunks(QueueName queueName) {
+        var chunkSize = purgeQueueChunkSize;
+        // added_ts is written from the enqueuing JVM's Instant.now(), so the bound uses the same clock - not the database's
+        var purgeStartedAt = Instant.now();
+        var totalDeleted   = 0;
+        int deleted;
+        do {
+            deleted = purgeQueueChunk(queueName, purgeStartedAt, chunkSize);
+            totalDeleted += deleted;
+        } while (deleted > 0); // not "< chunkSize": a row deleted concurrently (an acknowledgement) shrinks a chunk too
+        log.debug("[{}] Purged {} message(s) in chunks of at most {}", queueName, totalDeleted, chunkSize);
+        return totalDeleted;
+    }
+
+    /**
+     * Deletes one chunk of at most {@code chunkSize} of the queue's messages added no later than {@code purgeStartedAt},
+     * in a unit of work of its own
+     */
+    int purgeQueueChunk(QueueName queueName, Instant purgeStartedAt, int chunkSize) {
+        return unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createUpdate(durableQueuesSql.getPurgeQueueChunkSql())
+                                                                                              .bind("queueName", queueName)
+                                                                                              .bind("purgeStartedAt", purgeStartedAt)
+                                                                                              .bind("limit", chunkSize)
+                                                                                              .execute());
     }
 
     @Override
@@ -1691,7 +2035,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
             orderedClaimSkipEpochs.put(queueName, orderedClaimSkipEpoch(queueName));
         }
         try {
-            return unitOfWorkFactory.withUnitOfWork(uow -> {
+            var claimedBatch = unitOfWorkFactory.withUnitOfWork(uow -> {
                 resetMessagesStuckBeingDeliveredAcrossMultipleQueues(queueNames);
 
                 // One claim time for every queue in this poll - the optimizers are told it, so they only treat
@@ -1783,6 +2127,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                           allMessages.size(), queueNames.size(), queueNames);
                 return allMessages;
             });
+            claimHeartbeat.track(claimedBatch);
+            return claimedBatch;
         } catch (Exception e) {
             if (IOExceptionUtil.isIOException(e)) {
                 log.debug("Error in fetchNextBatchOfMessages: {}", e.getMessage(), e);
@@ -1829,7 +2175,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         }
 
         try {
-            return unitOfWorkFactory.withUnitOfWork(uow -> {
+            var claimedBatch = unitOfWorkFactory.withUnitOfWork(uow -> {
                 resetMessagesStuckBeingDeliveredAcrossMultipleQueues(activeQueues);
 
                 var now              = Instant.now();
@@ -1903,6 +2249,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
 
                 return messages;
             });
+            claimHeartbeat.track(claimedBatch);
+            return claimedBatch;
         } catch (Exception e) {
             if (IOExceptionUtil.isIOException(e)) {
                 log.debug("Error in fetchNextBatchOfMessages: {}", e.getMessage(), e);
@@ -1984,7 +2332,7 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
      *
      * @param queueNames the queue names to check for stuck messages
      */
-    private void resetMessagesStuckBeingDeliveredAcrossMultipleQueues(Collection<QueueName> queueNames) {
+    void resetMessagesStuckBeingDeliveredAcrossMultipleQueues(Collection<QueueName> queueNames) {
         requireNonNull(queueNames, "No queueNames provided");
         if (queueNames.isEmpty()) {
             return;
@@ -2011,12 +2359,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                               .map(QueueName::toString)
                                               .toList();
 
-        var numberOfChanges = unitOfWorkFactory.getRequiredUnitOfWork().handle().createUpdate(durableQueuesSql.getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql())
-                                               .bind("threshold", now.minusMillis(messageHandlingTimeoutMs))
-                                               .bind("error", "Handler Processing of the Message was determined to have Timed Out")
-                                               .bind("now", now)
-                                               .bindList("queueNames", queueNamesForQuery)
-                                               .execute();
+        var chunkSize       = stuckMessageResetChunkSize;
+        var numberOfChanges = resetStuckMessagesChunk(queueNamesForQuery, now, chunkSize);
 
         if (numberOfChanges > 0) {
             log.info("Took back {} message(s) whose delivery was older than the message-handling-timeout ({} ms) and redelivered them, across queues: {}",
@@ -2027,8 +2371,13 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
             log.debug("No stuck messages found across queues: {}", queuesToReset);
         }
 
-        // Update timestamps for all queues we checked
-        queuesToReset.forEach(queueName -> lastResetStuckMessagesCheckTimestamps.put(queueName, now));
+        if (numberOfChanges < chunkSize) {
+            // Update timestamps for all queues we checked
+            queuesToReset.forEach(queueName -> lastResetStuckMessagesCheckTimestamps.put(queueName, now));
+        } else {
+            // A full chunk: more may be stuck - leave the throttle where it is, so the next poll resets the next chunk
+            log.debug("Stuck-message reset took back a full chunk of {} across queues {} - the next poll resets the next chunk", chunkSize, queuesToReset);
+        }
     }
 
     @Override
@@ -2294,11 +2643,59 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
     }
 
     /**
+     * The most stuck messages one stuck-message reset run takes back. A reset that takes back this many leaves its
+     * throttle untouched, so the next poll resets the next chunk instead of waiting a whole message-handling timeout.
+     */
+    public static final int DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE = 1_000;
+    /**
+     * The most messages {@link #purgeQueue(PurgeQueue)} deletes per transaction when it runs outside a caller's unit of
+     * work
+     */
+    public static final int DEFAULT_PURGE_QUEUE_CHUNK_SIZE         = 1_000;
+
+    /**
+     * For tests: a smaller stuck-message reset chunk
+     */
+    void setStuckMessageResetChunkSize(int chunkSize) {
+        requireTrue(chunkSize > 0, "chunkSize must be > 0");
+        this.stuckMessageResetChunkSize = chunkSize;
+    }
+
+    /**
+     * For tests: a smaller purge chunk
+     */
+    void setPurgeQueueChunkSize(int chunkSize) {
+        requireTrue(chunkSize > 0, "chunkSize must be > 0");
+        this.purgeQueueChunkSize = chunkSize;
+    }
+
+    /**
      * For tests: force the ordered claim to always use the head scan ({@code true}) or the default statement
      * ({@code false}), or pick adaptively again ({@code null})
      */
     void setOrderedClaimByHeadScanOverride(Boolean headScan) {
         this.orderedClaimByHeadScanOverride = headScan;
+    }
+
+    /**
+     * Sends the {@link QueueChangeNotification#AFTER_COMMIT} notifications: one statement, on a connection of its own in
+     * autocommit - outside any caller's transaction - that notifies the channel the trigger used, once per queue name,
+     * with a payload that the {@link QueueTableNotification} parser of this and earlier releases accepts
+     */
+    private final class AfterCommitNotificationSender implements AfterCommitQueueNotifier.Sender {
+        private final    String sql = bind("SELECT count(*) FROM (" +
+                                           "SELECT pg_notify('{:channel}', json_build_object('table_name', '{:tableName}', 'sql_operation', 'INSERT', " +
+                                           "'queue_name', q.queue_name, 'added_ts', now())::text) FROM unnest(:queueNames::text[]) AS q(queue_name)) AS notified",
+                                           arg("channel", ListenNotify.resolveTableChangeChannelName(sharedQueueTableName)),
+                                           arg("tableName", sharedQueueTableName));
+
+        @Override
+        public void send(List<String> queueNames) {
+            standaloneJdbi().useHandle(handle -> handle.createQuery(sql)
+                                           .bindArray("queueNames", String.class, queueNames)
+                                           .mapTo(Long.class)
+                                           .one());
+        }
     }
 
     /**
@@ -2351,6 +2748,12 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                        if (orderedClaimSkip != null) {
                                            orderedClaimSkip.orderedMessageMayHaveArrived();
                                        }
+                                   }
+                                   if (afterCommitQueueNotifier != null &&
+                                           scheduled.stream().anyMatch(queued -> queued.dueAt() == null || !queued.dueAt().isAfter(now))) {
+                                       // Other instances' consumers - the trigger's job in TABLE_TRIGGER mode. Only for
+                                       // a message deliverable now: one scheduled for later would only wake them early
+                                       afterCommitQueueNotifier.queued(queueName);
                                    }
                                    // The queue's consumer polls either through the centralized message fetcher or
                                    // on its own (useCentralizedMessageFetcher(false)) - both back off while idle

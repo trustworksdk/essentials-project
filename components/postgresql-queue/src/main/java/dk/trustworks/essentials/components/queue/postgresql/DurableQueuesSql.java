@@ -382,10 +382,13 @@ public class DurableQueuesSql {
     }
 
     /**
-     * SQL statement for resetting messages that are stuck being delivered.
+     * SQL statement for resetting messages that are stuck being delivered - every one in one statement, unbounded.
      *
      * @return SQL statement for resetting stuck messages
+     * @deprecated {@link PostgresqlDurableQueues} no longer uses it: it takes stuck messages back in bounded chunks with
+     * {@link #getResetMessagesStuckBeingDeliveredChunkSql()}
      */
+    @Deprecated(since = "0.62.0")
     public String getResetMessagesStuckBeingDeliveredSql() {
         return bind("""
                     UPDATE {:tableName} SET
@@ -396,6 +399,65 @@ public class DurableQueuesSql {
                     last_delivery_error = :error
                     WHERE is_being_delivered = TRUE
                     AND delivery_ts <= :threshold
+                    """,
+                    arg("tableName", sharedQueueTableName));
+    }
+
+    /**
+     * SQL statement for resetting messages that are stuck being delivered: one bounded chunk of at most {@code :limit}
+     * rows per execution.
+     * <p>
+     * The rows are picked and locked with {@code FOR UPDATE SKIP LOCKED}, so the reset never waits for a row another
+     * transaction holds - an acknowledgement, a retry, or the claim heartbeat ({@code ClaimHeartbeat}) refreshing
+     * {@code delivery_ts} - and a huge backlog never becomes one long statement holding thousands of row locks.
+     * The rows are then updated by primary-key array, like the claim statements, and the stuck predicate is repeated on
+     * the update: under READ COMMITTED a row changed and committed after the statement snapshot (a heartbeat refresh
+     * that committed between snapshot and lock) is re-evaluated against its newest version and dropped when it is no
+     * longer stuck. A row whose heartbeat refresh is still uncommitted is skipped; a refresh that comes after the reset
+     * locked the row waits, then finds {@code is_being_delivered = FALSE} and refreshes nothing.
+     * <p>
+     * Parameters: {@code :now}, {@code :error}, {@code :threshold}, {@code :limit}.
+     *
+     * @return SQL statement for resetting one chunk of stuck messages
+     */
+    public String getResetMessagesStuckBeingDeliveredChunkSql() {
+        return bind("""
+                    UPDATE {:tableName} SET
+                    is_being_delivered = FALSE,
+                    delivery_ts = NULL,
+                    redelivery_attempts = redelivery_attempts + 1,
+                    next_delivery_ts = :now,
+                    last_delivery_error = :error
+                    WHERE id = ANY(ARRAY(
+                        SELECT id FROM {:tableName}
+                        WHERE is_being_delivered = TRUE
+                        AND delivery_ts <= :threshold
+                        LIMIT :limit
+                        FOR UPDATE SKIP LOCKED))
+                    AND is_being_delivered = TRUE
+                    AND delivery_ts <= :threshold
+                    """,
+                    arg("tableName", sharedQueueTableName));
+    }
+
+    /**
+     * SQL statement for the claim heartbeat ({@code ClaimHeartbeat}): sets {@code delivery_ts} to {@code :now} for each
+     * {@code (id, delivery_ts)} pair in {@code :ids} / {@code :deliveryTimestamps} whose row is still being delivered
+     * with exactly that {@code delivery_ts} - the value the refreshing instance last wrote - so a claim taken back, and
+     * possibly claimed by another instance since, is never extended. {@code :deliveryTimestamps} holds ISO-8601
+     * instants as text, which PostgreSQL parses exactly to its microsecond precision.
+     *
+     * @return SQL statement returning the ids of the refreshed rows
+     */
+    public String getRefreshClaimsSql() {
+        return bind("""
+                    UPDATE {:tableName} AS q SET
+                    delivery_ts = :now
+                    FROM unnest(CAST(:ids AS text[]), CAST(:deliveryTimestamps AS text[])) AS c(id, delivery_ts)
+                    WHERE q.id = c.id
+                    AND q.is_being_delivered = TRUE
+                    AND q.delivery_ts = CAST(c.delivery_ts AS timestamptz)
+                    RETURNING q.id
                     """,
                     arg("tableName", sharedQueueTableName));
     }
@@ -493,12 +555,37 @@ public class DurableQueuesSql {
     }
 
     /**
-     * SQL statement for purge queued messages
+     * SQL statement for purge queued messages: deletes every message (queued or dead letter) of {@code :queueName} in
+     * one statement. Used when {@code purgeQueue} joins a caller's unit of work, so the purge stays atomic with it -
+     * otherwise {@link #getPurgeQueueChunkSql()} is used.
      *
      * @return SQL statement purge queued messages
      */
     public String getPurgeQueueSql() {
         return bind("DELETE FROM {:tableName} WHERE queue_name = :queueName",
+                    arg("tableName", sharedQueueTableName));
+    }
+
+    /**
+     * SQL statement deleting one bounded chunk of at most {@code :limit} messages (queued or dead letter) of
+     * {@code :queueName} that were added no later than {@code :purgeStartedAt}, so messages queued after the purge
+     * began are kept and the purge ends even while producers keep queueing. {@code purgeQueue} runs it in its own short
+     * transaction per chunk until a chunk deletes nothing. Like the single-statement purge it waits for a row another transaction holds (a message being claimed,
+     * acknowledged or retried) rather than skipping it; it just holds at most {@code :limit} row locks at a time.
+     *
+     * @return SQL statement deleting one chunk of a queue's messages
+     */
+    public String getPurgeQueueChunkSql() {
+        return bind("""
+                    DELETE FROM {:tableName}
+                    WHERE id = ANY(ARRAY(
+                        SELECT id FROM {:tableName}
+                        WHERE queue_name = :queueName
+                        AND added_ts <= :purgeStartedAt
+                        LIMIT :limit))
+                    AND queue_name = :queueName
+                    AND added_ts <= :purgeStartedAt
+                    """,
                     arg("tableName", sharedQueueTableName));
     }
 
@@ -521,10 +608,14 @@ public class DurableQueuesSql {
     }
 
     /**
-     * SQL statement for resetting messages that are stuck being delivered across multiple queues.
+     * SQL statement for resetting messages that are stuck being delivered across multiple queues - every one in one
+     * statement, unbounded.
      *
      * @return SQL statement for resetting stuck messages across multiple queues
+     * @deprecated {@link PostgresqlDurableQueues} no longer uses it: it takes stuck messages back in bounded chunks with
+     * {@link #getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesChunkSql()}
      */
+    @Deprecated(since = "0.62.0")
     public String getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql() {
         return bind("""
                     UPDATE {:tableName} SET
@@ -536,6 +627,37 @@ public class DurableQueuesSql {
                     WHERE is_being_delivered = TRUE
                     AND delivery_ts <= :threshold
                     AND queue_name IN (<queueNames>)
+                    """,
+                    arg("tableName", sharedQueueTableName));
+    }
+
+    /**
+     * SQL statement for resetting messages that are stuck being delivered across multiple queues: one bounded chunk of
+     * at most {@code :limit} rows per execution, picked with {@code FOR UPDATE SKIP LOCKED} - see
+     * {@link #getResetMessagesStuckBeingDeliveredChunkSql()} for how it interacts with acknowledgements and the claim
+     * heartbeat.
+     * <p>
+     * Parameters: {@code :now}, {@code :error}, {@code :threshold}, {@code :limit}, list {@code <queueNames>}.
+     *
+     * @return SQL statement for resetting one chunk of stuck messages across multiple queues
+     */
+    public String getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesChunkSql() {
+        return bind("""
+                    UPDATE {:tableName} SET
+                    is_being_delivered = FALSE,
+                    delivery_ts = NULL,
+                    redelivery_attempts = redelivery_attempts + 1,
+                    next_delivery_ts = :now,
+                    last_delivery_error = :error
+                    WHERE id = ANY(ARRAY(
+                        SELECT id FROM {:tableName}
+                        WHERE is_being_delivered = TRUE
+                        AND delivery_ts <= :threshold
+                        AND queue_name IN (<queueNames>)
+                        LIMIT :limit
+                        FOR UPDATE SKIP LOCKED))
+                    AND is_being_delivered = TRUE
+                    AND delivery_ts <= :threshold
                     """,
                     arg("tableName", sharedQueueTableName));
     }

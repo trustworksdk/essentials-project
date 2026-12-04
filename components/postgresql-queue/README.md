@@ -116,7 +116,9 @@ public DurableQueues durableQueues(
 | `unitOfWorkFactory` | Required | Transaction factory |
 | `jsonSerializer` | Default Jackson | Message serialization |
 | `sharedQueueTableName` | `durable_queues` | Database table name |
-| `messageHandlingTimeout` | 30s | Timeout before an unacknowledged message is redelivered |
+| `messageHandlingTimeout` | 30s | Timeout before an unacknowledged message is redelivered (a running handler's message too, unless the claim heartbeat is on) |
+| `maxClaimRefreshDuration` | `null` (off) | Claim heartbeat, opt-in: a positive duration (e.g. 10 × `messageHandlingTimeout`) keeps a running handler's claim alive that long, so a handler slower than the timeout is not delivered a second time beside itself. When on, the heartbeat holds one pool connection of its own from `start()` to `stop()`: size the pool for running handlers + the change listener + the heartbeat. Spring: `essentials.durable-queues.max-claim-refresh-duration` |
+| `changeNotification` | `TABLE_TRIGGER` | How other instances' consumers are woken. `AFTER_COMMIT` (opt-in) drops the queue-table trigger and sends one coalesced `NOTIFY` per queue after the enqueuing transaction commits; enable it only once every instance sharing the table is upgraded. Spring: `essentials.durable-queues.change-notification` |
 | `useCentralizedMessageFetcher` | `true` | Polling mechanism |
 | `centralizedMessageFetcherPollingInterval` | 20ms | Polling interval |
 

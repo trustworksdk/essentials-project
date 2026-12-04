@@ -218,6 +218,7 @@ Prefix: `essentials.durable-queues`
 |----------|---------|-------|
 | `shared-queue-table-name` | `durable_queues` | Table name - see [Security](#security) |
 | `message-handling-timeout` | `30s` | Unacknowledged delivery becomes deliverable again after this |
+| `max-claim-refresh-duration` | unset = off | Claim heartbeat, opt-in: a positive duration (e.g. `5m`, 10 × the default timeout) keeps a running handler's claim alive that long, so a handler slower than `message-handling-timeout` on a live instance is not delivered a second time beside itself. Past it a WARN names the message and it can be taken back. Unset/`0` = off. The queue's `messageHandlingTimeout()` reports max(timeout, this). When on, the heartbeat holds one pool connection of its own: size the pool for running handlers + the change listener + the heartbeat |
 | `use-centralized-message-fetcher` | `true` | Recommended |
 | `centralized-message-fetcher-polling-interval` | `20ms` | Base interval |
 | `centralized-polling-delay-back-off-factor` | `1.5` | Backoff multiplier |
@@ -228,6 +229,7 @@ Prefix: `essentials.durable-queues`
 | `tracing-enabled` | `true` | Register `DurableQueuesMicrometerTracingInterceptor` when tracing beans are present |
 | `queue-metrics-enabled` | `true` | Register `DurableQueuesMicrometerInterceptor` when a `MeterRegistry` is present. Not `essentials.metrics.durable-queues.enabled` (execution timing) |
 | `require-active-unit-of-work-for-enqueue` | `false` | `true`: an enqueue (`queueMessage`/`queueMessages`, so `Outbox.sendMessage`, `sendAndDontWait`) outside a `UnitOfWork`/Spring transaction throws `NoActiveUnitOfWorkException`. `false`: it commits on its own and WARNs once per call site, within a budget of 32 innermost application frames with up to 4 callers each. Shard-owned engine reads it too |
+| `change-notification` | `table-trigger` | `after-commit`: no queue-table trigger; one coalesced NOTIFY per queue name after the enqueuing transaction commits, so enqueue commits skip PostgreSQL's notify lock. Enable once every instance is upgraded; loses per-row `QueueTableNotification`s and wake-ups for hand-inserted rows; dropping the trigger is DDL (`validate` needs the emitted script). See [LLM-postgresql-queue.md § After-commit notification](./LLM-postgresql-queue.md#after-commit-notification) |
 
 Removed in 0.60.0, ignored if set (since 0.60.1 an ERROR is logged at startup per key, and the metadata marks them `error`): `transactional-mode` (every queue operation is its own transaction - a `fully-transactional` setup changed semantics, trap `ESS-103`), `use-ordered-unordered-query`, `enable-queue-statistics`, `shared-queue-statistics-table-name`, `enable-queue-statistics-ttl`, `queue-statistics-ttl-duration`. MongoDB starter: `transactional-mode`.
 
@@ -427,6 +429,7 @@ Prefix: `essentials.durable-queues`
 |----------|---------|-------|
 | `shared-queue-collection-name` | `durable_queues` | Collection name - see [Security](#security) |
 | `message-handling-timeout` | `30s` | Unacknowledged delivery becomes deliverable again after this |
+| `max-claim-refresh-duration` | unset = off | Claim heartbeat, opt-in: a positive duration (e.g. `5m`, 10 × the default timeout) keeps a running handler's claim alive that long, so a handler slower than `message-handling-timeout` on a live instance is not delivered a second time beside itself. Past it a WARN names the message and it can be taken back. Unset/`0` = off. The queue's `messageHandlingTimeout()` reports max(timeout, this) |
 | `polling-delay-interval-increment-factor` | `0.5` | Backoff factor |
 | `max-polling-interval` | `2s` | Max backoff |
 | `verbose-tracing` | `false` | Include all ops in traces |

@@ -298,7 +298,11 @@ public class EssentialsComponentsConfiguration {
                                        EssentialsComponentsProperties properties,
                                        List<DurableQueuesInterceptor> durableQueuesInterceptors,
                                        List<DurableQueueMessageObserver> durableQueueMessageObservers) {
-        var durableQueues = PostgresqlDurableQueues.builder()
+        var durableQueuesBuilder = PostgresqlDurableQueues.builder();
+        if (properties.getDurableQueues().getMaxClaimRefreshDuration() != null) {
+            durableQueuesBuilder.setMaxClaimRefreshDuration(properties.getDurableQueues().getMaxClaimRefreshDuration());
+        }
+        var durableQueues = durableQueuesBuilder
                                                    .setSchemaOwnership(properties.getSchema().getMode().schemaOwnership())
                                                    .setMessageObserver(DurableQueueMessageObserver.composite(durableQueueMessageObservers))
                                                    .setUnitOfWorkFactory(unitOfWorkFactory)
@@ -313,6 +317,7 @@ public class EssentialsComponentsConfiguration {
                                                    .setBatchedFetchWarnRowsThreshold(properties.getDurableQueues().getBatchedFetchWarnRowsThreshold())
                                                    .setOrderedClaimSkipRecheckInterval(properties.getDurableQueues().getOrderedClaimSkipRecheckInterval())
                                                    .setRequireActiveUnitOfWorkForEnqueue(properties.getDurableQueues().isRequireActiveUnitOfWorkForEnqueue())
+                                                   .setChangeNotification(properties.getDurableQueues().getChangeNotification())
                                                    .setQueuePollingOptimizerFactory(consumeFromQueue -> new SimpleQueuePollingOptimizer(consumeFromQueue,
                                                                                                                                         (long) (consumeFromQueue.getPollingInterval().toMillis() *
                                                                                                                                                                       properties.getDurableQueues()

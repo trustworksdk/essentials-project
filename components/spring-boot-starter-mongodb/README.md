@@ -174,6 +174,7 @@ essentials.durable-queues.queue-metrics-enabled=true
 |----------|---------|-------------------------------------------------------------------------------|
 | `shared-queue-collection-name` | `durable_queues` | MongoDB collection for messages. **See [Security](#security)** |
 | `message-handling-timeout` | `30s` | Timeout before an unacknowledged message is redelivered                       |
+| `max-claim-refresh-duration` | unset | Claim heartbeat, opt-in: how long a running handler's claim is kept alive, so a handler slower than `message-handling-timeout` is not delivered a second time beside itself. Unset or `0` = off; e.g. `5m` (10 × the default timeout) to enable. |
 | `polling-delay-interval-increment-factor` | `0.5` | Backoff factor when no messages found                                         |
 | `max-polling-interval` | `2s` | Maximum polling delay                                                         |
 | `verbose-tracing` | `false` | Include all operations in traces (not just top-level)                         |
