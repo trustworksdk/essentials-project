@@ -15,6 +15,13 @@ targets, with a `-N` suffix for plugin-only releases.
   the listener-interval latency floor, and the `EventStorePollingOptimizer` default methods `eventStorePollingStarting()`
   / `awaitNextPoll(long)`. Documents a framework feature of the next Essentials release. No skill, rule or script changed.
 
+## 0.61.0-6 — targets Essentials 0.61.0
+
+- **Durable-queues and Spring Boot starter references: the ordered-claim skip** - a classic PostgreSQL queue that holds
+  no ordered message skips the ordered claim on its polls and re-checks once per
+  `essentials.durable-queues.ordered-claim-skip-recheck-interval` (`setOrderedClaimSkipRecheckInterval(Duration)`,
+  default 1s, `0` disables); an ordered message queued by another node can wait up to one interval longer.
+
 ## 0.61.0-5 — targets Essentials 0.61.0
 
 - **Durable-queue references: the opt-in claim heartbeat of `PostgresqlDurableQueues` and `MongoDurableQueues`** — the
