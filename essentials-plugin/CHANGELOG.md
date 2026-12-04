@@ -3,7 +3,7 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
-## 0.61.0-6 — targets Essentials 0.61.0
+## 0.61.0-7 — targets Essentials 0.61.0
 
 - **Event-store reference: notify-polling wiring and failure modes** — the non-Spring recipe now registers the
   event-stream tables through `EventStreamTableNotificationDuplicationFilter.registerWith(listener)` and its `listenTo`
@@ -14,6 +14,26 @@ targets, with a `-N` suffix for plugin-only releases.
 - **Event-store reference: notify-polling's opt-in interruptible wake-up (S2)** — `notify-polling.interruptible-wait`,
   the listener-interval latency floor, and the `EventStorePollingOptimizer` default methods `eventStorePollingStarting()`
   / `awaitNextPoll(long)`. Documents a framework feature of the next Essentials release. No skill, rule or script changed.
+
+## 0.61.0-5 — targets Essentials 0.61.0
+
+- **Durable-queue references: the opt-in claim heartbeat of `PostgresqlDurableQueues` and `MongoDurableQueues`** — the
+  foundation, postgresql-queue, springdata-mongo-queue and Spring Boot starter references document
+  `setMaxClaimRefreshDuration(Duration)` / `essentials.durable-queues.max-claim-refresh-duration`: off by default, a
+  positive duration (for example 10 x `messageHandlingTimeout`) keeps a running handler's claim alive that long, so a
+  handler slower than the timeout is not redelivered beside itself; `messageHandlingTimeout()` reports the larger of the
+  two only while it is on. On PostgreSQL the heartbeat holds one pool connection of its own, so size the pool for the
+  running handlers + the change listener + the heartbeat. They also give the heartbeat's timing margin (keep clocks
+  synchronised well within a third of the timeout). No skill, rule or script changed.
+- **Durable-queue references: opt-in after-commit change notification** — the postgresql-queue and Spring Boot starter
+  references document `QueueChangeNotification.AFTER_COMMIT` / `essentials.durable-queues.change-notification=after-commit`:
+  when to enable it (every instance upgraded and configured `after-commit`), what it removes (the notify-lock wait on
+  enqueue commits), what is lost (per-row `QueueTableNotification`s, wake-ups for hand-inserted rows), and the WARN an
+  `AFTER_COMMIT` instance logs when it finds the trigger re-installed. No skill, rule or script changed.
+- **Durable-queue reference: bounded `purgeQueue` and stuck-message reset** — the postgresql-queue reference says that
+  `purgeQueue` outside a unit of work deletes in chunks of 1 000, one transaction each (no longer all-or-nothing; one
+  atomic `DELETE` inside a caller's unit of work), and that the stuck-message reset takes back at most 1 000 messages
+  per run, skipping locked rows. No skill, rule or script changed.
 
 ## 0.61.0-3 — targets Essentials 0.61.0
 

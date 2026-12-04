@@ -318,7 +318,11 @@ public class EssentialsComponentsConfiguration {
                                                                                                     .getMaxPollingInterval()
                                                                                                     .toMillis()
                 );
-        var durableQueues = MongoDurableQueues.builder()
+        var durableQueuesBuilder = MongoDurableQueues.builder();
+        if (properties.getDurableQueues().getMaxClaimRefreshDuration() != null) {
+            durableQueuesBuilder.setMaxClaimRefreshDuration(properties.getDurableQueues().getMaxClaimRefreshDuration());
+        }
+        var durableQueues = durableQueuesBuilder
                                               .setMessageObserver(DurableQueueMessageObserver.composite(durableQueueMessageObservers))
                                               .setMongoTemplate(mongoTemplate)
                                               .setUnitOfWorkFactory(unitOfWorkFactory)

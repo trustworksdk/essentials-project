@@ -117,6 +117,11 @@ public final class MongoDurableQueues implements DurableQueues {
     private          Optional<Duration>                messageHandlingTimeout;
     private          Optional<Duration>                maxUnservedAfterInstanceLoss;
     /**
+     * Refreshes {@code deliveryTimestamp} of the messages this instance is handling, so the stuck-message reset does not
+     * take them back while their handler runs - see {@link ClaimHeartbeat} and {@link #messageHandlingTimeout()}
+     */
+    private volatile ClaimHeartbeat                    claimHeartbeat;
+    /**
      * Contains the timestamp of the last performed {@link #resetMessagesStuckBeingDelivered(QueueName)} check
      */
     protected        ConcurrentMap<QueueName, Instant> lastResetStuckMessagesCheckTimestamps = new ConcurrentHashMap<>();
@@ -188,6 +193,8 @@ public final class MongoDurableQueues implements DurableQueues {
         MongoUtil.checkIsValidCollectionName(this.sharedQueueCollectionName);
         initializeQueueCollection();
         this.messageListenerContainer = new DefaultMessageListenerContainer(mongoTemplate);
+        // Off unless the builder enables it (setMaxClaimRefreshDuration)
+        configureClaimHeartbeat(Duration.ZERO);
     }
 
     /**
@@ -289,6 +296,8 @@ public final class MongoDurableQueues implements DurableQueues {
             log.info("Starting");
             interceptors.forEach(durableQueuesInterceptor -> durableQueuesInterceptor.setDurableQueues(this));
             sortInterceptorsByOrder(interceptors);
+            // Before any consumer can claim a message
+            claimHeartbeat.start();
             durableQueueConsumers.values().forEach(MongoDurableQueueConsumer::start);
             startCollectionListener();
             log.info("Started");
@@ -311,6 +320,9 @@ public final class MongoDurableQueues implements DurableQueues {
                 }
             }
             stopCollectionListener();
+            // After the consumers: a handler still finishing is no longer refreshed, and the reset takes its message
+            // back once the claim is older than the message-handling-timeout
+            claimHeartbeat.stop();
             started = false;
             log.info("Stopped");
         }
@@ -398,12 +410,86 @@ public final class MongoDurableQueues implements DurableQueues {
     }
 
     /**
-     * The {@code messageHandlingTimeout}: once a claim is that old, a stuck-message reset may take the message back and
-     * deliver it again while its first handler still runs.
+     * How long a handler may run before its message may be taken back as stuck and delivered again beside it.
+     * <p>
+     * A claim is taken back by the stuck-message reset once its {@code deliveryTimestamp} is older than the configured
+     * {@code messageHandlingTimeout} ({@link Builder#setMessageHandlingTimeout(Duration)}). While a handler runs on a live
+     * instance, that instance refreshes its claim (a claim heartbeat every third of the timeout, written only for
+     * handlers that have run that long) when the heartbeat is enabled, so the message is not taken back - for up to
+     * {@link Builder#setMaxClaimRefreshDuration(Duration)}. After that the claim is no longer refreshed and a WARN is
+     * logged, so a hung handler's message is still recovered. The value returned is therefore the larger of the timeout
+     * and that maximum; with the heartbeat off (the default) it is the timeout.
+     * <p>
+     * A message claimed by an instance that dies is not refreshed, and is taken back after the timeout - see
+     * {@link #maxUnservedAfterInstanceLoss()}.
      */
     @Override
     public Optional<Duration> messageHandlingTimeout() {
         return messageHandlingTimeout;
+    }
+
+    /**
+     * A common choice for {@link Builder#setMaxClaimRefreshDuration(Duration)}, which is off by default: how many
+     * {@code messageHandlingTimeout}s a running handler's claim is kept alive by the claim heartbeat. Same as on
+     * {@code PostgresqlDurableQueues}
+     */
+    public static final int DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER = ClaimHeartbeat.DEFAULT_MAX_REFRESH_TIMEOUT_MULTIPLIER;
+
+    /**
+     * Set by the {@link Builder} - see {@link Builder#setMaxClaimRefreshDuration(Duration)}. Must be called before
+     * {@link #start()}
+     *
+     * @param maxClaimRefreshDuration how long a running handler's claim is refreshed; {@link Duration#ZERO} disables the heartbeat
+     */
+    synchronized void configureClaimHeartbeat(Duration maxClaimRefreshDuration) {
+        requireNonNull(maxClaimRefreshDuration, "No maxClaimRefreshDuration provided");
+        requireFalse(maxClaimRefreshDuration.isNegative(), "maxClaimRefreshDuration must not be negative");
+        requireFalse(started, "The claim heartbeat cannot be configured while MongoDurableQueues is started");
+        var timeout = Duration.ofMillis(messageHandlingTimeoutMs);
+        // A BSON date has millisecond precision
+        claimHeartbeat = ClaimHeartbeat.forMessageHandlingTimeout(timeout,
+                                                                  maxClaimRefreshDuration,
+                                                                  this::refreshClaims,
+                                                                  ChronoUnit.MILLIS,
+                                                                  "DurableQueues-" + sharedQueueCollectionName + "-ClaimHeartbeat");
+        messageHandlingTimeout = Optional.of(ClaimHeartbeat.effectiveMessageHandlingTimeout(timeout, maxClaimRefreshDuration));
+    }
+
+    /**
+     * For tests: the claim heartbeat
+     */
+    ClaimHeartbeat claimHeartbeat() {
+        return claimHeartbeat;
+    }
+
+    /**
+     * The {@link ClaimHeartbeat.Refresher}: one unordered bulk write with an {@code updateOne} per due claim, each fenced
+     * on the claim it refreshes - the document must still be being delivered with exactly the {@code deliveryTimestamp}
+     * this instance last wrote - so a claim taken back, and possibly claimed by another instance since, is never
+     * extended. When every claim matched (the usual case) that one write is all; otherwise one query finds which did.
+     * Package-private for tests.
+     */
+    Set<QueueEntryId> refreshClaims(Map<QueueEntryId, Instant> claims, Instant now) {
+        var bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, DurableQueuedMessage.class, this.sharedQueueCollectionName);
+        claims.forEach((id, deliveryTimestamp) -> bulk.updateOne(query(where("id").is(id)
+                                                                                  .and("isBeingDelivered").is(true)
+                                                                                  .and("deliveryTimestamp").is(deliveryTimestamp)),
+                                                                 new Update().set("deliveryTimestamp", now)));
+        var matched = bulk.execute().getMatchedCount();
+        if (matched == claims.size()) {
+            return claims.keySet();
+        }
+        if (matched == 0) {
+            return Set.of();
+        }
+        return mongoTemplate.find(query(where("id").in(claims.keySet())
+                                                   .and("isBeingDelivered").is(true)
+                                                   .and("deliveryTimestamp").is(now)),
+                                  DurableQueuedMessage.class,
+                                  this.sharedQueueCollectionName)
+                            .stream()
+                            .map(DurableQueuedMessage::getId)
+                            .collect(Collectors.toSet());
     }
 
     @Override
@@ -691,6 +777,7 @@ public final class MongoDurableQueues implements DurableQueues {
     public final Optional<QueuedMessage> retryMessage(RetryMessage operation) {
         requireNonNull(operation, "You must provide a RetryMessage instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -733,6 +820,7 @@ public final class MongoDurableQueues implements DurableQueues {
     public final Optional<QueuedMessage> releaseUndeliveredMessage(ReleaseUndeliveredMessage operation) {
         requireNonNull(operation, "You must provide a ReleaseUndeliveredMessage instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -771,6 +859,7 @@ public final class MongoDurableQueues implements DurableQueues {
     public final Optional<QueuedMessage> markAsDeadLetterMessage(MarkAsDeadLetterMessage operation) {
         requireNonNull(operation, "You must provide a MarkAsDeadLetterMessage instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -804,6 +893,7 @@ public final class MongoDurableQueues implements DurableQueues {
     public final boolean markAsDeadLetterMessageDirect(MarkAsDeadLetterMessageDirect operation) {
         requireNonNull(operation, "You must provide a MarkAsDeadLetterMessageDirect instance");
         operation.validate();
+        claimHeartbeat.release(operation.queueEntryId);
         return newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
@@ -878,6 +968,7 @@ public final class MongoDurableQueues implements DurableQueues {
     @Override
     public final boolean acknowledgeMessageAsHandled(AcknowledgeMessageAsHandled operation) {
         requireNonNull(operation, "You must provide a AcknowledgeMessageAsHandled instance");
+        claimHeartbeat.release(operation.queueEntryId);
 
         return newInterceptorChainForOperation(operation,
                                                interceptors,
@@ -910,6 +1001,7 @@ public final class MongoDurableQueues implements DurableQueues {
     @Override
     public final boolean deleteMessage(DeleteMessage operation) {
         requireNonNull(operation, "You must provide a DeleteMessage instance");
+        claimHeartbeat.release(operation.queueEntryId);
 
         return newInterceptorChainForOperation(operation,
                                                interceptors,
@@ -932,7 +1024,7 @@ public final class MongoDurableQueues implements DurableQueues {
     @Override
     public final Optional<QueuedMessage> getNextMessageReadyForDelivery(GetNextMessageReadyForDelivery operation) {
         requireNonNull(operation, "You must specify a GetNextMessageReadyForDelivery instance");
-        return newInterceptorChainForOperation(operation,
+        Optional<QueuedMessage> claimed = newInterceptorChainForOperation(operation,
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
                                                () -> {
@@ -1024,6 +1116,8 @@ public final class MongoDurableQueues implements DurableQueues {
                                                        lock.unlock();
                                                    }
                                                }).proceed();
+        claimHeartbeat.track(claimed);
+        return claimed;
     }
 
     private void markAsDeadLetterMessageInternal(DurableQueueDeserializationException e) {
@@ -1786,6 +1880,10 @@ public final class MongoDurableQueues implements DurableQueues {
         private DurableQueueMessageObserver messageObserver = DurableQueueMessageObserver.none();
 
         private boolean requireActiveUnitOfWorkForEnqueue = false;
+        /**
+         * {@code null} (or {@link Duration#ZERO}): no claim heartbeat - see {@link #setMaxClaimRefreshDuration(Duration)}
+         */
+        private Duration maxClaimRefreshDuration = null;
 
         /**
          * @param mongoTemplate required
@@ -1871,6 +1969,38 @@ public final class MongoDurableQueues implements DurableQueues {
         }
 
         /**
+         * How long a running handler's claim is kept alive - the claim heartbeat, <b>off by default</b>.<br>
+         * The stuck-message reset takes back a claim whose {@code deliveryTimestamp} is older than the
+         * {@link #setMessageHandlingTimeout(Duration) messageHandlingTimeout}, so without the heartbeat a handler that
+         * runs longer than the timeout on a live instance gets its message delivered a second time beside it. With a
+         * positive duration, the instance running a handler refreshes that timestamp (one bulk write every third of the
+         * timeout, written only for handlers that have run that long, so fast handlers cost nothing). A handler that runs
+         * longer than this duration is no longer refreshed and a WARN is logged, so the message of a hung handler is
+         * still taken back and redelivered. A message claimed by an instance that dies is not refreshed and is taken back
+         * after the timeout. A common choice is {@link #DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER} times the timeout (5
+         * minutes with the default 30 second timeout). {@code null} or {@link Duration#ZERO}: no heartbeat (the
+         * default). Same option and semantics as {@code PostgresqlDurableQueuesBuilder#setMaxClaimRefreshDuration}; the
+         * MongoDB driver's connection pool is not shared with the handlers' work the way a JDBC pool is, so no dedicated
+         * connection is needed.<br>
+         * Timing margin: a claim is due for a refresh once it has gone a third of the timeout without a write, and the
+         * heartbeat runs every third of the timeout, so the worst-case gap between two writes of a claim is about two
+         * thirds of the timeout plus the duration of a refresh. The remaining third must absorb a slow or failed refresh
+         * (a failure is logged at WARN), the heartbeat thread running late, and the clock skew between this instance,
+         * which writes the {@code deliveryTimestamp} from its own clock, and the instance running the stuck-message
+         * reset. Keep the instances' clocks synchronised well within a third of the timeout.
+         *
+         * @param maxClaimRefreshDuration the duration - positive to enable the heartbeat; {@code null} or {@link Duration#ZERO} for none
+         * @return this builder
+         */
+        public Builder setMaxClaimRefreshDuration(Duration maxClaimRefreshDuration) {
+            if (maxClaimRefreshDuration != null) {
+                requireFalse(maxClaimRefreshDuration.isNegative(), "maxClaimRefreshDuration must not be negative");
+            }
+            this.maxClaimRefreshDuration = maxClaimRefreshDuration;
+            return this;
+        }
+
+        /**
          * @return the new {@link MongoDurableQueues}
          */
         public MongoDurableQueues build() {
@@ -1882,6 +2012,9 @@ public final class MongoDurableQueues implements DurableQueues {
                                           queuePollingOptimizerFactory);
             durableQueues.setMessageObserver(messageObserver);
             durableQueues.setRequireActiveUnitOfWorkForEnqueue(requireActiveUnitOfWorkForEnqueue);
+            if (maxClaimRefreshDuration != null) {
+                durableQueues.configureClaimHeartbeat(maxClaimRefreshDuration);
+            }
             return durableQueues;
         }
     }
