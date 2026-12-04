@@ -28,6 +28,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class EssentialsComponentsPropertiesDefaultsTest {
     @Test
+    void the_max_claim_refresh_duration_is_unset_by_default_so_the_claim_heartbeat_is_off() {
+        assertThat(new EssentialsComponentsProperties().getDurableQueues().getMaxClaimRefreshDuration()).isNull();
+    }
+
+    @Test
     void durable_queues_max_polling_interval_matches_the_component_default() {
         assertThat(new EssentialsComponentsProperties().getDurableQueues().getMaxPollingInterval())
                 .isEqualTo(PostgresqlDurableQueues.DEFAULT_MAX_POLLING_INTERVAL);

@@ -28,7 +28,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * Interceptor that wraps each operation in a transaction.
- * Wired unconditionally: since 0.60 every queue operation runs in its own transaction.
+ * Wired unconditionally: since 0.60 every queue operation runs in its own transaction - except
+ * {@link PurgeQueue}, which {@link PostgresqlDurableQueues#purgeQueue(PurgeQueue)} runs in bounded chunks, one
+ * transaction each, unless it joins a caller's unit of work.
  */
 public class SingleOperationTransactionDurableQueuesInterceptor implements DurableQueuesInterceptor {
     private final HandleAwareUnitOfWorkFactory<? extends HandleAwareUnitOfWork> unitOfWorkFactory;
@@ -222,8 +224,14 @@ public class SingleOperationTransactionDurableQueuesInterceptor implements Durab
         return unitOfWorkFactory.withUnitOfWork(interceptorChain::proceed);
     }
 
+    /**
+     * Opens no unit of work: {@link PostgresqlDurableQueues#purgeQueue(PurgeQueue)} manages its own transactions. It
+     * joins a caller's unit of work when one is active, so the purge stays atomic with it, and otherwise deletes in
+     * bounded chunks, each in a short transaction of its own - which a unit of work opened here would turn back into one
+     * long transaction.
+     */
     @Override
     public int intercept(PurgeQueue operation, InterceptorChain<PurgeQueue, Integer, DurableQueuesInterceptor> interceptorChain) {
-        return unitOfWorkFactory.withUnitOfWork(interceptorChain::proceed);
+        return interceptorChain.proceed();
     }
 }
