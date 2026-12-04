@@ -26,6 +26,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Maven Central answers bursts from shared GitHub runner IPs with 429 Too Many Requests. Retry those (and 503) more
+# often and further apart than the resolver's default of 3 tries 5 s apart. Maven 3.9 reads aether.connector.*,
+# Maven 3.10 / Resolver 2 aether.transport.*; an unknown property is ignored, so both are set.
+env:
+  MAVEN_ARGS: >-
+    -Daether.connector.http.retryHandler.count=6
+    -Daether.connector.http.retryHandler.interval=10000
+    -Daether.transport.http.retryHandler.count=6
+    -Daether.transport.http.retryHandler.interval=10000
+
 jobs:
   # LLM/ is the only place the framework docs are edited; essentials-plugin/references/llm/ is a generated, committed
   # copy (scripts/sync-plugin-llm.sh). The pre-commit hook keeps the two in step on a contributor's machine, but hooks
@@ -206,7 +216,19 @@ jobs:
         with:
           java-version: ${{ matrix.java-version }}
           distribution: 'temurin'
-          cache: maven
+
+      # Not setup-java's `cache: maven`: its key is the hash of every pom.xml with no fallback, so any pom change
+      # started from an empty repository and every job of the run downloaded all dependencies from Central at once
+      # (429s), and it saves only when the job succeeds, so after a failed run the next one started empty again.
+      # Restore by prefix instead (the newest repository of this job kind when the poms changed), and save below
+      # whatever the outcome.
+      - name: Restore the local Maven repository
+        id: m2-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: m2-verify-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-verify-
 
       # Pre-pull so Testcontainers does not pay the pull inside a test's startup timeout.
       # Keep these tags in sync with EssentialsTestContainers.POSTGRES_IMAGE / MONGO_IMAGE and with the
@@ -219,6 +241,13 @@ jobs:
 
       - name: Build with Maven
         run: mvn -B verify --file pom.xml -DskipDependencyCheck=true -DskipUTs
+
+      - name: Save the local Maven repository
+        if: ${{ !cancelled() && steps.m2-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: m2-verify-${{ hashFiles('**/pom.xml') }}
 
       - name: Upload JUnit test results
         if: always()
@@ -251,10 +280,29 @@ jobs:
         with:
           java-version: ${{ matrix.java-version }}
           distribution: 'temurin'
-          cache: maven
+
+      # Not setup-java's `cache: maven`: its key is the hash of every pom.xml with no fallback, so any pom change
+      # started from an empty repository and every job of the run downloaded all dependencies from Central at once
+      # (429s), and it saves only when the job succeeds, so after a failed run the next one started empty again.
+      # Restore by prefix instead (the newest repository of this job kind when the poms changed), and save below
+      # whatever the outcome.
+      - name: Restore the local Maven repository
+        id: m2-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: m2-unit-${{ hashFiles('**/pom.xml') }}
+          restore-keys: m2-unit-
 
       - name: Build with Maven (unit tests only)
         run: mvn -B test --file pom.xml -DskipDependencyCheck=true
+
+      - name: Save the local Maven repository
+        if: ${{ !cancelled() && steps.m2-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: m2-unit-${{ hashFiles('**/pom.xml') }}
 
       - name: Upload JUnit test results
         if: always()
