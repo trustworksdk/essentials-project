@@ -278,6 +278,10 @@ Not published; listed because they are the reference for how to use the framewor
 
 ## 7. Build and tooling
 
+- CI: the `verify` and `unit` jobs restore the local Maven repository by key prefix and save it even after a failed
+  run, instead of `setup-java`'s all-or-nothing cache that was saved only on success, and Maven retries a 429
+  from Central 6 times 10 s apart. Runs failed with `status code: 429, reason phrase: Too Many Requests` resolving
+  dependencies when the poms had changed or the previous run had failed.
 - Test and javadoc only: `EssentialsRunReport` documents its lock order (the registry of registered reports first, then a
   report's own lock, never the other way round), and `EssentialsRunReportTest` pins it by registering and closing a
   second report in a loop while another thread renders the registered one (RW-8).
