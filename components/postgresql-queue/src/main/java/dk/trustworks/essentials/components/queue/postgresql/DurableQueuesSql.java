@@ -479,6 +479,31 @@ public class DurableQueuesSql {
     }
 
     /**
+     * SQL statement that tells whether a queue holds an ordered (keyed) message outside the dead letter queue - queued,
+     * waiting for a retry or being delivered. See {@link OrderedClaimSkip}.
+     * <p>
+     * Cost: it uses {@code idx_<table>_ordered_msg}, which covers {@code (queue_name, key, key_order)} but not
+     * {@code is_dead_letter_message}, so that flag is filtered on the table rows the index points to. On a queue that
+     * holds many keyed dead letters and no live keyed message, the statement therefore reads every one of those
+     * dead-letter rows before it returns false. It runs at most once per re-check interval per polled queue, and it
+     * replaces the ordered claim that previously ran on every poll of such a queue and filtered the same rows the same
+     * way.
+     *
+     * @return SQL statement returning one boolean
+     */
+    public String getHasKeyedMessageOutsideDeadLetterQueueSql() {
+        return bind("""
+                    SELECT EXISTS (
+                      SELECT 1 FROM {:tableName}
+                      WHERE queue_name = :queueName
+                        AND key IS NOT NULL
+                        AND is_dead_letter_message = FALSE
+                    )
+                    """,
+                    arg("tableName", sharedQueueTableName));
+    }
+
+    /**
      * SQL statement for get total messages queued.
      *
      * @return SQL statement for get total messages queued

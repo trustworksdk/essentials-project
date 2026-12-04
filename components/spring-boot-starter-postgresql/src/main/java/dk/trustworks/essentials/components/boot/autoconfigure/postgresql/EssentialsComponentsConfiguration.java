@@ -315,6 +315,7 @@ public class EssentialsComponentsConfiguration {
                                                    .setUseBatchedFetch(properties.getDurableQueues().isUseBatchedFetch())
                                                    .setBatchedFetchSwitchThreshold(properties.getDurableQueues().getBatchedFetchSwitchThreshold())
                                                    .setBatchedFetchWarnRowsThreshold(properties.getDurableQueues().getBatchedFetchWarnRowsThreshold())
+                                                   .setOrderedClaimSkipRecheckInterval(properties.getDurableQueues().getOrderedClaimSkipRecheckInterval())
                                                    .setRequireActiveUnitOfWorkForEnqueue(properties.getDurableQueues().isRequireActiveUnitOfWorkForEnqueue())
                                                    .setChangeNotification(properties.getDurableQueues().getChangeNotification())
                                                    .setQueuePollingOptimizerFactory(consumeFromQueue -> new SimpleQueuePollingOptimizer(consumeFromQueue,

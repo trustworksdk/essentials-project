@@ -34,9 +34,9 @@ An application that wants virtual threads can pass its own executor through `con
 
 Each poll runs the ordered claim first, and on a queue that never receives ordered messages it returns no rows. A version that merged both claims into one statement was committed without measurement and reverted, because it undid the 0.60 split that measured 5.4× faster. The partial fill (the unordered claim fills the slots the ordered claim left) is done.
 
-Remaining option: remember per queue that no ordered message has been seen. Reset the flag on an enqueue with a key and on any resurrect or retry of a keyed message, and re-check every N polls to stay safe across nodes.
+**Ordered-claim skip: built** (`OrderedClaimSkip`, release notes §1.1, on by default with `setOrderedClaimSkipRecheckInterval(Duration.ZERO)` as the opt-out). A queue whose check finds no keyed message outside the dead letter queue leaves the ordered claim out of its polls. An after-commit hook on a local keyed enqueue, retry or resurrection ends the skip at once, and the table is checked again every second, which bounds the extra wait for an ordered message from another node (the table-change notification carries no key).
 
-Measure first: `pg_stat_statements` calls and total time per statement at 0, 100 and 5 000 msg/s on 10 queues, before and after. Do it only if the saved statement is measurable against the steady-load benchmark (0.50 claim statements per message at 200 msg/s).
+Measured before and after, three alternating rounds from a clean worktree (`OrderedClaimOnUnorderedQueuesBenchmarkIT`, `SteadyStateClaimCostBenchmarkIT`): claim statements per message 0.50 → 0.25 at 200 and 2 000 msg/s; retry wave 990–1 002 → 489–507 claims, same time; ten unordered queues at 100 msg/s 13.0–13.1k → 8.2k statements (−37%), at 5 000 msg/s −11%; idle unchanged (the 1 s check replaces the claim at the 2 s backoff cap); latency unchanged against a local database. Before the change the ordered claim took 6–10 µs on the server and 80–180 µs on the client, so the saving is almost all round trip. Not yet measured: latency with network delay added. These numbers were taken on `release/0.61.1`.
 
 ### Batched acknowledgements
 
