@@ -29,8 +29,14 @@ concurrency:
 # Maven Central answers bursts from shared GitHub runner IPs with 429 Too Many Requests. Retry those (and 503) more
 # often and further apart than the resolver's default of 3 tries 5 s apart. Maven 3.9 reads aether.connector.*,
 # Maven 3.10 / Resolver 2 aether.transport.*; an unknown property is ignored, so both are set.
+# versions.skip: the root pom.xml binds versions-maven-plugin's display-dependency-updates and display-plugin-updates
+# to the compile phase of every module, and each fetches maven-metadata.xml from Central for every managed dependency
+# (the whole Spring Boot BOM included). The cache does not hold that metadata past a day, so every run made thousands
+# of metadata requests; Central answered with 429s, and with the retries above each module took many minutes. The
+# report is for a developer reading their own build log, so CI skips it.
 env:
   MAVEN_ARGS: >-
+    -Dversions.skip=true
     -Daether.connector.http.retryHandler.count=6
     -Daether.connector.http.retryHandler.interval=10000
     -Daether.transport.http.retryHandler.count=6

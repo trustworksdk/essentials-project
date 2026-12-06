@@ -164,3 +164,285 @@ _Added 2026-11-08; origin: teach_
 Don't flag PMD ConstructorCallsOverridableMethod in examples/** aggregates and projections (examples/**/views/**) - it is Essentials' registerEventHandler/apply-in-constructor pattern
 
 _Added 2026-11-08; origin: teach_
+
+## D-review-release-0-61-1-files-714ecf-F-003 — PMD false positive: FencedLock references owned elsewhere (closing would release…
+
+PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom
+
+_Added 2026-12-03; origin: resolve:F-003; merges 2 events_
+
+## D-review-release-0-61-1-files-714ecf-F-008 — PMD false positive: FencedLock references owned elsewhere (closing would release…
+
+PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom
+
+_Added 2026-12-03; origin: resolve:F-008_
+
+## D-review-release-0-61-1-files-714ecf-F-014 — PMD false positive: FencedLock references owned elsewhere (closing would release…
+
+PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom
+
+_Added 2026-12-03; origin: resolve:F-014; merges 2 events_
+
+## D-review-release-0-61-1-files-714ecf-F-019 — PMD false positive: FencedLock references owned elsewhere (closing would release…
+
+PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom
+
+_Added 2026-12-03; origin: resolve:F-019_
+
+## D-feature-c4-ordered-claim-skip-F-003 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-003_
+
+## D-feature-c4-ordered-claim-skip-F-005 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-005_
+
+## D-feature-c4-ordered-claim-skip-F-006 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-006_
+
+## D-feature-c4-ordered-claim-skip-F-007 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-007_
+
+## D-feature-c4-ordered-claim-skip-F-008 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-008_
+
+## D-feature-c4-ordered-claim-skip-F-013 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-013; merges 2 events_
+
+## D-feature-c4-ordered-claim-skip-F-014 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-014_
+
+## D-feature-c4-ordered-claim-skip-F-015 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-015; merges 5 events_
+
+## D-feature-c4-ordered-claim-skip-F-021 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-021_
+
+## D-feature-c4-ordered-claim-skip-F-022 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-022_
+
+## D-feature-c4-ordered-claim-skip-F-023 — PMD noise: test/benchmark code conventions (println output, Awaitility-style ass…
+
+PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-023_
+
+## D-classic-queue-improvements-files-fbd709-F-008 — PMD noise: AssignmentInOperand is an idiomatic poll loop; CloseResource is a JDB…
+
+PMD noise: AssignmentInOperand is an idiomatic poll loop; CloseResource is a JDBI query closed by the unit-of-work handle
+
+_Added 2026-12-03; origin: resolve:F-008_
+
+## D-classic-queue-improvements-files-fbd709-F-002 — Not a defect: acknowledge, retry and dead-letter act on the row by id, so a newe…
+
+Not a defect: acknowledge, retry and dead-letter act on the row by id, so a newer claim of the same message is overwritten by that operation anyway; releasing by id is correct
+
+_Added 2026-12-03; origin: resolve:F-002_
+
+## D-classic-queue-improvements-files-2e7e8e-F-014 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-014; merges 2 events_
+
+## D-classic-queue-improvements-files-2e7e8e-F-021 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-021_
+
+## D-classic-queue-improvements-files-2e7e8e-F-033 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-033_
+
+## D-classic-queue-improvements-files-2e7e8e-F-003 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-003_
+
+## D-classic-queue-improvements-files-2e7e8e-F-004 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-004_
+
+## D-classic-queue-improvements-files-2e7e8e-F-010 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-010; merges 2 events_
+
+## D-classic-queue-improvements-files-2e7e8e-F-013 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-013_
+
+## D-classic-queue-improvements-files-2e7e8e-F-018 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-018; merges 2 events_
+
+## D-classic-queue-improvements-files-2e7e8e-F-020 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-020_
+
+## D-classic-queue-improvements-files-2e7e8e-F-030 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-030; merges 2 events_
+
+## D-classic-queue-improvements-files-2e7e8e-F-032 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-032_
+
+## D-classic-queue-improvements-files-2e7e8e-F-038 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-038_
+
+## D-classic-queue-improvements-files-2e7e8e-F-041 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-041_
+
+## D-classic-queue-improvements-files-2e7e8e-F-042 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-042_
+
+## D-classic-queue-improvements-files-2e7e8e-F-043 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-043_
+
+## D-classic-queue-improvements-files-2e7e8e-F-044 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-044_
+
+## D-classic-queue-improvements-files-2e7e8e-F-045 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-045_
+
+## D-classic-queue-improvements-files-2e7e8e-F-047 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-047_
+
+## D-classic-queue-improvements-files-2e7e8e-F-048 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-048; merges 2 events_
+
+## D-classic-queue-improvements-files-2e7e8e-F-049 — Linter noise in test and benchmark code (println output in benchmarks, test-styl…
+
+Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)
+
+_Added 2026-12-03; origin: resolve:F-049_
+
+## D-feature-subscription-notify-wakeup-F-007 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-007_
+
+## D-feature-subscription-notify-wakeup-F-008 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-008_
+
+## D-feature-subscription-notify-wakeup-F-009 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-009_
+
+## D-feature-subscription-notify-wakeup-F-010 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-010_
+
+## D-feature-subscription-notify-wakeup-F-011 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-011_
+
+## D-feature-subscription-notify-wakeup-F-012 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-012_
+
+## D-feature-subscription-notify-wakeup-F-013 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-013_
+
+## D-feature-subscription-notify-wakeup-F-014 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-014_
+
+## D-feature-subscription-notify-wakeup-F-015 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-015; merges 2 events_
+
+## D-feature-subscription-notify-wakeup-F-017 — F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and noti…
+
+F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code
+
+_Added 2026-12-03; origin: resolve:F-017_
