@@ -58,7 +58,7 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * The PostgreSQL JDBC driver is an optional dependency of foundation; a user of this class needs it on the classpath.
  * <p>
  * <b>Internal infrastructure, not consumer API.</b> It is public only so other Essentials modules (the shard-owned
- * queue's {@code ShardWakeupListener}) can use it, and it works by reading pgjdbc private state the project does not
+ * queue's {@code ShardWakeupListener} and the event log's {@code WakeListener}) can use it, and it works by reading pgjdbc private state the project does not
  * control. It carries no compatibility guarantee across releases, patch releases included: the {@link Mode} values,
  * {@link #openQueryPoll(Connection)}, the fallback strategy and the convention that {@link #next(int)} may return
  * {@code null} may all change or go away. Applications should not depend on it.
