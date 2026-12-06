@@ -1,7 +1,7 @@
 {
   "schema": 2,
-  "projected_through": 60,
-  "asOf": "2026-11-08T06:57:04Z",
+  "projected_through": 126,
+  "asOf": "2026-12-03T15:37:19Z",
   "active_learnings": [
     {
       "id": "L-001",
@@ -316,6 +316,580 @@
         60
       ],
       "text": "Don't flag PMD ConstructorCallsOverridableMethod in examples/** aggregates and projections (examples/**/views/**) - it is Essentials' registerEventHandler/apply-in-constructor pattern"
+    },
+    {
+      "id": "D-review-release-0-61-1-files-714ecf-F-003",
+      "predicate": {
+        "file": "components/foundation-test/src/main/java/dk/trustworks/essentials/components/foundation/test/fencedlock/ShutdownOverlapFencedLockManager.java",
+        "rule": "CloseResource"
+      },
+      "action": "suppress",
+      "origin_event": [
+        67,
+        68
+      ],
+      "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
+    },
+    {
+      "id": "D-review-release-0-61-1-files-714ecf-F-008",
+      "predicate": {
+        "file": "components/foundation/src/main/java/dk/trustworks/essentials/components/foundation/fencedlock/DBFencedLockManager.java",
+        "rule": "CloseResource"
+      },
+      "action": "suppress",
+      "origin_event": [
+        69
+      ],
+      "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
+    },
+    {
+      "id": "D-review-release-0-61-1-files-714ecf-F-014",
+      "predicate": {
+        "file": "components/foundation/src/main/java/dk/trustworks/essentials/components/foundation/postgresql/PostgresqlNotificationDrain.java",
+        "rule": "AvoidAccessibilityAlteration"
+      },
+      "action": "suppress",
+      "origin_event": [
+        70,
+        71
+      ],
+      "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
+    },
+    {
+      "id": "D-review-release-0-61-1-files-714ecf-F-019",
+      "predicate": {
+        "file": "components/postgresql-queue-shard-owned/src/main/java/dk/trustworks/essentials/components/queue/shardowned/ShardOwnedStorage.java",
+        "rule": "AssignmentInOperand"
+      },
+      "action": "suppress",
+      "origin_event": [
+        72
+      ],
+      "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-003",
+      "predicate": {
+        "file": "components/postgresql-distributed-fenced-lock/src/test/java/dk/trustworks/essentials/components/distributed/fencedlock/postgresql/PostgresqlFencedLockSpreadingIT.java",
+        "rule": "SystemPrintln"
+      },
+      "action": "suppress",
+      "origin_event": [
+        73
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-005",
+      "predicate": {
+        "file": "components/postgresql-queue-shard-owned/src/test/java/dk/trustworks/essentials/components/queue/shardowned/ShardOwnedFailureRecordedDuringReadIT.java",
+        "rule": "UseVarargs"
+      },
+      "action": "suppress",
+      "origin_event": [
+        74
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-006",
+      "predicate": {
+        "file": "components/postgresql-queue-shard-owned/src/test/java/dk/trustworks/essentials/components/queue/shardowned/ShardOwnedFailureRecordedDuringReadIT.java",
+        "rule": "CheckResultSet"
+      },
+      "action": "suppress",
+      "origin_event": [
+        75
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-007",
+      "predicate": {
+        "file": "components/postgresql-queue-shard-owned/src/test/java/dk/trustworks/essentials/components/queue/shardowned/ShardOwnedOrderedFailureRecordedDuringReadIT.java",
+        "rule": "UseVarargs"
+      },
+      "action": "suppress",
+      "origin_event": [
+        76
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-008",
+      "predicate": {
+        "file": "components/postgresql-queue-shard-owned/src/test/java/dk/trustworks/essentials/components/queue/shardowned/ShardOwnedOrderedFailureRecordedDuringReadIT.java",
+        "rule": "CheckResultSet"
+      },
+      "action": "suppress",
+      "origin_event": [
+        77
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-013",
+      "predicate": {
+        "file": "components/postgresql-queue/src/main/java/dk/trustworks/essentials/components/queue/postgresql/PostgresqlDurableQueues.java",
+        "rule": "CloseResource"
+      },
+      "action": "suppress",
+      "origin_event": [
+        78,
+        89
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-014",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/OrderedClaimSkipIT.java",
+        "rule": "LooseCoupling"
+      },
+      "action": "suppress",
+      "origin_event": [
+        79
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-015",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/OrderedClaimSkipIT.java",
+        "rule": "UnitTestShouldIncludeAssert"
+      },
+      "action": "suppress",
+      "origin_event": [
+        80,
+        81,
+        82,
+        83,
+        84
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-021",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/benchmark/OrderedClaimOnUnorderedQueuesBenchmarkIT.java",
+        "rule": "UnitTestShouldIncludeAssert"
+      },
+      "action": "suppress",
+      "origin_event": [
+        85
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-022",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/benchmark/OrderedClaimOnUnorderedQueuesBenchmarkIT.java",
+        "rule": "SystemPrintln"
+      },
+      "action": "suppress",
+      "origin_event": [
+        86
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-feature-c4-ordered-claim-skip-F-023",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/benchmark/OrderedClaimOnUnorderedQueuesBenchmarkIT.java",
+        "rule": "AssignmentInOperand"
+      },
+      "action": "suppress",
+      "origin_event": [
+        87
+      ],
+      "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-fbd709-F-008",
+      "predicate": {
+        "file": "components/postgresql-queue/src/main/java/dk/trustworks/essentials/components/queue/postgresql/AfterCommitQueueNotifier.java",
+        "rule": "AssignmentInOperand"
+      },
+      "action": "suppress",
+      "origin_event": [
+        88
+      ],
+      "text": "PMD noise: AssignmentInOperand is an idiomatic poll loop; CloseResource is a JDBI query closed by the unit-of-work handle"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-fbd709-F-002",
+      "predicate": {},
+      "action": "advisory",
+      "origin_event": [
+        90
+      ],
+      "text": "Not a defect: acknowledge, retry and dead-letter act on the row by id, so a newer claim of the same message is overwritten by that operation anyway; releasing by id is correct"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-014",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT.java",
+        "rule": "SystemPrintln"
+      },
+      "action": "suppress",
+      "origin_event": [
+        91,
+        92
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-021",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/PostgresqlDurableQueuesSlowHandlerIT.java",
+        "rule": "SystemPrintln"
+      },
+      "action": "suppress",
+      "origin_event": [
+        93
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-033",
+      "predicate": {
+        "file": "components/springdata-mongo-queue/src/test/java/dk/trustworks/essentials/components/queue/springdata/mongodb/MongoDurableQueuesSlowHandlerIT.java",
+        "rule": "SystemPrintln"
+      },
+      "action": "suppress",
+      "origin_event": [
+        94
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-003",
+      "predicate": {
+        "file": "components/foundation/src/test/java/dk/trustworks/essentials/components/foundation/messaging/queue/ClaimHeartbeatTest.java",
+        "rule": "UnusedAssignment"
+      },
+      "action": "suppress",
+      "origin_event": [
+        95
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-004",
+      "predicate": {
+        "file": "components/foundation/src/test/java/dk/trustworks/essentials/components/foundation/messaging/queue/ClaimHeartbeatTest.java",
+        "rule": "JUnitUseExpected"
+      },
+      "action": "suppress",
+      "origin_event": [
+        96
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-010",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT.java",
+        "rule": "LooseCoupling"
+      },
+      "action": "suppress",
+      "origin_event": [
+        97,
+        98
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-013",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/PostgresqlDurableQueuesClaimHeartbeatPoolExhaustionIT.java",
+        "rule": "EmptyCatchBlock"
+      },
+      "action": "suppress",
+      "origin_event": [
+        99
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-018",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/PostgresqlDurableQueuesSlowHandlerIT.java",
+        "rule": "LooseCoupling"
+      },
+      "action": "suppress",
+      "origin_event": [
+        100,
+        101
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-020",
+      "predicate": {
+        "file": "components/postgresql-queue/src/test/java/dk/trustworks/essentials/components/queue/postgresql/PostgresqlDurableQueuesSlowHandlerIT.java",
+        "rule": "EmptyCatchBlock"
+      },
+      "action": "suppress",
+      "origin_event": [
+        102
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-030",
+      "predicate": {
+        "file": "components/springdata-mongo-queue/src/test/java/dk/trustworks/essentials/components/queue/springdata/mongodb/MongoDurableQueuesSlowHandlerIT.java",
+        "rule": "LooseCoupling"
+      },
+      "action": "suppress",
+      "origin_event": [
+        103,
+        104
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-032",
+      "predicate": {
+        "file": "components/springdata-mongo-queue/src/test/java/dk/trustworks/essentials/components/queue/springdata/mongodb/MongoDurableQueuesSlowHandlerIT.java",
+        "rule": "EmptyCatchBlock"
+      },
+      "action": "suppress",
+      "origin_event": [
+        105
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-038",
+      "predicate": {
+        "file": "docs/plans/classic_queue_improvements.md",
+        "rule": "MD012"
+      },
+      "action": "suppress",
+      "origin_event": [
+        106
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-041",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueCostIT.java",
+        "rule": "UseTryWithResources"
+      },
+      "action": "suppress",
+      "origin_event": [
+        107
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-042",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueCostIT.java",
+        "rule": "LiteralsFirstInComparisons"
+      },
+      "action": "suppress",
+      "origin_event": [
+        108
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-043",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueCostIT.java",
+        "rule": "CheckResultSet"
+      },
+      "action": "suppress",
+      "origin_event": [
+        109
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-044",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueCostIT.java",
+        "rule": "UnitTestShouldIncludeAssert"
+      },
+      "action": "suppress",
+      "origin_event": [
+        110
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-045",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueCostIT.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.weak-random.weak-random"
+      },
+      "action": "suppress",
+      "origin_event": [
+        111
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-047",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueSoakIT.java",
+        "rule": "AssignmentInOperand"
+      },
+      "action": "suppress",
+      "origin_event": [
+        112
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-048",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueSoakIT.java",
+        "rule": "LiteralsFirstInComparisons"
+      },
+      "action": "suppress",
+      "origin_event": [
+        113,
+        115
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-classic-queue-improvements-files-2e7e8e-F-049",
+      "predicate": {
+        "file": "examples/essentials-performance-lab/src/test/java/dk/trustworks/essentials/examples/perflab/ClassicQueueSoakIT.java",
+        "rule": "CheckResultSet"
+      },
+      "action": "suppress",
+      "origin_event": [
+        114
+      ],
+      "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-007",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/main/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyEpoch.java",
+        "rule": "NN_NAKED_NOTIFY"
+      },
+      "action": "suppress",
+      "origin_event": [
+        116
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-008",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyTriggerOverheadBenchmarkIT.java",
+        "rule": "LooseCoupling"
+      },
+      "action": "suppress",
+      "origin_event": [
+        117
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-009",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyTriggerOverheadBenchmarkIT.java",
+        "rule": "AvoidStringBufferField"
+      },
+      "action": "suppress",
+      "origin_event": [
+        118
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-010",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyTriggerOverheadBenchmarkIT.java",
+        "rule": "UnitTestShouldIncludeAssert"
+      },
+      "action": "suppress",
+      "origin_event": [
+        119
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-011",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyTriggerOverheadBenchmarkIT.java",
+        "rule": "AssignmentInOperand"
+      },
+      "action": "suppress",
+      "origin_event": [
+        120
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-012",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyTriggerOverheadBenchmarkIT.java",
+        "rule": "UseVarargs"
+      },
+      "action": "suppress",
+      "origin_event": [
+        121
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-013",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyWakeUpLatencyBenchmarkIT.java",
+        "rule": "AvoidStringBufferField"
+      },
+      "action": "suppress",
+      "origin_event": [
+        122
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-014",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyWakeUpLatencyBenchmarkIT.java",
+        "rule": "UnitTestShouldIncludeAssert"
+      },
+      "action": "suppress",
+      "origin_event": [
+        123
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-015",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyWakeUpLatencyBenchmarkIT.java",
+        "rule": "LooseCoupling"
+      },
+      "action": "suppress",
+      "origin_event": [
+        124,
+        125
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-feature-subscription-notify-wakeup-F-017",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/subscription/notify/NotifyWakeUpLatencyBenchmarkIT.java",
+        "rule": "UseVarargs"
+      },
+      "action": "suppress",
+      "origin_event": [
+        126
+      ],
+      "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     }
   ]
 }
