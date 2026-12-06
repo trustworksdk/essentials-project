@@ -16,10 +16,17 @@
 
 package dk.trustworks.essentials.components.foundation.postgresql;
 
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.Test;
+import org.postgresql.PGConnection;
+import org.postgresql.PGNotification;
 import org.postgresql.core.*;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import java.sql.*;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * The upgrade guard of {@link PostgresqlNotificationDrain.Mode#PINNED_PEEK}'s reflection: a pgjdbc rename or retype of
@@ -31,5 +38,29 @@ class PostgresqlNotificationDrainTest {
         assertThat(QueryExecutorBase.class.getDeclaredField("pgStream").getType()).isEqualTo(PGStream.class);
         assertThat(PostgresqlNotificationDrain.nextCheckField().getType()).isEqualTo(long.class);
         assertThat(PostgresqlNotificationDrain.nextCheckField().getName()).isEqualTo("nextStreamAvailableCheckTime");
+    }
+
+    /**
+     * {@code next} documents a positive timeout. pgjdbc treats 0 as "block until a notification arrives" in
+     * {@link PostgresqlNotificationDrain.Mode#PINNED_PEEK}, while {@link PostgresqlNotificationDrain.Mode#QUERY_POLL}
+     * would return after one poll - both modes must reject it the same way instead
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void next_rejects_a_timeout_that_is_not_positive(int timeoutMillis) throws Exception {
+        var connection    = mock(Connection.class);
+        var base          = mock(BaseConnection.class);
+        var queryExecutor = mock(QueryExecutor.class);
+        when(connection.unwrap(PGConnection.class)).thenReturn(mock(PGConnection.class));
+        when(connection.unwrap(BaseConnection.class)).thenReturn(base);
+        when(connection.prepareStatement("SELECT 1")).thenReturn(mock(PreparedStatement.class));
+        when(base.getQueryExecutor()).thenReturn(queryExecutor);
+        when(queryExecutor.getNotifications()).thenReturn(new PGNotification[0]);
+
+        try (var drain = PostgresqlNotificationDrain.openQueryPoll(connection)) {
+            assertThatThrownBy(() -> drain.next(timeoutMillis))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("timeoutMillis must be positive");
+        }
     }
 }

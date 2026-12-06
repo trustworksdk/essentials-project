@@ -1,5 +1,7 @@
 # Durable Queues Improvement Plan
 
+> **ARCHIVED (2026-11-26).** Every item that was going to be built is built or closed with a recorded reason, and shipped in 0.60.1. The open items (D4, E3, F5, C4's ordered-claim skip, batched acknowledgements, the batched-fetch javadoc and the F10 NOTIFY measurement) moved to [`durable-queues-improvement-plan-open-items.md`](durable-queues-improvement-plan-open-items.md), itself archived on 2026-12-06. Kept for the verification, measurements and reasoning behind each decision. File and line references are as of 0.60.0 and may have moved.
+
 Follow-up to `docs/archive/durable-queues-port-report.md`. Every claim in the report was checked against the 0.60.0 source, and the stale-statistics claim was reproduced on PostgreSQL 17.11. This plan turns the verified findings into fixes. For each fix it says how to investigate or measure it first. It also covers three questions the report did not: how to cut the connection cost of `SingleOperationTransactionDurableQueuesInterceptor`, whether the polling optimizer should be on by default, and what the shard-owned implementation should fix or could lend to the classic queue.
 
 Compatibility rule for every item: central APIs change only additively in a minor release. A changed default, such as turning on the optimizer, is a behaviour change. It goes in the release notes and keeps an opt-out.

@@ -129,7 +129,8 @@ through `MongoDurableQueues.builder()`:
 | Setter | Description |
 |--------|-------------|
 | `setMongoTemplate` | Required - MongoTemplate instance |
-| `setMessageHandlingTimeout` | Timeout before unacknowledged messages are redelivered (default: 30s) |
+| `setMessageHandlingTimeout` | Timeout before unacknowledged messages are redelivered - a running handler's message too, unless the claim heartbeat is on (default: 30s) |
+| `setMaxClaimRefreshDuration` | Claim heartbeat, opt-in (default: `null` = off): a positive duration (e.g. 10 × the timeout) keeps a running handler's claim alive that long, so a handler slower than the timeout is not delivered a second time beside itself. Spring: `essentials.durable-queues.max-claim-refresh-duration` |
 | `setSharedQueueCollectionName` | Collection name for all queues (default: `durable_queues`) |
 | `setUnitOfWorkFactory` | Optional - handle each message in a `UnitOfWork`; see [Transactions](#transactions) |
 | `setQueuePollingOptimizerFactory` | Custom polling optimizer factory |

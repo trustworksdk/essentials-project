@@ -78,7 +78,13 @@ public final class PostgresqlDurableQueuesBuilder {
     private int                                        batchedFetchWarnRowsThreshold            = PostgresqlDurableQueues.DEFAULT_BATCHED_FETCH_WARN_ROWS_THRESHOLD;
     private DurableQueueMessageObserver                messageObserver                          = DurableQueueMessageObserver.none();
     private boolean                                    requireActiveUnitOfWorkForEnqueue        = false;
+    private QueueChangeNotification                    changeNotification                       = QueueChangeNotification.TABLE_TRIGGER;
     private Duration                                   orderedClaimSlowThreshold                = PostgresqlDurableQueues.DEFAULT_ORDERED_CLAIM_SLOW_THRESHOLD;
+    private Duration                                   orderedClaimSkipRecheckInterval          = PostgresqlDurableQueues.DEFAULT_ORDERED_CLAIM_SKIP_RECHECK_INTERVAL;
+    /**
+     * {@code null} (or {@link Duration#ZERO}): no claim heartbeat - see {@link #setMaxClaimRefreshDuration(Duration)}
+     */
+    private Duration                                   maxClaimRefreshDuration                  = null;
 
     /**
      * @param unitOfWorkFactory the {@link UnitOfWorkFactory} needed to access the database
@@ -285,6 +291,41 @@ public final class PostgresqlDurableQueuesBuilder {
     }
 
     /**
+     * How long a running handler's claim is kept alive - the claim heartbeat, <b>off by default</b>.<br>
+     * The stuck-message reset takes back a claim whose delivery timestamp is older than the
+     * {@link #setMessageHandlingTimeout(Duration) messageHandlingTimeout}, so without the heartbeat a handler that runs
+     * longer than the timeout on a live instance gets its message delivered a second time beside it. With a positive
+     * duration, the instance running a handler refreshes that timestamp (one batched UPDATE every third of the timeout,
+     * written only for handlers that have run that long, so fast handlers cost nothing). A handler that runs longer than
+     * this duration is no longer refreshed and a WARN is logged, so the message of a hung handler is still taken back and
+     * redelivered. A message claimed by an instance that dies is not refreshed and is taken back after the timeout, as
+     * without the heartbeat. A common choice is {@link PostgresqlDurableQueues#DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER}
+     * times the timeout (5 minutes with the default 30 second timeout). {@code null} or {@link Duration#ZERO}: no
+     * heartbeat (the default).<br>
+     * Connections: when enabled, the heartbeat takes one connection from the {@code UnitOfWorkFactory}'s pool when the
+     * queues start and holds it (autocommit) until they stop, so its refresh never waits behind the handlers it protects
+     * for a pool connection. Size the pool for the running handlers (each holds a connection while it runs) + the
+     * {@code MultiTableChangeListener}'s connection (when it uses the same pool) + this one, plus what the rest of the
+     * application needs. If the held connection fails, it is given back and a new one is taken on the next heartbeat.<br>
+     * Timing margin: a claim is due for a refresh once it has gone a third of the timeout without a write, and the
+     * heartbeat runs every third of the timeout, so the worst-case gap between two writes of a claim is about two thirds
+     * of the timeout plus the duration of a refresh. The remaining third must absorb a slow or failed refresh (a failure
+     * is logged at WARN), the heartbeat thread running late, and the clock skew between this instance, which writes
+     * the delivery timestamp from its own clock, and the instance running the stuck-message reset. Keep the instances'
+     * clocks synchronised well within a third of the timeout.
+     *
+     * @param maxClaimRefreshDuration the duration - positive to enable the heartbeat; {@code null} or {@link Duration#ZERO} for none
+     * @return this builder instance
+     */
+    public PostgresqlDurableQueuesBuilder setMaxClaimRefreshDuration(Duration maxClaimRefreshDuration) {
+        if (maxClaimRefreshDuration != null) {
+            requireFalse(maxClaimRefreshDuration.isNegative(), "maxClaimRefreshDuration must not be negative");
+        }
+        this.maxClaimRefreshDuration = maxClaimRefreshDuration;
+        return this;
+    }
+
+    /**
      * How long an ordered claim must take before it counts as slow. A queue claims ordered messages with one of two
      * statements that claim the same messages - one cheap when the backlog has many keys, the other when it has few
      * keys with many messages each - and switches between them only after several slow claims in a row, and only to
@@ -300,6 +341,28 @@ public final class PostgresqlDurableQueuesBuilder {
         requireNonNull(orderedClaimSlowThreshold, "No orderedClaimSlowThreshold provided");
         requireFalse(orderedClaimSlowThreshold.isNegative(), "orderedClaimSlowThreshold must not be negative");
         this.orderedClaimSlowThreshold = orderedClaimSlowThreshold;
+        return this;
+    }
+
+    /**
+     * Each poll claims ordered messages before unordered ones, which on a queue that holds no ordered message is a
+     * statement that always comes back empty - one database round trip per poll. Once a check finds no ordered
+     * message on a queue outside its dead letter queue, polls leave the ordered claim out, and check the table again
+     * once per this interval.<br>
+     * An ordered message this node queues, retries or resurrects ends the skip as soon as its transaction commits. One
+     * queued or resurrected by <b>another</b> node, or by SQL, is only noticed at the next check, so the first ordered
+     * message on such a queue can wait up to this interval longer than otherwise. Queues that hold ordered messages
+     * never skip.<br>
+     * {@link Duration#ZERO} turns the skip off: every poll runs the ordered claim, as before 0.61.1.<br>
+     * Default {@link PostgresqlDurableQueues#DEFAULT_ORDERED_CLAIM_SKIP_RECHECK_INTERVAL}
+     *
+     * @param orderedClaimSkipRecheckInterval the interval - not negative; zero turns the skip off
+     * @return this builder instance
+     */
+    public PostgresqlDurableQueuesBuilder setOrderedClaimSkipRecheckInterval(Duration orderedClaimSkipRecheckInterval) {
+        requireNonNull(orderedClaimSkipRecheckInterval, "No orderedClaimSkipRecheckInterval provided");
+        requireFalse(orderedClaimSkipRecheckInterval.isNegative(), "orderedClaimSkipRecheckInterval must not be negative");
+        this.orderedClaimSkipRecheckInterval = orderedClaimSkipRecheckInterval;
         return this;
     }
 
@@ -320,6 +383,23 @@ public final class PostgresqlDurableQueuesBuilder {
      */
     public PostgresqlDurableQueuesBuilder setCreateMultiTableChangeListener(boolean createMultiTableChangeListener) {
         this.createMultiTableChangeListener = createMultiTableChangeListener;
+        return this;
+    }
+
+    /**
+     * How queue changes are announced to the consumers on other instances, through the {@link MultiTableChangeListener}.
+     * Default {@link QueueChangeNotification#TABLE_TRIGGER}: a per-row trigger on the queue table, as in every earlier
+     * release. {@link QueueChangeNotification#AFTER_COMMIT} drops that trigger and instead sends one coalesced
+     * notification per queue name from a background thread after the enqueuing transaction has committed, which keeps
+     * PostgreSQL's notify lock out of every enqueue's commit - read its documentation before enabling it, and enable it
+     * only once every instance sharing the queue table runs a release that has this option.<br>
+     * Has no effect without a {@link MultiTableChangeListener} (see {@link #setCreateMultiTableChangeListener(boolean)}).
+     *
+     * @param changeNotification how queue changes are announced to other instances
+     * @return this builder instance
+     */
+    public PostgresqlDurableQueuesBuilder setChangeNotification(QueueChangeNotification changeNotification) {
+        this.changeNotification = requireNonNull(changeNotification, "No changeNotification provided");
         return this;
     }
 
@@ -363,10 +443,15 @@ public final class PostgresqlDurableQueuesBuilder {
                                                        useBatchedFetch,
                                                        batchedFetchSwitchThreshold,
                                                        batchedFetchWarnRowsThreshold,
-                                                       schemaOwnership);
+                                                       schemaOwnership,
+                                                       changeNotification);
         durableQueues.setMessageObserver(messageObserver);
         durableQueues.setRequireActiveUnitOfWorkForEnqueue(requireActiveUnitOfWorkForEnqueue);
         durableQueues.setOrderedClaimSlowThreshold(orderedClaimSlowThreshold);
+        durableQueues.setOrderedClaimSkipRecheckInterval(orderedClaimSkipRecheckInterval);
+        if (maxClaimRefreshDuration != null) {
+            durableQueues.configureClaimHeartbeat(maxClaimRefreshDuration);
+        }
         if (ownedListenerEventBus != null) {
             durableQueues.ownMultiTableChangeListener(ownedListenerEventBus);
         }

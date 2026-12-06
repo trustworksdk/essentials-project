@@ -1,9 +1,9 @@
 # Essentials — Next Release (unreleased)
 
-_Working draft. Collects every change since the last release tag, **`0.61.0`**, that a user of the framework,
+_Working draft. Collects every change since the last release tag, **`0.61.1`**, that a user of the framework,
 the `essentials` plugin or the examples would notice. The version number is decided at release time; this file
 then becomes `docs/releases/RELEASE-NOTES-<version>.md` (same structure as
-[`RELEASE-NOTES-0.61.0.md`](RELEASE-NOTES-0.61.0.md)) and is reset to an empty skeleton._
+[`RELEASE-NOTES-0.61.1.md`](RELEASE-NOTES-0.61.1.md)) and is reset to an empty skeleton._
 
 _Add an entry in the same commit as the change. Cite the commit or PR. Write it for the person upgrading: what
 changes for them, and what they must do, if anything. Purely internal refactors, test-only changes and CI
@@ -19,10 +19,7 @@ remove it, instead of keeping it because nobody can tell._
 - A new event store engine, as a **preview** and off by default (`essentials.event-log.enabled`): its modules, a
   Spring Boot starter, admin operations and an admin console view (§2.2-§2.7). Existing event processors must be
   ported to run on it. Its parked aggregates retry by themselves, with meters, bulk admin operations and a health
-  indicator (§2.13).
-- Exclusive subscriptions (classic event store): a stored resume point no longer stops moving after a lock
-  hand-over during a database outage, and a reset is saved before the lock is released; a schema change adds a
-  `fence_token` column to the durable subscriptions table (§1, §3).
+  indicator (§2.12).
 
 ---
 
@@ -38,12 +35,11 @@ remove it, instead of keeping it because nobody can tell._
    - [2.5 Annotated processor base classes for the new event store engine, preview (`postgresql-event-log-processor`)](#25-annotated-processor-base-classes-for-the-new-event-store-engine-preview-postgresql-event-log-processor)
    - [2.6 Admin console: a view for the new event-log engine's subscriptions (`spring-boot-starter-admin-ui`)](#26-admin-console-a-view-for-the-new-event-log-engines-subscriptions-spring-boot-starter-admin-ui)
    - [2.7 The new event store engine, preview (`postgresql-event-log`, `postgresql-event-log-processor`, `postgresql-event-log-migration`)](#27-the-new-event-store-engine-preview-postgresql-event-log-postgresql-event-log-processor-postgresql-event-log-migration)
-   - [2.8 `PostgresqlNotificationDrain`: LISTEN notifications without pgjdbc holding them back (foundation)](#28-postgresqlnotificationdrain-listen-notifications-without-pgjdbc-holding-them-back-foundation)
-   - [2.9 New event store engine: Micrometer meters (`postgresql-event-log`, `spring-boot-starter-postgresql-event-log`)](#29-new-event-store-engine-micrometer-meters-postgresql-event-log-spring-boot-starter-postgresql-event-log)
-   - [2.10 New event store engine starter: tracing and append timing, as on the old engine (`spring-boot-starter-postgresql-event-log`)](#210-new-event-store-engine-starter-tracing-and-append-timing-as-on-the-old-engine-spring-boot-starter-postgresql-event-log)
-   - [2.11 New event store engine: per-subscriber TRACE and causation in every processor (`postgresql-event-log`, `postgresql-event-log-processor`)](#211-new-event-store-engine-per-subscriber-trace-and-causation-in-every-processor-postgresql-event-log-postgresql-event-log-processor)
-   - [2.12 New event store engine: processors read only the event types they handle (`postgresql-event-log-processor`)](#212-new-event-store-engine-processors-read-only-the-event-types-they-handle-postgresql-event-log-processor)
-   - [2.13 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#213-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
+   - [2.8 New event store engine: Micrometer meters (`postgresql-event-log`, `spring-boot-starter-postgresql-event-log`)](#28-new-event-store-engine-micrometer-meters-postgresql-event-log-spring-boot-starter-postgresql-event-log)
+   - [2.9 New event store engine starter: tracing and append timing, as on the old engine (`spring-boot-starter-postgresql-event-log`)](#29-new-event-store-engine-starter-tracing-and-append-timing-as-on-the-old-engine-spring-boot-starter-postgresql-event-log)
+   - [2.10 New event store engine: per-subscriber TRACE and causation in every processor (`postgresql-event-log`, `postgresql-event-log-processor`)](#210-new-event-store-engine-per-subscriber-trace-and-causation-in-every-processor-postgresql-event-log-postgresql-event-log-processor)
+   - [2.11 New event store engine: processors read only the event types they handle (`postgresql-event-log-processor`)](#211-new-event-store-engine-processors-read-only-the-event-types-they-handle-postgresql-event-log-processor)
+   - [2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#212-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -54,25 +50,7 @@ remove it, instead of keeping it because nobody can tell._
 
 ## 1. Breaking — what you MUST apply
 
-**Under `essentials.schema.mode=validate`: apply the new schema change `durable-subscriptions-fence-token` before the
-first start (`postgresql-event-store`).** It adds a nullable column `fence_token BIGINT` to the durable subscriptions
-table (default name `durable_subscriptions`), which fences resume-point saves of exclusive subscriptions by their lock
-token (§3). Under `create` (the default) the column is added on start, only when it is missing, so a running instance is
-not locked out of the table. Under `validate` the first start is refused, naming `durable-subscriptions-fence-token` as
-not applied: run with `emit` to write the script and apply it, or run the statement yourself
-(`ALTER TABLE durable_subscriptions ADD COLUMN IF NOT EXISTS fence_token BIGINT`) and then the script's ledger insert.
-The column is nullable, so instances of the previous release keep working against the altered table during a rolling
-upgrade. Their saves carry no token and are checked by the reposition epoch alone, as before, so **the hazard the
-column fixes (§3) persists until every instance runs this release**.
-
-**If the fenced-lock tokens restart, clear the stored tokens.** Lock tokens only ever grow while the fenced-locks table
-(default `fenced_locks`) keeps its rows. If that table is dropped and recreated, truncated, restored from an older backup,
-or the lock manager is pointed at a different table, new lock holders get tokens lower than those stored in
-`durable_subscriptions.fence_token`, and every save of an exclusive subscription is refused (one WARN per subscription:
-`Did not save resumeFromAndIncluding … was written by a newer fenced lock holder (stored fence token is newer than …)`;
-the stored resume point stops moving). Recovery: with the exclusive subscriptions stopped, or at least before their next
-save, run `UPDATE durable_subscriptions SET fence_token = NULL` (all rows, or `WHERE subscriber_id = …` for one); the
-next save of each lock holder then stores its own token.
+None so far.
 
 ### 1.1 ⚠️ Silent behaviour changes
 
@@ -152,7 +130,7 @@ starter removes the old starter's `EventStoreConfiguration` from the auto-config
 top of the adapter, which does not support them. The old starter's snapshot, closing-books and aggregate admin
 configurations stay and run on the adapter (§2.4). The old processors (`EventProcessor`, `ViewEventProcessor`,
 `InTransactionEventProcessor`) do not run under the new engine: start-up fails before any bean is created, with one line
-per such bean naming it, its class and the base class to port it to, instead of a bare missing-bean error (ESS-145).
+per such bean naming it, its class and the base class to port it to, instead of a bare missing-bean error (ESS-148).
 Port them to `EventLogReactor`, `EventLogInboxProcessor`, `EventLogViewProcessor` and `EventLogPartitionedViewProcessor` (§2.5), or to `ViewProjection`
 and `EventReactor`.
 
@@ -331,7 +309,7 @@ Hardened before release (code review of the preview). Each item changed what an 
   no longer blocks the lease renewal. Before, an exclusive subscription's retry slower than `lease-local-stop` (7 s)
   was rolled back every time and the aggregate stayed parked. A reset during the handler now goes ahead and the events
   are delivered again. An in-transaction subscription's retry now also runs its handler before it locks the progress
-  row (§2.13), so no parked retry has to finish within `lease-local-stop` any more.
+  row (§2.12), so no parked retry has to finish within `lease-local-stop` any more.
 - The lease keeper survives a renewal pass that ends in an `Error`; before, its thread ended and every exclusive
   subscription of the node suspended until another subscription registered. A retry or discard request made while a
   subscription is stopping now completes (with an exception) instead of never completing.
@@ -448,18 +426,7 @@ classic engine's (p99 1.14× with one instance, 0.91× with two), about 1.2-1.3�
 statements per order, and about 19 % less WAL. How it works: `docs/design/event-log.md`; the consumer reference:
 `LLM/LLM-postgresql-event-log.md`. (Event store redesign, phases 2-10.)
 
-### 2.8 `PostgresqlNotificationDrain`: LISTEN notifications without pgjdbc holding them back (foundation)
-
-New public helper `dk.trustworks.essentials.components.foundation.postgresql.PostgresqlNotificationDrain` for a
-hand-written LISTEN loop on a dedicated connection: `open(Connection)`, `next(timeoutMillis)` and `close()` (call it
-before the connection is released). pgjdbc's `PGConnection.getNotifications(timeout)` returns nothing while
-notifications keep arriving less than about a millisecond apart, so a loop built on it delivers late under dense
-traffic. The drain switches that peek off by reflection and falls back to a short query poll (one WARN per JVM) if
-pgjdbc's internals change; `openQueryPoll` forces the poll. Lifted from the new event store engine's wake listener,
-which now uses it unchanged; the shard-owned queue's listener uses it too (§3). `ListenNotify` and
-`MultiTableChangeListener` are unchanged. Requires `org.postgresql:postgresql` on the classpath, as before.
-
-### 2.9 New event store engine: Micrometer meters (`postgresql-event-log`, `spring-boot-starter-postgresql-event-log`)
+### 2.8 New event store engine: Micrometer meters (`postgresql-event-log`, `spring-boot-starter-postgresql-event-log`)
 
 **Preview.** `MicrometerEventLogObserver` (package `dk.trustworks.essentials.components.eventlog.observability.micrometer`)
 binds the engine's `EventLogObserver` callbacks to Micrometer, with the tags of the old engine's subscription meters
@@ -481,7 +448,7 @@ its own (`essentials.event-log.metrics.enabled=false` switches it off); an appli
 the starter. `EventLogObserver` gained `onReaderCursor(aggregateType, cursor)` and `nanos` variants of
 `onPageCommitted`/`onPageFailed`, all default methods: an existing observer compiles and is still called.
 
-### 2.10 New event store engine starter: tracing and append timing, as on the old engine (`spring-boot-starter-postgresql-event-log`)
+### 2.9 New event store engine starter: tracing and append timing, as on the old engine (`spring-boot-starter-postgresql-event-log`)
 
 **Preview.** The starter now declares the event store interceptors the old starter's `EventStoreConfiguration` declares
 (which it drops), under the same conditions and properties: `RecordExecutionTimeEventStoreInterceptor`
@@ -492,7 +459,7 @@ interceptor as a `PersistableEventEnricher`, so an append stores the current tra
 metadata, as the old engine does. Both need Micrometer (and Micrometer Tracing) on the class path; without it nothing is
 declared.
 
-### 2.11 New event store engine: per-subscriber TRACE and causation in every processor (`postgresql-event-log`, `postgresql-event-log-processor`)
+### 2.10 New event store engine: per-subscriber TRACE and causation in every processor (`postgresql-event-log`, `postgresql-event-log-processor`)
 
 **Preview.** Each subscription logs per event at TRACE on a logger of its own,
 `dk.trustworks.essentials.components.eventlog.Subscription.<subscriber>` (characters outside `[A-Za-z0-9_-]` become `_`):
@@ -504,7 +471,7 @@ call, as `EventLogInboxProcessor` and `EventLogPartitionedViewProcessor` already
 the delivered event as its `caused_by_event_id` (and a command or queued message it sends carries it on). Before, such
 events had no cause.
 
-### 2.12 New event store engine: processors read only the event types they handle (`postgresql-event-log-processor`)
+### 2.11 New event store engine: processors read only the event types they handle (`postgresql-event-log-processor`)
 
 **Preview.** `EventLogViewProcessor`, `EventLogReactor`, `EventLogInboxProcessor` and `EventLogPartitionedViewProcessor`
 now subscribe with an `EventTypeFilter` built from the payload parameter types of their `@MessageHandler` methods, so
@@ -522,7 +489,7 @@ database work per event.
   `JSONEventSerializer` maps stored event type names to classes other than the named ones, or add names to
   `super.eventTypeFilter()`.
 
-### 2.13 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)
+### 2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)
 
 **Preview.** A parked aggregate no longer waits for an operator. The engine retries it by itself, in the aggregate's
 order, forever: first `parkedRetryInitial` (1 s) after it parked, then after each failed retry twice as long, at most
@@ -586,41 +553,22 @@ an operator retried or discarded it.
 
 | Area | Fix | Commit |
 |---|---|---|
-| CDC (`postgresql-event-store`) | PostgreSQL 17.12 and 18 refuse an output plugin that is not listed in `output_plugin_libraries` (default `pgoutput, test_decoding`), so creating a `wal2json` slot fails with `library "wal2json" may not be used as an output plugin`: under `cdc.mode=require` start-up fails, under `auto` subscribers silently stay on polling. What to do: add `wal2json` to the setting (`postgresql.conf`: `output_plugin_libraries = 'pgoutput, test_decoding, wal2json'`; SQL: `ALTER SYSTEM SET output_plugin_libraries = 'pgoutput', 'test_decoding', 'wal2json'`, each name quoted on its own, then `SELECT pg_reload_conf()`), or use `pgoutput`. How to observe: `Wal2JsonLogicalDecodingPlugin.unusableReason` read only "wal2json plugin not usable"; it now names `output_plugin_libraries` and both ways to add `wal2json`. `pgoutput` is unaffected. | ported from `bbf1d28f0` |
-| Shard-owned queues (`postgresql-queue-shard-owned`) | The cross-instance wake-up (Tier 1, `ShardWakeupListener`) stalled under dense notification traffic: pgjdbc's `getNotifications(200)` hands nothing back while notifications keep arriving less than ~1 ms apart, so owners on other instances were woken late, by the backstop (`pollBackstop`, 500 ms by default) at worst. The listener now drains with `PostgresqlNotificationDrain` (§2.8). To observe it: cross-instance commit-to-handler latency under sustained load (`ShardWakeupListenerDrainIT`, `-Dbenchmark.run=true`, 10 s backstop): p50 / p99 at 1 000 msg/s 18.6 / 566 ms before, 0.19 / 0.28 ms after; the old drain in the same run 88 / 973 ms at 1 000 msg/s and 3.5 s / 55 s at 3 000 msg/s, against 0.19 / 0.30 ms. Nothing to do on upgrade; a WARN `Cannot pin pgjdbc's notification peek` means a pgjdbc version whose internals changed, and the listener then polls with `SELECT 1` instead. | - |
 | New event store engine, preview (`postgresql-event-log`) | Under load, an aggregate type with rolled-back appends could hold its watermark for 1-6 s, so every `CONTIGUOUS` subscription of that type stopped delivering while appends kept coming. When several types were read in one flush, the reader recorded the whole flush's wall time as each type's running-set probe cost, and the probe clock (`cost x 100 x max(1, backends / 10)`) then put the next running-set read seconds out. A hole retires only through a running-set read, so the watermark waited. To observe it: `EventLogObserver.onRead`'s `oldestCandidateAge` climbed to seconds during bursts. Now only a probe measured on its own sets the cost, and a flush of several types keeps the previous one. Nothing to do on upgrade. | phase 10 gate fix |
 | New event store engine, preview (`postgresql-event-log`) | Even with an honest probe cost, the probe clock's back-off (`cost x 100 x max(1, backends / 10)`, at most `probeBackoffMax`) put the next running-set read 1.8-3 s out at a 3-5 ms probe and a 60-connection pool. A hole left by a rolled-back append retires only through a running-set read, so the type's watermark - and every `CONTIGUOUS` subscription of it - waited that long. While a hole, range or candidate of a type is outstanding, the wait before its next running-set read is now capped by the new setting `EventLogSettings.holeProbeWaitMax` (Spring: `essentials.event-log.hole-probe-wait-max`), default 100 ms. Outside such holes nothing changes. While holes wait the probes may take more than the cost rule's ~1 % of a core (about 3-5 % per probing reader at a 3-5 ms probe); raise the setting to trade hole latency back for probe cost. Nothing to do on upgrade. | phase 10 gate fix |
-| Exclusive subscriptions (`postgresql-event-store`) | After a lock hand-over during a database outage, an exclusive subscription's stored resume point stopped moving for as long as the new lock holder held the lock, and the next restart or hand-over redelivered every event since the hand-over (no event was skipped). Cause: the previous holder, stopped while it retried an event, held its resume point at that event, which starts a new reposition epoch, and saved it after the new holder had read the row; saves were not checked against the lock, the newer epoch won, and the reposition-epoch guard then refused every save of the new holder. Affects 0.60.0 to 0.61.0, and the same way the batched exclusive subscription and a graceful stop whose final save lands after another instance took the lock. Fix: every resume-point save of an exclusive subscription carries the token of the fenced lock it acquired (`SubscriptionResumePoint.fencedBy` / `getFenceToken`), the table stores the highest token written (new column `fence_token`, schema change `durable-subscriptions-fence-token`, see §1), a save with a newer token wins whatever its reposition epoch, one with the same token is checked against the epoch as before (a reset still wins over that holder's in-flight saves), and one with an older token is refused. Non-exclusive subscriptions and `resetStoredResumePoint` save without a token and behave as before. `EventStoreSubscription.resetFrom` on an exclusive subscription now saves the reset before it lets go of the lock (it saved after the release, so an instance that took the lock over in between could read the old resume point and resume from there - with the token rule its first save would then have overwritten the reset), so the next lock holder resumes from the reset point. Until every instance runs this release, an instance of the previous release still saves without a token (see §1). How to observe: before, the new holder logged once `Did not save resumeFromAndIncluding … the stored resume point was repositioned by another writer (stored reposition epoch is newer than 0)` and `durable_subscriptions.resume_from_and_including_global_eventorder` stayed behind its progress; after, the new holder's saves land and `fence_token` holds its lock's token. A refusal now comes from the previous holder, late, and its WARN also names the fence token. A row frozen by the bug heals at the new holder's first save after the upgrade. Pinned by `PostgresqlDurableSubscriptionRepositoryIT` and `EventStoreSubscriptionManager_2_node_exclusive_resetFrom_IT`. | this commit |
 
 ---
 
 ## 4. The `essentials` Claude Code plugin
 
-0.61.0 shipped plugin `0.61.0`. Plugin releases that follow it are listed here, newest first;
+0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
-- **0.61.0-15** — the event-log reference documents parked aggregates that retry by themselves (§2.13): terminal
-  heads, the two settings, the parked meters and observer callbacks, the bulk admin operations and the health
-  indicator; it drops the `lease-local-stop` gotcha for parked retries, leads with the measured benefits over the
-  classic engine with CDC, and the admin API count is 69.
-- **0.61.0-14** — the event-log reference, module index and traps index say the new engine is a preview from 0.62.0,
-  not 0.61.0, which shipped without it.
-- **0.61.0-12** — the event-log reference warns that an exclusive in-transaction subscription's parked retry must finish
-  within `lease-local-stop`.
-- **0.61.0-11** — the event-log reference documents the admin reset refusal per processor kind and that a timed-out
-  `stop()` makes a re-subscribe of the key refuse rather than wait.
-- **0.61.0-10** — the event-log reference counts four processor base classes everywhere, names the `pg_stat_activity`
-  view as the watermark source, and documents the engine's review fixes (§2.7 "Hardened before release"); the admin
-  API reference's Endpoints table gains the shard-owned queue and aggregate lifecycle and archive tags.
-- **0.61.0-5** — the event-log reference documents `EventLogPartitionedViewProcessor`, the port of a classic
-  `PartitionedViewEventProcessor` (§2.5), and lists it in the porting table.
-- **0.61.0-4** — the event-log reference's porting section states plainly that `EventLogInboxProcessor` forwards
-  exactly once, `onRebuild` runs once per rebuild and `EventLogReactor` is at least once; the three traps that framed
-  these as pitfalls are retired.
-- **0.61.0-2** — a new reference, `LLM-postgresql-event-log.md`, for the new event store engine (preview, §2.7), the
-  trap `ESS-145`, and the admin API's operation count corrected to 67 (§6).
-- **0.61.0-1** — the event-store reference says CDC with `wal2json` on PostgreSQL 17.12 / 18 needs `wal2json` in
-  `output_plugin_libraries`, and how to add it.
+- **0.61.1-1** — the event-log reference for the new event store engine (preview, §2.7): a new reference,
+  `LLM-postgresql-event-log.md`, covering when to choose the engine, the starter, the processor base classes including
+  `EventLogPartitionedViewProcessor` (§2.5), consistency and page transactions, porting from the `EventProcessor`
+  family, the settings, observability (§2.8-§2.11), parked aggregates that retry by themselves (§2.12), the admin
+  operations (69 in all), migration and the known limits; the trap `ESS-148` for a classic processor once the new
+  engine is on; and the statement that the engine is a preview from 0.62.0.
 
 ---
 
@@ -628,8 +576,6 @@ the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/
 
 Not published; listed because they are the reference for how to use the framework.
 
-- `essentials-trading-demo`: its compose files use the repository's PostgreSQL image under its new tag
-  `essentials-postgres:17.5-2` (see §7).
 - **`essentials-trading-demo` runs on either event store engine.** `trading-demo.engine` picks it: `classic` (the
   default) or `event-log`, which the `event-log` profile sets (combine it with the others, e.g. `compose,event-log`, on
   a fresh database - the new engine has its own `el_*` tables and does not read events the classic engine wrote). Every
@@ -653,7 +599,7 @@ Not published; listed because they are the reference for how to use the framewor
 - `essentials-trading-demo`: the operator page `/ops` has a *Make a view fail* card for the new event store engine
   (`event-log` profile). *Fail - retrying* makes the orders view throw on every newly placed order, so the engine parks
   those orders and retries them by itself until the fault is switched off; *Fail - terminal* throws
-  `ParkEventException`, so they stay parked until an operator retries or discards them in the admin console (§2.13).
+  `ParkEventException`, so they stay parked until an operator retries or discards them in the admin console (§2.12).
 
 ---
 
@@ -662,7 +608,7 @@ Not published; listed because they are the reference for how to use the framewor
 - A new LLM reference, `LLM/LLM-postgresql-event-log.md`, covers the new event store engine (preview, §2.7): when to
   choose it over the classic event store, the starter, the processor base classes, consistency and page transactions,
   porting from the `EventProcessor` family, the settings (including `hole-probe-wait-max`), admin, migration and the
-  known limits. The traps index gains `ESS-145`: a classic processor failing start-up once the new engine is on. The
+  known limits. The traps index gains `ESS-148`: a classic processor failing start-up once the new engine is on. The
   porting section states plainly what each port keeps: `EventLogInboxProcessor` forwards exactly once, `onRebuild` runs
   once per rebuild with no aggregate type, and `EventLogReactor` is at least once like the classic `EventProcessor`. A contributor reference, `docs/design/event-log.md`, describes the engine as built; its plan documents
   moved to `docs/archive/`. The plugin ships the new reference (§4).
@@ -673,10 +619,4 @@ Not published; listed because they are the reference for how to use the framewor
 
 ## 7. Build and tooling
 
-- The repository's PostgreSQL test image (`docker/postgresql`, now `essentials-postgres:17.5-2`) runs the server its tag
-  names: it shipped the builder's whole PostgreSQL tree, so the 17.5 image ran 17.12, and all CDC integration tests failed
-  because 17.12 refuses `wal2json` as an output plugin. Its extensions are now compiled against exactly the base image's
-  server version, pg_cron is 1.6.8 (1.6.4 does not compile on 18), its initdb script creates pg_cron only when the server
-  preloads it, and the CDC tests use this image instead of a second one of their own; their setup adds `wal2json` to
-  `output_plugin_libraries` where the server has that setting. Any base works:
-  `-Dessentials.postgres.base-image=postgres:18-bookworm`.
+None so far.

@@ -719,8 +719,8 @@ public class InstrumentRiskApprovalProcessor extends EventProcessor {
 **Requirements the mode shifts onto the handler**:
 
 1. **Idempotency is mandatory.** The blocking call is no longer part of the transaction that acknowledges the message: a failure after it returned but before the tail committed redelivers the event and repeats the call. Guard on state (e.g. the aggregate applies nothing once the decision exists), don't assume once-only.
-2. **The blocking call must time out well inside `DurableQueues` `messageHandlingTimeout`** (`essentials.durable-queues.message-handling-timeout`, 30s by default). Past it the message is reset as stuck and can be redelivered while the first attempt is still blocked.
-3. **Ordering degrades on that timeout** — a stuck-message reset can hand the same `OrderedMessage` key to another consumer thread, so the per-key guarantee holds only while handlers complete inside the timeout. On the shard-owned engine the bound is `leaseTtl` instead (`essentials.shard-owned-queue.lease-ttl`, 30 s): a handler running longer while its instance stops renewing (a GC pause, overload) can have its key started on another instance beside it. The engine WARNs, at most once a minute, when a handler outlasts the lease ([LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md)).
+2. **The blocking call must time out well inside `DurableQueues` `messageHandlingTimeout`** (`essentials.durable-queues.message-handling-timeout`, 30s by default). Past it the message is reset as stuck and can be redelivered while the first attempt is still blocked — on `PostgresqlDurableQueues` and `MongoDurableQueues` with the opt-in claim heartbeat enabled (`setMaxClaimRefreshDuration`, Spring `essentials.durable-queues.max-claim-refresh-duration`; off by default), only past `maxClaimRefreshDuration`, as the heartbeat keeps a running handler's claim alive until then.
+3. **Ordering degrades on that timeout** — a stuck-message reset can hand the same `OrderedMessage` key to another consumer thread, so the per-key guarantee holds only while handlers complete inside the timeout (on `PostgresqlDurableQueues` and `MongoDurableQueues` with the opt-in claim heartbeat enabled: inside `maxClaimRefreshDuration`). On the shard-owned engine the bound is `leaseTtl` instead (`essentials.shard-owned-queue.lease-ttl`, 30 s): a handler running longer while its instance stops renewing (a GC pause, overload) can have its key started on another instance beside it. The engine WARNs, at most once a minute, when a handler outlasts the lease ([LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md)).
 
 Worked example: `market_data/use_cases/risk_approve_instrument` in `examples/essentials-trading-demo`. See also `UnitOfWorkMode` in [LLM-foundation.md](./LLM-foundation.md#blocking-io-in-a-message-handler-unitofworkmode) for handlers dispatched by an `Inbox`/`Outbox` rather than a processor.
 
@@ -1013,7 +1013,10 @@ What "processed" means per processor type:
   implement: transient-gap rows and the middles of wide gaps awaited in memory only - under CDC also one the running
   subscription found itself. An `EventStore` you write that decorates one of them must implement it and forward to
   its delegate, like `forgetGapMiddlesAwaitedInMemory` - `transientGapsReadFrom()` included, or a `CdcEventStore`
-  over it reads the transient gaps a second time (same answer, one extra lookup). Otherwise the check is off (one WARN per processor, logged
+  over it reads the transient gaps a second time (same answer, one extra lookup). Forward both or neither:
+  `transientGapsReadFrom()` may return a gap handler only if `isAwaitedAsGap` reads that handler's transient gaps on
+  every call; otherwise a `CdcEventStore` over it skips them, and `awaitProcessed` can report an event still awaited as
+  a gap as processed. When in doubt, return empty. A decorator that does not implement `AwaitedGapInspector` turns the check off (one WARN per processor, logged
   when it starts and worded "If you call awaitProcessed…"; a `CdcEventStore` over such a store WARNs once too and
   answers fully only while CDC is active), and an event that committed after a later one can be reported processed before its gap fill was
   handled.
@@ -1739,9 +1742,31 @@ Every schema-owning class - `SeparateTablePerAggregateTypePersistenceStrategy`, 
 harness ran go through its applier, so in `validate` mode registering an `AggregateType` whose table is not in the
 ledger throws `SchemaValidationException`.
 
-NOTIFY-driven polling wake-up: use `strategy.enableNotifyTriggers(tableName -> listener.listenToNotificationsFor(tableName, EventStreamTableChangeNotification.class))`.
+NOTIFY-driven polling wake-up (without Spring): `var eventStreamTables = EventStreamTableNotificationDuplicationFilter.registerWith(listener);`
+then `strategy.enableNotifyTriggers(eventStreamTables::listenTo)`. The filter collapses each event-stream table's
+notifications to one per listener poll (it needs the listener's `filterDuplicateNotifications=true`, else it only WARNs)
+and leaves every other table's notifications - the durable queues' - alone; without it the listener publishes one bus
+event per appended transaction, and a slow asynchronous subscriber on the bus delays every subscription wake-up.
+Spring wires it for you.
 The `pg_notify` trigger is then part of each table's schema. `enableNotifyTriggerInstallation(NotifyTriggerInstaller)`
 is deprecated - it runs the trigger DDL itself, where `validate`/`emit` cannot see it - and the two exclude each other.
+
+Interruptible wake-up (opt-in, S2): `new NotifyPollingSettings(true, initialDelay, maxDelay, multiplier, true)` (or
+`.withInterruptibleWait(true)`; Spring: `essentials.eventstore.subscription-manager.notify-polling.interruptible-wait=true`)
+makes `NotifyAwareEventStorePollingOptimizer` end the wait between polls when the table's notify epoch moves, instead of
+only shortening the next wait. `max-delay` then caps the query rate of a quiet subscription without being its wake-up
+latency; the latency floor is the shared `MultiTableChangeListener` polling interval (Spring
+`essentials.multi-table-change-listener.polling-interval`, default 50 ms - lowering it runs no SQL, but also changes the
+durable queues' wake-ups). Early wake-ups are capped at one per `initialDelay` per subscription. A custom
+`EventStorePollingOptimizer` can do the same through the default methods `eventStorePollingStarting()` (read what you
+compare against **before** the poll, or a NOTIFY landing mid-poll is lost) and `awaitNextPoll(delayMs)` (default
+`Thread.sleep`; must return within `delayMs` and let an interrupt end it). A **decorating** optimizer (metrics/logging
+wrapper) must forward **both** methods to its delegate: forwarding neither silently makes the wake-up latency the full
+`max-delay`; forwarding only `awaitNextPoll` makes the subscription poll every `initialDelay` for ever. Nothing logs either.
+Lost NOTIFYs: when the listener re-establishes a lost LISTEN connection it publishes `ListenConnectionReestablished` on its
+bus and `NotifyEpochSource` advances every epoch, so every waiting subscription polls once at once (one extra poll each)
+instead of sleeping out `max-delay`. A NOTIFY lost any other way (a bus dropping on overflow) still costs up to `max-delay`,
+so keep `max-delay` an acceptable worst-case latency even with the interruptible wait.
 
 ### IdentifierColumnType
 

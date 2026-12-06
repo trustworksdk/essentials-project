@@ -1,6 +1,6 @@
 # PostgreSQL Event Store - LLM Reference
 
-> Full documentation: [README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/postgresql-event-store/README.md)
+> Full documentation: [README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/postgresql-event-store/README.md)
 
 ## Quick Facts
 
@@ -192,7 +192,7 @@ Enabling also requires, on the database side:
 - for `wal2json`, on a server that has `output_plugin_libraries` (PostgreSQL 17.12, 18): `wal2json` added to it, or the slot is refused (`library "wal2json" may not be used as an output plugin`). SQL form quotes each name: `ALTER SYSTEM SET output_plugin_libraries = 'pgoutput', 'test_decoding', 'wal2json'`, then `SELECT pg_reload_conf()`
 - for `pgoutput`, a publication covering the event-stream tables; let the framework own it with `cdc.pg-output.publication.auto-manage=true` (`mode: FOR_TABLE_LIST` needs table ownership, `FOR_ALL_TABLES` needs superuser)
 
-If a prerequisite is missing, `cdc.mode=auto` (the default once enabled) keeps the application up and subscribers on polling — so a broken CDC setup costs latency, not correctness, and is easy to miss. Verify via `/actuator/health/cdc` or the admin API's `event-store/cdc/status`. Full checklist: [docs/design/cdc.md §1.1](https://github.com/trustworksdk/essentials-project/blob/0.61.0/docs/design/cdc.md).
+If a prerequisite is missing, `cdc.mode=auto` (the default once enabled) keeps the application up and subscribers on polling — so a broken CDC setup costs latency, not correctness, and is easy to miss. Verify via `/actuator/health/cdc` or the admin API's `event-store/cdc/status`. Full checklist: [docs/design/cdc.md §1.1](https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/design/cdc.md).
 
 Key classes:
 
@@ -219,7 +219,7 @@ Poison handling:
 - `CdcPoisonNotifier` (e.g. `SubscriptionResetOnPoisonNotifier`) can reset resume points backward
 
 Design reference:
-- [Hybrid CDC design](https://github.com/trustworksdk/essentials-project/blob/0.61.0/docs/design/cdc.md)
+- [Hybrid CDC design](https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/design/cdc.md)
 
 ## Event Operations
 
@@ -719,8 +719,8 @@ public class InstrumentRiskApprovalProcessor extends EventProcessor {
 **Requirements the mode shifts onto the handler**:
 
 1. **Idempotency is mandatory.** The blocking call is no longer part of the transaction that acknowledges the message: a failure after it returned but before the tail committed redelivers the event and repeats the call. Guard on state (e.g. the aggregate applies nothing once the decision exists), don't assume once-only.
-2. **The blocking call must time out well inside `DurableQueues` `messageHandlingTimeout`** (`essentials.durable-queues.message-handling-timeout`, 30s by default). Past it the message is reset as stuck and can be redelivered while the first attempt is still blocked.
-3. **Ordering degrades on that timeout** — a stuck-message reset can hand the same `OrderedMessage` key to another consumer thread, so the per-key guarantee holds only while handlers complete inside the timeout. On the shard-owned engine the bound is `leaseTtl` instead (`essentials.shard-owned-queue.lease-ttl`, 30 s): a handler running longer while its instance stops renewing (a GC pause, overload) can have its key started on another instance beside it. The engine WARNs, at most once a minute, when a handler outlasts the lease ([LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md)).
+2. **The blocking call must time out well inside `DurableQueues` `messageHandlingTimeout`** (`essentials.durable-queues.message-handling-timeout`, 30s by default). Past it the message is reset as stuck and can be redelivered while the first attempt is still blocked — on `PostgresqlDurableQueues` and `MongoDurableQueues` with the opt-in claim heartbeat enabled (`setMaxClaimRefreshDuration`, Spring `essentials.durable-queues.max-claim-refresh-duration`; off by default), only past `maxClaimRefreshDuration`, as the heartbeat keeps a running handler's claim alive until then.
+3. **Ordering degrades on that timeout** — a stuck-message reset can hand the same `OrderedMessage` key to another consumer thread, so the per-key guarantee holds only while handlers complete inside the timeout (on `PostgresqlDurableQueues` and `MongoDurableQueues` with the opt-in claim heartbeat enabled: inside `maxClaimRefreshDuration`). On the shard-owned engine the bound is `leaseTtl` instead (`essentials.shard-owned-queue.lease-ttl`, 30 s): a handler running longer while its instance stops renewing (a GC pause, overload) can have its key started on another instance beside it. The engine WARNs, at most once a minute, when a handler outlasts the lease ([LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md)).
 
 Worked example: `market_data/use_cases/risk_approve_instrument` in `examples/essentials-trading-demo`. See also `UnitOfWorkMode` in [LLM-foundation.md](./LLM-foundation.md#blocking-io-in-a-message-handler-unitofworkmode) for handlers dispatched by an `Inbox`/`Outbox` rather than a processor.
 
@@ -1013,7 +1013,10 @@ What "processed" means per processor type:
   implement: transient-gap rows and the middles of wide gaps awaited in memory only - under CDC also one the running
   subscription found itself. An `EventStore` you write that decorates one of them must implement it and forward to
   its delegate, like `forgetGapMiddlesAwaitedInMemory` - `transientGapsReadFrom()` included, or a `CdcEventStore`
-  over it reads the transient gaps a second time (same answer, one extra lookup). Otherwise the check is off (one WARN per processor, logged
+  over it reads the transient gaps a second time (same answer, one extra lookup). Forward both or neither:
+  `transientGapsReadFrom()` may return a gap handler only if `isAwaitedAsGap` reads that handler's transient gaps on
+  every call; otherwise a `CdcEventStore` over it skips them, and `awaitProcessed` can report an event still awaited as
+  a gap as processed. When in doubt, return empty. A decorator that does not implement `AwaitedGapInspector` turns the check off (one WARN per processor, logged
   when it starts and worded "If you call awaitProcessed…"; a `CdcEventStore` over such a store WARNs once too and
   answers fully only while CDC is active), and an event that committed after a later one can be reported processed before its gap fill was
   handled.
@@ -1506,7 +1509,7 @@ eventBus.addAsyncSubscriber(events ->
 ## Event Causation
 
 Every persisted event can record the id of the event that caused it: `PersistedEvent.causedByEventId()`, column
-`caused_by_event_id`. Design: [`docs/design/event-causation.md`](https://github.com/trustworksdk/essentials-project/blob/0.61.0/docs/design/event-causation.md).
+`caused_by_event_id`. Design: [`docs/design/event-causation.md`](https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/design/event-causation.md).
 
 **On by default with the Spring Boot starter.** `essentials.eventstore.causation.enabled=false` turns off everything
 that writes it. Correlation ids are not populated - use trace context (OpenTelemetry) for "what did this request do".
@@ -1728,7 +1731,7 @@ The Spring Boot starter wires exactly that by default (`essentials.eventstore.su
 
 **Gap statistics** (`SubscriptionStatistics.gaps()`, admin API `gaps`): `newTransientGaps`, `resolvedTransientGaps`, `promotedToPermanentGaps`, plus when the last new and last promoted gap happened. Counted on every path that reconciles gaps, CDC backfill included, from the rows the reconciliation actually changed, and only after its unit of work commits. Transient gaps appearing and resolving is normal under concurrent writers; a rising `promotedToPermanentGaps` means global orders this subscriber stopped waiting for. `polling.gapReconciliations` is not a gap count - it is one per poll that ran reconciliation, gap or no gap. A custom `SubscriptionGapHandler` reports its outcome by overriding `reconcileGapsAndReport`; the default reports nothing.
 
-See [README EventStoreSubscriptionObserver](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/postgresql-event-store/README.md#eventstoresubscriptionobserver) for metrics and custom implementations.
+See [README EventStoreSubscriptionObserver](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/postgresql-event-store/README.md#eventstoresubscriptionobserver) for metrics and custom implementations.
 
 ### Schema ownership and notify triggers
 
@@ -1739,9 +1742,31 @@ Every schema-owning class - `SeparateTablePerAggregateTypePersistenceStrategy`, 
 harness ran go through its applier, so in `validate` mode registering an `AggregateType` whose table is not in the
 ledger throws `SchemaValidationException`.
 
-NOTIFY-driven polling wake-up: use `strategy.enableNotifyTriggers(tableName -> listener.listenToNotificationsFor(tableName, EventStreamTableChangeNotification.class))`.
+NOTIFY-driven polling wake-up (without Spring): `var eventStreamTables = EventStreamTableNotificationDuplicationFilter.registerWith(listener);`
+then `strategy.enableNotifyTriggers(eventStreamTables::listenTo)`. The filter collapses each event-stream table's
+notifications to one per listener poll (it needs the listener's `filterDuplicateNotifications=true`, else it only WARNs)
+and leaves every other table's notifications - the durable queues' - alone; without it the listener publishes one bus
+event per appended transaction, and a slow asynchronous subscriber on the bus delays every subscription wake-up.
+Spring wires it for you.
 The `pg_notify` trigger is then part of each table's schema. `enableNotifyTriggerInstallation(NotifyTriggerInstaller)`
 is deprecated - it runs the trigger DDL itself, where `validate`/`emit` cannot see it - and the two exclude each other.
+
+Interruptible wake-up (opt-in, S2): `new NotifyPollingSettings(true, initialDelay, maxDelay, multiplier, true)` (or
+`.withInterruptibleWait(true)`; Spring: `essentials.eventstore.subscription-manager.notify-polling.interruptible-wait=true`)
+makes `NotifyAwareEventStorePollingOptimizer` end the wait between polls when the table's notify epoch moves, instead of
+only shortening the next wait. `max-delay` then caps the query rate of a quiet subscription without being its wake-up
+latency; the latency floor is the shared `MultiTableChangeListener` polling interval (Spring
+`essentials.multi-table-change-listener.polling-interval`, default 50 ms - lowering it runs no SQL, but also changes the
+durable queues' wake-ups). Early wake-ups are capped at one per `initialDelay` per subscription. A custom
+`EventStorePollingOptimizer` can do the same through the default methods `eventStorePollingStarting()` (read what you
+compare against **before** the poll, or a NOTIFY landing mid-poll is lost) and `awaitNextPoll(delayMs)` (default
+`Thread.sleep`; must return within `delayMs` and let an interrupt end it). A **decorating** optimizer (metrics/logging
+wrapper) must forward **both** methods to its delegate: forwarding neither silently makes the wake-up latency the full
+`max-delay`; forwarding only `awaitNextPoll` makes the subscription poll every `initialDelay` for ever. Nothing logs either.
+Lost NOTIFYs: when the listener re-establishes a lost LISTEN connection it publishes `ListenConnectionReestablished` on its
+bus and `NotifyEpochSource` advances every epoch, so every waiting subscription polls once at once (one extra poll each)
+instead of sleeping out `max-delay`. A NOTIFY lost any other way (a bus dropping on overflow) still costs up to `max-delay`,
+so keep `max-delay` an acceptable worst-case latency even with the interruptible wait.
 
 ### IdentifierColumnType
 
@@ -2040,7 +2065,7 @@ Essentials applies naming convention validation as initial defense layer - **NOT
 - Derive from controlled, trusted sources only
 - Validate at application startup
 
-See [README Security](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/postgresql-event-store/README.md#security) for details.
+See [README Security](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/postgresql-event-store/README.md#security) for details.
 
 ### What Validation Does NOT Protect Against
 

@@ -16,6 +16,9 @@ from xml.etree import ElementTree as ET
 # GitHub rejects a step summary above 1 MiB; stay well clear of it.
 MAX_FAILURES_LISTED = 200
 MAX_MESSAGE_CHARS = 300
+# An AssertJ failure puts its .as(...) description on the first line and "expected: ... but was: ..." on the
+# lines after it, so the first line alone hides the values. Keep enough lines for that, but not a stack trace.
+MAX_MESSAGE_LINES = 8
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--type", choices=["surefire", "failsafe"], required=True)
@@ -82,11 +85,17 @@ if failures:
     lines.extend(["### Failed tests", ""])
     for cls, name, message in failures[:MAX_FAILURES_LISTED]:
         lines.append(f"- ❌ {inline_code(f'{cls}.{name}')}")
-        first_line = message.strip().splitlines()[0] if message.strip() else ""
-        if first_line:
-            if len(first_line) > MAX_MESSAGE_CHARS:
-                first_line = first_line[:MAX_MESSAGE_CHARS] + "…"
-            lines.append(f"  - {html.escape(first_line)}")
+        message_lines = [line.rstrip() for line in message.strip().splitlines() if line.strip()]
+        if message_lines:
+            shown = [line if len(line) <= MAX_MESSAGE_CHARS else line[:MAX_MESSAGE_CHARS] + "…"
+                     for line in message_lines[:MAX_MESSAGE_LINES]]
+            if len(message_lines) > MAX_MESSAGE_LINES:
+                shown.append(f"… {len(message_lines) - MAX_MESSAGE_LINES} more line(s)")
+            # A fenced block keeps the message's own line breaks and alignment, and renders it literally,
+            # so it needs no HTML escaping; only a fence inside the message could close it early.
+            lines.append("  ```")
+            lines.extend(f"  {line.replace('```', chr(39) * 3)}" for line in shown)
+            lines.append("  ```")
     if len(failures) > MAX_FAILURES_LISTED:
         lines.append(f"- … and {len(failures) - MAX_FAILURES_LISTED} more "
                      "(see the uploaded JUnit results artifact)")

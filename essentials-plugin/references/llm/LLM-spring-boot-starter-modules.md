@@ -66,7 +66,7 @@ A UnitOfWork opened in one operator and used in another (`flatMap`, `publishOn`,
 
 Package: `dk.trustworks.essentials.components.boot.autoconfigure.postgresql`
 
-See [spring-boot-starter-postgresql README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql/README.md#auto-configured-beans) for full list.
+See [spring-boot-starter-postgresql README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql/README.md#auto-configured-beans) for full list.
 
 **Core Infrastructure:**
 - `Jdbi` - JDBI with PostgresPlugin + TransactionAwareDataSourceProxy
@@ -114,7 +114,7 @@ See [spring-boot-starter-postgresql README](https://github.com/trustworksdk/esse
 
 Package: `dk.trustworks.essentials.components.boot.autoconfigure.mongodb`
 
-See [spring-boot-starter-mongodb README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-mongodb/README.md#auto-configured-beans) for full list.
+See [spring-boot-starter-mongodb README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-mongodb/README.md#auto-configured-beans) for full list.
 
 **Core Infrastructure:**
 - `MongoTransactionManager` - Transaction manager (ReadConcern.SNAPSHOT, WriteConcern.ACKNOWLEDGED)
@@ -134,7 +134,7 @@ See [spring-boot-starter-mongodb README](https://github.com/trustworksdk/essenti
 
 Package: `dk.trustworks.essentials.components.boot.autoconfigure.postgresql.eventstore`
 
-See [spring-boot-starter-postgresql-event-store README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql-event-store/README.md#auto-configured-beans) for full list.
+See [spring-boot-starter-postgresql-event-store README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql-event-store/README.md#auto-configured-beans) for full list.
 
 **Includes:** All PostgreSQL starter beans
 
@@ -215,7 +215,7 @@ public class EssentialsAdminApiAutoConfiguration
 
 ### PostgreSQL Starter
 
-See [spring-boot-starter-postgresql README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql/README.md#configuration-properties) for complete documentation.
+See [spring-boot-starter-postgresql README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql/README.md#configuration-properties) for complete documentation.
 
 #### FencedLock
 
@@ -237,15 +237,18 @@ Prefix: `essentials.durable-queues`
 |----------|---------|-------|
 | `shared-queue-table-name` | `durable_queues` | Table name - see [Security](#security) |
 | `message-handling-timeout` | `30s` | Unacknowledged delivery becomes deliverable again after this |
+| `max-claim-refresh-duration` | unset = off | Claim heartbeat, opt-in: a positive duration (e.g. `5m`, 10 × the default timeout) keeps a running handler's claim alive that long, so a handler slower than `message-handling-timeout` on a live instance is not delivered a second time beside itself. Past it a WARN names the message and it can be taken back. Unset/`0` = off. The queue's `messageHandlingTimeout()` reports max(timeout, this). When on, the heartbeat holds one pool connection of its own: size the pool for running handlers + the change listener + the heartbeat |
 | `use-centralized-message-fetcher` | `true` | Recommended |
 | `centralized-message-fetcher-polling-interval` | `20ms` | Base interval |
 | `centralized-polling-delay-back-off-factor` | `1.5` | Backoff multiplier |
 | `polling-delay-interval-increment-factor` | `0.5` | Legacy (centralized=false) |
 | `max-polling-interval` | `2s` | Max backoff |
+| `ordered-claim-skip-recheck-interval` | `1s` | Classic engine. A queue that holds no ordered message skips the ordered claim on its polls and re-checks the table once per interval. An ordered message queued, retried or resurrected by this node ends the skip at once; one queued or resurrected by another node (or plain SQL) can wait up to one interval longer. `0` disables the skip. Builder: `PostgresqlDurableQueuesBuilder.setOrderedClaimSkipRecheckInterval(Duration)` |
 | `verbose-tracing` | `false` | Include all ops in traces |
 | `tracing-enabled` | `true` | Register `DurableQueuesMicrometerTracingInterceptor` when tracing beans are present |
 | `queue-metrics-enabled` | `true` | Register `DurableQueuesMicrometerInterceptor` when a `MeterRegistry` is present. Not `essentials.metrics.durable-queues.enabled` (execution timing) |
 | `require-active-unit-of-work-for-enqueue` | `false` | `true`: an enqueue (`queueMessage`/`queueMessages`, so `Outbox.sendMessage`, `sendAndDontWait`) outside a `UnitOfWork`/Spring transaction throws `NoActiveUnitOfWorkException`. `false`: it commits on its own and WARNs once per call site, within a budget of 32 innermost application frames with up to 4 callers each. Shard-owned engine reads it too |
+| `change-notification` | `table-trigger` | `after-commit`: no queue-table trigger; one coalesced NOTIFY per queue name after the enqueuing transaction commits, so enqueue commits skip PostgreSQL's notify lock. Enable once every instance is upgraded; loses per-row `QueueTableNotification`s and wake-ups for hand-inserted rows; dropping the trigger is DDL (`validate` needs the emitted script). See [LLM-postgresql-queue.md § After-commit notification](./LLM-postgresql-queue.md#after-commit-notification) |
 
 Removed in 0.60.0, ignored if set (since 0.60.1 an ERROR is logged at startup per key, and the metadata marks them `error`): `transactional-mode` (every queue operation is its own transaction - a `fully-transactional` setup changed semantics, trap `ESS-103`), `use-ordered-unordered-query`, `enable-queue-statistics`, `shared-queue-statistics-table-name`, `enable-queue-statistics-ttl`, `queue-statistics-ttl-duration`. MongoDB starter: `transactional-mode`.
 
@@ -423,7 +426,7 @@ Prefix: `essentials.schema` - what happens to the schema every Essentials compon
 
 ### MongoDB Starter
 
-See [spring-boot-starter-mongodb README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-mongodb/README.md#configuration-properties) for complete documentation.
+See [spring-boot-starter-mongodb README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-mongodb/README.md#configuration-properties) for complete documentation.
 
 #### FencedLock
 
@@ -445,6 +448,7 @@ Prefix: `essentials.durable-queues`
 |----------|---------|-------|
 | `shared-queue-collection-name` | `durable_queues` | Collection name - see [Security](#security) |
 | `message-handling-timeout` | `30s` | Unacknowledged delivery becomes deliverable again after this |
+| `max-claim-refresh-duration` | unset = off | Claim heartbeat, opt-in: a positive duration (e.g. `5m`, 10 × the default timeout) keeps a running handler's claim alive that long, so a handler slower than `message-handling-timeout` on a live instance is not delivered a second time beside itself. Past it a WARN names the message and it can be taken back. Unset/`0` = off. The queue's `messageHandlingTimeout()` reports max(timeout, this) |
 | `polling-delay-interval-increment-factor` | `0.5` | Backoff factor |
 | `max-polling-interval` | `2s` | Max backoff |
 | `verbose-tracing` | `false` | Include all ops in traces |
@@ -458,7 +462,7 @@ Prefix: `essentials.durable-queues`
 
 ### Event Store Starter
 
-See [spring-boot-starter-postgresql-event-store README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql-event-store/README.md#configuration-properties) for complete documentation.
+See [spring-boot-starter-postgresql-event-store README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql-event-store/README.md#configuration-properties) for complete documentation.
 
 **Includes:** All PostgreSQL starter config
 
@@ -480,11 +484,11 @@ Prefix: `essentials.eventstore`
 - `false`: Events published at BeforeCommit/AfterCommit (batch)
 - `true`: Also published immediately after `appendToStream()` (individual)
 
-See [postgresql-event-store: Flush Publishing](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/postgresql-event-store/README.md#flush-publishing)
+See [postgresql-event-store: Flush Publishing](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/postgresql-event-store/README.md#flush-publishing)
 
 #### Gap Handling
 
-Full section: [starter README: Gap Handling](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql-event-store/README.md#gap-handling). Mechanics, gap types: [postgresql-event-store README](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/postgresql-event-store/README.md#gap-handling), [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md#gap-handling). `spring-postgresql-event-store` wires no gap handling.
+Full section: [starter README: Gap Handling](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql-event-store/README.md#gap-handling). Mechanics, gap types: [postgresql-event-store README](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/postgresql-event-store/README.md#gap-handling), [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md#gap-handling). `spring-postgresql-event-store` wires no gap handling.
 
 - `use-event-stream-gap-handler=true` (default): `PostgresqlEventStore` is built on the `EventStreamGapHandler` bean; `false`: on `NoEventStreamGapHandler` (bean still created, CDC beans take it)
 - Default bean `EventStreamGapHandler<SeparateTablePerAggregateEventStreamConfiguration>` is `@ConditionalOnMissingBean`: `PostgresqlEventStreamGapHandler(unitOfWorkFactory, schemaOwnership)` = 60 s transient-gap cache refresh, 120 s permanent-gap threshold, default per-poll selection
@@ -516,7 +520,7 @@ EventStreamGapHandler<SeparateTablePerAggregateEventStreamConfiguration> eventSt
 
 #### CDC
 
-Prefix: `essentials.eventstore.cdc`. **Disabled by default** (`enabled=false`; every CDC bean is gated on `enabled=true`, no `matchIfMissing`): no slot, no publication changes, no tailer, polling as before. Opt in with `essentials.eventstore.cdc.enabled=true`; then `mode=auto` (falls back to polling if CDC cannot start), `delivery-mode=inbox`, `plugin=pgoutput`. All properties carry descriptions and defaults in the starter's `spring-configuration-metadata.json`. Details: [starter README: CDC Configuration](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql-event-store/README.md#cdc-configuration-hybrid-logical-replication), [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md).
+Prefix: `essentials.eventstore.cdc`. **Disabled by default** (`enabled=false`; every CDC bean is gated on `enabled=true`, no `matchIfMissing`): no slot, no publication changes, no tailer, polling as before. Opt in with `essentials.eventstore.cdc.enabled=true`; then `mode=auto` (falls back to polling if CDC cannot start), `delivery-mode=inbox`, `plugin=pgoutput`. All properties carry descriptions and defaults in the starter's `spring-configuration-metadata.json`. Details: [starter README: CDC Configuration](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql-event-store/README.md#cdc-configuration-hybrid-logical-replication), [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md).
 
 #### Event Causation
 
@@ -679,7 +683,7 @@ Classes:
 1. Uses `ObjectId` values (e.g., `random()` uses `ObjectId.get().toString()`)
 2. Used as Map keys (MongoDB stores as `ObjectId` internally)
 
-See [types-springdata-mongo](https://github.com/trustworksdk/essentials-project/blob/0.61.0/types-springdata-mongo/README.md)
+See [types-springdata-mongo](https://github.com/trustworksdk/essentials-project/blob/0.61.1/types-springdata-mongo/README.md)
 
 ### Event Store PersistableEventMapper
 
@@ -894,7 +898,7 @@ Every third-party library above is `provided` upstream, by design - declare each
 - [reactive](./LLM-reactive.md) - LocalEventBus, CommandBus
 
 **README Links:**
-- [PostgreSQL Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql/README.md)
-- [MongoDB Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-mongodb/README.md)
-- [Event Store Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.0/components/spring-boot-starter-postgresql-event-store/README.md)
+- [PostgreSQL Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql/README.md)
+- [MongoDB Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-mongodb/README.md)
+- [Event Store Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql-event-store/README.md)
 - [Admin API](LLM-admin-api.md)

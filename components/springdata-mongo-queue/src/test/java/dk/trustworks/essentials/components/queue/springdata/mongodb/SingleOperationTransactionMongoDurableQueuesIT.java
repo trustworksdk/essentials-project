@@ -65,6 +65,9 @@ class SingleOperationTransactionMongoDurableQueuesIT extends DurableQueuesIT<Mon
                                   .setMongoTemplate(mongoTemplate)
                                   .setJsonSerializer(jsonSerializer)
                                   .setMessageHandlingTimeout(Duration.ofSeconds(5))
+                                  // The claim heartbeat is opt-in: on here, so the timeout test's release() really
+                                  // stands for a dead instance, and the whole suite runs with the heartbeat on
+                                  .setMaxClaimRefreshDuration(Duration.ofSeconds(50))
                                   .build();
     }
 
@@ -128,7 +131,10 @@ class SingleOperationTransactionMongoDurableQueuesIT extends DurableQueuesIT<Mon
         // Confirm the message is marked as being handled
         assertThat(durableQueues.getNextMessageReadyForDelivery(queueName)).isEmpty();
 
-        // When
+        // When the instance holding the claim is gone: this suite turns the claim heartbeat on, so the live instance
+        // keeps the claim alive - stop refreshing it, as a dead instance would
+        assertThat(durableQueues.claimHeartbeat().isTracked(nextMessage.get().getId())).isTrue();
+        durableQueues.claimHeartbeat().release(nextMessage.get().getId());
         Thread.sleep(5500);
         // Confirm the message can be acquired again as it has timed out
         var redeliveredMessage = durableQueues.getNextMessageReadyForDelivery(queueName);

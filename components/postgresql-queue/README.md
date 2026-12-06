@@ -116,7 +116,9 @@ public DurableQueues durableQueues(
 | `unitOfWorkFactory` | Required | Transaction factory |
 | `jsonSerializer` | Default Jackson | Message serialization |
 | `sharedQueueTableName` | `durable_queues` | Database table name |
-| `messageHandlingTimeout` | 30s | Timeout before an unacknowledged message is redelivered |
+| `messageHandlingTimeout` | 30s | Timeout before an unacknowledged message is redelivered (a running handler's message too, unless the claim heartbeat is on) |
+| `maxClaimRefreshDuration` | `null` (off) | Claim heartbeat, opt-in: a positive duration (e.g. 10 × `messageHandlingTimeout`) keeps a running handler's claim alive that long, so a handler slower than the timeout is not delivered a second time beside itself. When on, the heartbeat holds one pool connection of its own from `start()` to `stop()`: size the pool for running handlers + the change listener + the heartbeat. Spring: `essentials.durable-queues.max-claim-refresh-duration` |
+| `changeNotification` | `TABLE_TRIGGER` | How other instances' consumers are woken. `AFTER_COMMIT` (opt-in) drops the queue-table trigger and sends one coalesced `NOTIFY` per queue after the enqueuing transaction commits; enable it only once every instance sharing the table is upgraded. Spring: `essentials.durable-queues.change-notification` |
 | `useCentralizedMessageFetcher` | `true` | Polling mechanism |
 | `centralizedMessageFetcherPollingInterval` | 20ms | Polling interval |
 
@@ -142,6 +144,25 @@ message back for redelivery - a plain hand-back, not a handler failure, so it is
 reaches only a handler run in the queue's own unit of work: a boundary-owning handler keeps whatever it committed
 before returning and is still handed back, so it must be idempotent across a partial run. A crash before the commit
 still redelivers, so handlers should stay idempotent.
+
+### Connection pool size in services that only consume queues
+
+HikariCP's `minimumIdle` defaults to `maximumPoolSize`, so a pool keeps every connection open even while its queues
+are idle. A service that only consumes queues is idle most of the time, and across its instances those open
+connections add up against PostgreSQL's `max_connections`. Essentials changes no HikariCP default. For such a service,
+consider a lower `minimumIdle`, for example in Spring Boot:
+
+```properties
+spring.datasource.hikari.maximum-pool-size=10
+spring.datasource.hikari.minimum-idle=2
+```
+
+HikariCP then closes connections above `minimumIdle` once they have been idle for `idleTimeout` (10 minutes by
+default; it applies only when `minimumIdle` is below `maximumPoolSize`). The cost is a new connection, and its
+handshake, when a burst arrives after an idle period. Keep `minimumIdle` at least 1 above the connections the
+application holds permanently: the LISTEN connection of the `MultiTableChangeListener` the Spring Boot starter creates is
+borrowed from the same pool and held for as long as the application runs. For connections held by handlers that wait on
+other systems, see [`LLM-postgresql-queue.md`](../../LLM/LLM-postgresql-queue.md).
 
 ## Polling Mechanisms
 

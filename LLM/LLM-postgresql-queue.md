@@ -99,13 +99,19 @@ Created via `PostgresqlDurableQueues.builder()`.
 | `unitOfWorkFactory` | `HandleAwareUnitOfWorkFactory` | **Required** | JDBI transaction factory |
 | `jsonSerializer` | `JSONSerializer` | Jackson | Message serialization |
 | `sharedQueueTableName` | `String` | `durable_queues` | ⚠️ SQL injection risk - validate! |
-| `messageHandlingTimeout` | `Duration` | 30s | Stuck message timeout |
+| `messageHandlingTimeout` | `Duration` | 30s | Stuck message timeout: a claim older than this is taken back - also a live handler's, unless the claim heartbeat is on. With it on, a live instance refreshes its running handlers' claims (every timeout/3, one batched UPDATE, only for handlers in flight that long), so only a dead instance's or a capped handler's claim ages out |
+| `maxClaimRefreshDuration` | `Duration` | `null` = off | Claim heartbeat, **opt-in**: a positive duration (e.g. 10 × `messageHandlingTimeout`, `DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER`) is how long it keeps a running handler's claim alive; past it a WARN is logged and the message can be redelivered beside the handler. `null`/`Duration.ZERO` = no heartbeat: a handler slower than the timeout gets its message delivered a second time beside it. `messageHandlingTimeout()` returns max(timeout, this). Spring: `essentials.durable-queues.max-claim-refresh-duration` |
 | `useCentralizedMessageFetcher` | `boolean` | `true` | Centralized vs per-consumer |
 | `centralizedMessageFetcherPollingInterval` | `Duration` | 20ms | Polling interval |
 | `queuePollingOptimizerFactory` | `Function<ConsumeFromQueue,QueuePollingOptimizer>` | null | For `DefaultDurableQueueConsumer` |
 | `centralizedQueuePollingOptimizerFactory` | `Function<QueueName,QueuePollingOptimizer>` | `CentralizedQueuePollingOptimizer` (interval, ×1.5, 2 s cap) | For `CentralizedMessageFetcher`; only used with a listener |
 | `multiTableChangeListener` | `MultiTableChangeListener` | created by `build()` | LISTEN/NOTIFY support |
 | `createMultiTableChangeListener` | `boolean` | `true` | `false`: no listener and no backoff, as before 0.60.1 |
+| `changeNotification` | `QueueChangeNotification` | `TABLE_TRIGGER` | How other instances' consumers are woken; `AFTER_COMMIT` is opt-in - see [After-commit notification](#after-commit-notification). No effect without a listener |
+
+Pool sizing (PostgreSQL): with the heartbeat on, it takes one connection from the `UnitOfWorkFactory`'s pool at `start()` and holds it (autocommit) until `stop()`, so a refresh never waits behind the handlers it protects; a failed refresh gives it back and the next heartbeat takes a new one. Size the pool for the running handlers (each holds a connection while it runs) + the `MultiTableChangeListener`'s connection (when on the same pool) + the heartbeat's + the rest of the application.
+
+Timing margin of the heartbeat: a claim is due once it has gone timeout/3 without a write, and the heartbeat runs every timeout/3, so the worst-case gap between two writes of a claim is about 2/3 of the timeout plus the refresh duration. The last third must absorb a slow or failed refresh (WARN once per run of failures), scheduling delay and clock skew between instances (the writer stamps the delivery timestamp from its clock, the resetting instance compares with its own) - keep clocks synchronised well within timeout/3.
 
 ## Transactions
 
@@ -137,6 +143,13 @@ unacknowledged. The rollback reaches only a handler run in the queue's own unit 
 keeps whatever it committed before returning and is still handed back, so the redelivery runs it again on top of its
 own partial writes - it must be idempotent across a partial run. A crash before the commit still redelivers, so
 handlers should stay idempotent.
+
+`purgeQueue` is the operation that opens no transaction of its own. Outside a caller's `UnitOfWork` it deletes in
+chunks of `DEFAULT_PURGE_QUEUE_CHUNK_SIZE` (1000) rows, one transaction each, and only messages queued before it
+started - it is not all-or-nothing: a failure part-way leaves the chunks already deleted gone. Inside a caller's
+`UnitOfWork` it is one atomic `DELETE` that commits or rolls back with the caller. The stuck-message reset likewise
+takes back at most `DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE` (1000) messages per run (`FOR UPDATE SKIP LOCKED`, so a
+row another transaction holds is skipped, not waited for); a larger backlog is taken back over the following runs.
 
 An enqueue **outside** any `UnitOfWork` or Spring transaction commits on its own and is not undone by a later
 rollback of the caller's work - e.g. `Outbox.sendMessage` called before the business transaction starts. The first
@@ -286,6 +299,19 @@ var durableQueues = PostgresqlDurableQueues.builder()
     .setMultiTableChangeListener(multiTableChangeListener)
     .build();
 ```
+
+### After-commit notification
+
+`setChangeNotification(QueueChangeNotification.AFTER_COMMIT)` (Spring Boot: `essentials.durable-queues.change-notification=after-commit`, default `table-trigger`) replaces the per-row `INSERT OR UPDATE` trigger on the queue table. After a transaction that queued a deliverable message commits (`queueMessage(s)`, `retryMessage`, `releaseUndeliveredMessage`, `resurrectDeadLetterMessage`), the queue name goes to one background thread per `PostgresqlDurableQueues`, which sends one `pg_notify` per queue name for everything queued since its last send, in one statement outside any caller's transaction, on the same channel and with a payload (`table_name`, `sql_operation`=`INSERT`, `queue_name`, `added_ts`) that older releases' consumers accept. Failed sends are logged and dropped; polling stays the source of truth. Consumers in the same JVM were already woken after commit without NOTIFY, in both modes.
+
+Why: with the trigger, every enqueuing transaction takes PostgreSQL's global notify lock while it commits. With many small concurrent enqueue transactions (the outbox shape) that lock dominated: 8 one-message producers spent ~65 % of active backend time waiting on it, and `AFTER_COMMIT` removed the wait and doubled throughput. Batched enqueues (many messages per transaction) gain little.
+
+| Before enabling | |
+|---|---|
+| Every instance sharing the table runs a release with this option, and is configured `after-commit` | An older instance, or one left at `table-trigger`, re-installs the trigger when it starts: costs the lock again and consumers are notified twice, breaks nothing. Older consumers are woken by the new payload. An `AFTER_COMMIT` instance looks the trigger up at start and every 5 minutes (on its notifier thread) and WARNs once each time it finds it back |
+| Nothing relies on per-row `QueueTableNotification`s on the listener's event bus | `AFTER_COMMIT` publishes one per queue name per send; claims, acknowledgements, dead letters and delayed messages are not announced |
+| Nothing inserts queue rows with hand-written SQL and expects a prompt wake-up | Such rows are found by polling only (up to the backoff cap, `max-polling-interval`, 2 s by default) |
+| `essentials.schema.mode` | The trigger and its function are dropped by a schema change (`change-notification-trigger-removal`), so in `validate` startup fails until the emitted script has been run; `create` drops them on start. Switching back to `TABLE_TRIGGER` re-installs them |
 
 ## Database Schema
 
@@ -542,6 +568,25 @@ handlers then queue on the pool. Two remedies, in order of preference:
 A successful handler's transaction always ends with the acknowledgement (since 0.60.1), so it needs a connection
 at some point; laziness only shortens how long it is held.
 
+### Idle connections in services that only consume queues
+
+HikariCP's `minimumIdle` defaults to `maximumPoolSize`, so the pool keeps every connection open while the queues are
+idle; across a queue-only service's instances that adds up against PostgreSQL's `max_connections`. Essentials changes
+no pool default. For such a service set a lower `minimumIdle` (`spring.datasource.hikari.minimum-idle=2`): HikariCP
+closes connections above it after `idleTimeout` (10 minutes by default; only applies when `minimumIdle` <
+`maximumPoolSize`). Cost: a new connection, with its handshake, when a burst follows an idle period. Keep it at least 1
+above the connections held permanently - the Spring Boot starter's `MultiTableChangeListener` holds one LISTEN
+connection from the same pool for the application's lifetime.
+
+### A stalled connection holds a poll
+
+Queue statements run with no timeout of their own: a fetch on a connection whose socket stalled (a half-open TCP
+connection after a network failure, say) waits for as long as the driver does, and the consumer's poll waits with it.
+pgjdbc waits forever by default. Set the driver's socket timeout, well above the longest statement the application
+runs, for example `jdbc:postgresql://host/db?socketTimeout=60` (seconds), or in Spring Boot
+`spring.datasource.hikari.data-source-properties.socketTimeout=60`. It bounds every statement on the pool, not only
+the queue's.
+
 ### Ordered queues whose backlog sits on few keys
 
 The ordered claim takes each key's head: its lowest `key_order`, which blocks the rest of the key. The default
@@ -557,6 +602,28 @@ as faster, so a slow round trip to the database does not make a queue alternate.
 re-measures the other one now and then. Both statements claim the same messages. A claim that tries the other
 statement runs under a transaction-local `statement_timeout` of the claim that caused the switch (at least the slow
 threshold), and is cancelled when it runs past it: on stale statistics (below) the head scan took 41 s at 20 000 keys.
+
+### Queues that hold no ordered message
+
+Every poll runs the ordered claim before the unordered one. On a queue that never receives an `OrderedMessage` that
+claim always returns nothing and costs one database round trip per poll. So, when an ordered claim finds nothing, the
+queue checks whether it holds any keyed message outside the dead letter queue (keyed messages being delivered or
+waiting for a retry count). If it holds none, later polls leave the ordered claim out until either:
+
+- this node commits a transaction that queues, retries or resurrects an ordered message on the queue - the skip ends
+  at once and the next poll claims it; or
+- the re-check interval passes - the next poll checks the table again.
+
+The interval is `setOrderedClaimSkipRecheckInterval(Duration)` on `PostgresqlDurableQueuesBuilder` (Spring Boot:
+`essentials.durable-queues.ordered-claim-skip-recheck-interval`), default 1 second; `Duration.ZERO` disables the skip.
+It bounds the extra wait of an ordered message that **another node** (or plain SQL) queues or resurrects on a queue
+that held none: the table-change notification carries no key, so this node only learns of it at the next re-check,
+and the message can be delivered up to one interval later than before. Lower the interval, or set it to zero, when
+that delay matters more than the saved round trip. The check uses `idx_<table>_ordered_msg` on
+`(queue_name, key, key_order)` and filters out dead letters row by row, so on a queue holding many ordered dead-letter
+messages and no live ones it reads all of those rows - at most once per interval, where the ordered claim it replaces
+filtered the same rows on every poll. Applies to both the centralized message fetcher and per-consumer
+polling (`useCentralizedMessageFetcher(false)`).
 
 ## Security
 
@@ -604,6 +671,7 @@ See [README Security](../components/postgresql-queue/README.md#security) for ful
 | Assuming exactly-once because the handler's writes and the acknowledgement commit together | Non-idempotent handler | Idempotent handler - a crash before the commit still redelivers |
 | SQL injection via table name | `.setSharedQueueTableName(request.getParameter("table"))` | `.setSharedQueueTableName("message_queue")` |
 | Traditional-consumer optimizer without listener (ignored) | `.setUseCentralizedMessageFetcher(false).setQueuePollingOptimizerFactory(...)` alone | Add `.setMultiTableChangeListener(...)`, or use the centralized fetcher, whose optimizer works without one |
+| `AFTER_COMMIT` change notification while older instances still share the table, or with code that reads per-row `QueueTableNotification`s | `.setChangeNotification(QueueChangeNotification.AFTER_COMMIT)` mid rolling upgrade | Upgrade every instance first; keep `TABLE_TRIGGER` while anything needs per-row notifications |
 | Aggressive polling without optimization | `.setCentralizedMessageFetcherPollingInterval(Duration.ofMillis(1))` | Add optimizer + reasonable interval |
 
 ## Integration

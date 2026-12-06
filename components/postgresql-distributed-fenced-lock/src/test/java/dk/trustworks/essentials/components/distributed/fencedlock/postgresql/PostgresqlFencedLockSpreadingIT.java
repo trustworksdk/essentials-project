@@ -46,6 +46,11 @@ class PostgresqlFencedLockSpreadingIT {
     private static final Duration LOCK_TIME_OUT              = Duration.ofSeconds(3);
     private static final Duration LOCK_CONFIRMATION_INTERVAL = Duration.ofMillis(500);
     private static final Duration REBALANCE_INTERVAL         = Duration.ofMillis(500);
+    /**
+     * Of the {@link #LOCKS} lock names, how many have node2 as preferred owner when node1 and node2 are the members
+     * (rendezvous hashing, see {@link LockSpreading})
+     */
+    private static final int      LOCKS_PREFERRED_BY_NODE2   = 15;
 
     @Container
     private static final PostgreSQLContainer postgreSQLContainer = EssentialsTestContainers.postgres("lock-db");
@@ -132,45 +137,31 @@ class PostgresqlFencedLockSpreadingIT {
 
     @Test
     void a_lock_whose_preferred_owner_never_takes_it_is_taken_back_and_not_released_again_while_the_membership_stands() {
-        var first = startManager(1, true);
-        startManager(2, true); // a member that never asks for the locks
+        // node1 takes every lock while it is the only member, so it holds all the locks node2 will prefer without having
+        // taken any of them through the grace (a lock taken through the grace counts as one its preferred owner did not
+        // take, and is not released). Started together instead, which locks node1 releases would depend on whether its
+        // first acquire ticks ran before its first membership read expired - anything from none to all of them
+        var first    = startManager(1, true);
         var releases = new ConcurrentHashMap<String, List<Long>>();
         acquireAllLocksAsync(first, lock -> releases.computeIfAbsent(lock.getName().toString(), name -> new CopyOnWriteArrayList<>()).add(System.nanoTime()));
         Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> holders.size() == LOCKS);
+        assertThat(locksHeldBy()).as("locks held while only node1 runs").containsOnlyKeys("node1");
 
-        // A lock manager releases at most one lock per rebalance interval, and only on that lock's own acquire tick, so
-        // the releases come 1-2 intervals apart (15 locks prefer node2 here: 8-15 s), and each lock comes back only after
-        // the grace plus up to one more tick. Wait for that to finish rather than for a fixed time: a fixed window raced
-        // the last take-back under build load
         var startedAt = System.nanoTime();
-        Awaitility.await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(100))
-                  .until(() -> holders.size() == LOCKS && !releases.isEmpty() && noReleaseWithin(releases, SETTLED_AFTER));
-        var converged = Duration.ofNanos(System.nanoTime() - startedAt);
-        var releasesWhenSettled = releaseCount(releases);
+        startManager(2, true); // a member that never asks for the locks
 
-        // The membership stands: a lock taken back from its preferred owner is not released to it again
-        sleep(NOT_RELEASED_AGAIN_WINDOW);
-        assertThat(releaseCount(releases)).as("releases after every lock was taken back").isEqualTo(releasesWhenSettled);
-        assertThat(holders).as("locks held after the window").hasSize(LOCKS);
+        // node1 releases each lock node2 prefers once - one per rebalance interval, so this takes at least
+        // LOCKS_PREFERRED_BY_NODE2 intervals, longer when the acquire ticks run late - and takes each back after the grace
+        Awaitility.await().atMost(Duration.ofSeconds(30))
+                  .until(() -> releases.size() == LOCKS_PREFERRED_BY_NODE2 && holders.size() == LOCKS);
+        // ... and does not release any of them again while the membership stands: a lock not held back would be released
+        // again at the next rebalance slot, at most an interval and an acquire tick away
+        Awaitility.await().during(REBALANCE_INTERVAL.multipliedBy(3)).atMost(Duration.ofSeconds(10))
+                  .until(() -> holders.size() == LOCKS && releaseCount(releases) == LOCKS_PREFERRED_BY_NODE2);
         assertThat(locksHeldBy()).containsOnlyKeys("node1");
-        assertThat(releases).as("node1 released some locks to node2, their preferred owner").isNotEmpty();
         releases.forEach((lock, at) -> assertThat(at).as("releases of %s to a preferred owner that never takes it", lock).hasSize(1));
-        System.out.printf("%nReleases of locks nobody else takes: %d releases of %d locks, all taken back after %d ms%n%n",
-                          releasesWhenSettled, releases.size(), converged.toMillis());
-    }
-
-    /**
-     * Longer than the widest gap between two rebalance releases (two intervals) plus a take-back (grace plus a tick)
-     */
-    private static final Duration SETTLED_AFTER             = REBALANCE_INTERVAL.multipliedBy(6);
-    /**
-     * Without the suppression a taken-back lock would be released again within an interval or two of the take-back
-     */
-    private static final Duration NOT_RELEASED_AGAIN_WINDOW = REBALANCE_INTERVAL.multipliedBy(6);
-
-    private static boolean noReleaseWithin(Map<String, List<Long>> releases, Duration quiet) {
-        var latest = releases.values().stream().flatMap(List::stream).mapToLong(Long::longValue).max().orElseThrow();
-        return System.nanoTime() - latest >= quiet.toNanos();
+        System.out.printf("%nReleases of locks nobody else takes, %d ms after node2 joined: %d releases of %d locks%n%n",
+                          Duration.ofNanos(System.nanoTime() - startedAt).toMillis(), releaseCount(releases), releases.size());
     }
 
     private static int releaseCount(Map<String, List<Long>> releases) {

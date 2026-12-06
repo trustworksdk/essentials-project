@@ -21,7 +21,7 @@ Related documents:
 | Document | Relevance |
 |---|---|
 | `marten-event-store-design.md` (removed 2026-11-15, in git history) | Marten's append path, high-water mark, daemon, progress-in-transaction and fetch plans. The source of §5, §7, §8, §10 and §14 |
-| [`subscription-improvements.md`](../plans/subscription-improvements.md) | S1 (NOTIFY-reset backoff, shipped), S2 (interruptible wake-up, never built), S5/S6 (resume-point saves and the reposition epoch) |
+| [`subscription-improvements.md`](./subscription-improvements.md) | S1 (NOTIFY-reset backoff, shipped), S2 (interruptible wake-up, implemented 2026-11-27, opt-in), S5/S6 (resume-point saves and the reposition epoch) |
 | [`durable-queue-shard-owned.md`](../design/durable-queue-shard-owned.md) | The engine whose lessons this borrows: cursor, holes, wake-up tiers, leases, fencing |
 | [`durable-queue-ordered-routing-design.md`](../design/durable-queue-ordered-routing-design.md) §3 | The safe watermark, which is the core mechanism proposed here |
 | [`archive/durable-queue-design-history.md`](durable-queue-design-history.md) §9 | The defect log. Most of its entries have an equivalent hazard in this design |

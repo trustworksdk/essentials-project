@@ -52,6 +52,11 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  */
 final class ShardOwner implements LeasedOwner {
     private static final Logger log = LoggerFactory.getLogger(ShardOwner.class);
+    /**
+     * The {@code readStartedNanos} of a row {@link #deliver} is given from memory - a local hand-off or a retry - rather
+     * than from a read: no failure recorded since can make it stale.
+     */
+    private static final long   NOT_READ = Long.MAX_VALUE;
 
     private final    ShardOwnedStorage                            storage;
     private final    int                                          shard;
@@ -170,6 +175,18 @@ final class ShardOwner implements LeasedOwner {
      * failure write) or dead-lettered by the charge while its handler schedules a retry of it.
      */
     private final Set<Long>                returnedFromHandler = new HashSet<>();
+    /**
+     * When each message whose handler recorded a failure - a retry, a requested redelivery or the dead-letter move - left
+     * its in-flight slot, by {@code System.nanoTime()}, taken once that write had returned. A read on the pump thread
+     * whose statement started before then may hold the row as it was before the write: still visible, still in the table.
+     * Its handler has left the slot, so nothing else in memory says the row was just delivered, and {@link #deliver}
+     * refuses it from such a read. Delivered, it went to the handler again: the backoff skipped, or, after its dead letter,
+     * counted from 0 because the row was gone. The memory retry and the row's {@code visible_at} come due together, so a
+     * pass that dispatched the retry and then swept from the head hit it. Only reads need this: an acknowledgement flush
+     * runs on the pump thread, between them. Pruned on every pass - as it begins to read, or as it returns early on a
+     * saturated dispatch or after local hand-offs: an older entry can refuse nothing.
+     */
+    private final Map<Long, Long>          failureRecordedAtNanos = new HashMap<>();
     /**
      * Handled and awaiting the next ack flush.
      */
@@ -441,13 +458,16 @@ final class ShardOwner implements LeasedOwner {
         // it. The charge above is the only count it has; once that reaches the policy's limit it is parked here.
         for (var seq : storage.exhaustedAfterTakeover(connection, ShardOwnedSchema.UNORDERED_TABLE, shard,
                                                        redeliveryPolicy.maxAttempts())) {
-            if (storage.moveToDeadLetterIfOwned(connection, ShardOwnedSchema.UNORDERED_TABLE, "unordered", shard, seq,
-                                                ShardOwnedStorage.EXHAUSTED_BY_TAKEOVERS, instanceId, fence)) {
+            var storedError = storage.moveExhaustedByTakeoversToDeadLetterIfOwned(connection, ShardOwnedSchema.UNORDERED_TABLE, "unordered", shard, seq,
+                                                                                     instanceId, fence);
+            if (storedError != null) {
                 // Counted before the observer is told: the move has committed, so an observer that throws must not take
                 // the count with it - no later pass finds the row to move again.
                 metrics.deadLettered.increment();
+                // The cause carries what the dead letter stores: the row's last recorded failure when it kept one,
+                // EXHAUSTED_BY_TAKEOVERS otherwise
                 metrics.observer().deadLettered(new MessageId(MessageId.Lane.UNORDERED, shard, seq),
-                                                redeliveryPolicy.maxAttempts(), new IllegalStateException(ShardOwnedStorage.EXHAUSTED_BY_TAKEOVERS));
+                                                redeliveryPolicy.maxAttempts(), new IllegalStateException(storedError));
             }
         }
         exhaustionPending = false;
@@ -568,7 +588,9 @@ final class ShardOwner implements LeasedOwner {
         // Nothing useful to read with no budget to dispatch into: the rows would only be re-read.
         // Acknowledgements still have to go out, or the shard would never retire what it finished.
         if (dispatch.saturated()) {
-            maybeFlush(connection, System.nanoTime());
+            var now = System.nanoTime();
+            pruneFailureRecords(now);
+            maybeFlush(connection, now);
             return 0;
         }
         var delivered = 0;
@@ -581,7 +603,7 @@ final class ShardOwner implements LeasedOwner {
             synchronized (stateLock) {
                 cursor = Math.max(cursor, handed.seq());
             }
-            if (deliver(handed)) {
+            if (deliver(handed, NOT_READ)) {
                 delivered++;
             }
         }
@@ -591,12 +613,17 @@ final class ShardOwner implements LeasedOwner {
         // of what the tier is for. When local work was found, process it and come back.
         if (delivered > 0) {
             metrics.readsSkippedByHandoff.increment();
+            pruneFailureRecords(System.nanoTime());
             return delivered;
         }
 
         long readFrom;
+        var  readStartedNanos = System.nanoTime();
         synchronized (stateLock) {
             readFrom = cursor;
+            if (!failureRecordedAtNanos.isEmpty()) {
+                failureRecordedAtNanos.values().removeIf(recordedAt -> recordedAt < readStartedNanos);
+            }
         }
         // Not much more than can be dispatched. Rows past the free permits are not dispatched and the cursor does not
         // move past them, so they are read again next time: reading readBatchSize (500) rows carried 24 rows - payloads
@@ -629,7 +656,7 @@ final class ShardOwner implements LeasedOwner {
                 cursor = Math.max(cursor, row.seq());
                 deliveredAheadOfCursor.headSet(cursor, true).clear();
             }
-            if (deliver(row)) {
+            if (deliver(row, readStartedNanos)) {
                 delivered++;
             }
         }
@@ -649,6 +676,19 @@ final class ShardOwner implements LeasedOwner {
         maybeFlush(connection, now);
         adjustSweepBackoff(delivered, sweptThisPass);
         return delivered;
+    }
+
+    /**
+     * Drop the {@link #failureRecordedAtNanos} entries recorded before {@code nowNanos}: every later read starts after
+     * it, so they can refuse nothing. For the passes that return before the cursor read, which prunes on its own - without
+     * this, a shard kept saturated or fed by hand-offs while its handlers fail kept one entry per failure
+     */
+    private void pruneFailureRecords(long nowNanos) {
+        synchronized (stateLock) {
+            if (!failureRecordedAtNanos.isEmpty()) {
+                failureRecordedAtNanos.values().removeIf(recordedAt -> recordedAt < nowNanos);
+            }
+        }
     }
 
     /**
@@ -691,7 +731,8 @@ final class ShardOwner implements LeasedOwner {
         synchronized (stateLock) {
             candidates = pendingHoles.keySet().stream().limit(settings.maxHolesPerChase()).toList();
         }
-        var found = storage.readSpecific(connection, shard, candidates);
+        var readStartedNanos = System.nanoTime();
+        var found            = storage.readSpecific(connection, shard, candidates);
         metrics.holeChaseQueries.increment();
 
         var delivered = 0;
@@ -707,7 +748,7 @@ final class ShardOwner implements LeasedOwner {
                 metrics.holeResolutionNanos.add(System.nanoTime() - missedAt);
                 metrics.holesResolved.increment();
             }
-            if (deliver(row)) {
+            if (deliver(row, readStartedNanos)) {
                 delivered++;
             }
         }
@@ -734,6 +775,7 @@ final class ShardOwner implements LeasedOwner {
      * still gets delivered without any of it being tracked durably.
      */
     private int sweepFromHead(Connection connection) throws SQLException {
+        var readStartedNanos = System.nanoTime();
         var rows = storage.sweepFromHead(connection, shard, settings.readBatchSize(), fence,
                                          settings.holeExpiry().toMillis());
         metrics.headSweeps.increment();
@@ -746,7 +788,7 @@ final class ShardOwner implements LeasedOwner {
             if (!dispatch.tryAcquire()) {
                 break;
             }
-            if (deliver(row)) {
+            if (deliver(row, readStartedNanos)) {
                 metrics.sweepRecoveries.increment();
                 delivered++;
             }
@@ -771,13 +813,25 @@ final class ShardOwner implements LeasedOwner {
      * pump serves. That is a real cost, and the honest one to pay for now: it is bounded and tunable
      * through {@link ShardOwnerSettings#pumpThreads}, whereas the alternative was an engine whose
      * tests passed while the mechanism underneath them had stopped working.
+     *
+     * @param readStartedNanos when the read that returned {@code row} started, by {@code System.nanoTime()}, or
+     *                         {@link #NOT_READ} for a row that came from memory (a hand-off, a retry): a row read before
+     *                         its handler recorded a failure is refused ({@link #failureRecordedAtNanos})
      */
-    private boolean deliver(ShardOwnedStorage.Row row) {
+    private boolean deliver(ShardOwnedStorage.Row row, long readStartedNanos) {
         synchronized (stateLock) {
             if (inFlight.containsKey(row.seq()) || pendingAcks.contains(row.seq())) {
                 // Already ours. Hand the permit back — it was taken speculatively by the caller.
                 dispatch.release();
                 return false;
+            }
+            if (!failureRecordedAtNanos.isEmpty()) {
+                var failureRecordedAt = failureRecordedAtNanos.get(row.seq());
+                if (failureRecordedAt != null && failureRecordedAt >= readStartedNanos) {
+                    // Read as it was before its handler's failure write: that write moved it, its retry is in memory
+                    dispatch.release();
+                    return false;
+                }
             }
             inFlight.put(row.seq(), nanoTime.getAsLong());
             if (row.seq() > cursor) {
@@ -804,6 +858,7 @@ final class ShardOwner implements LeasedOwner {
     private void runHandler(ShardOwnedStorage.Row row) {
         var handled      = false;
         var interrupted  = false;
+        var failed       = false;
         var startedNanos = System.nanoTime();
         try {
             try {
@@ -835,7 +890,10 @@ final class ShardOwner implements LeasedOwner {
                 // Inside the in-flight slot, deliberately. Releasing the slot first let the pump
                 // re-read and re-deliver the row before its failure had been recorded, so the message
                 // burned two attempts for one failure and was dead-lettered where the policy said
-                // retry. It cost exactly one message of forty, every run.
+                // retry. It cost exactly one message of forty, every run. Staying in the slot is not enough
+                // on its own: a read whose snapshot predates the write still returns the row after the slot is
+                // left, which failureRecordedAtNanos covers.
+                failed = true;
                 onFailure(row, e);
             }
             if (handled) {
@@ -864,6 +922,9 @@ final class ShardOwner implements LeasedOwner {
                 returnedFromHandler.remove(row.seq());
                 if (handled) {
                     pendingAcks.add(row.seq());
+                }
+                if (failed) {
+                    failureRecordedAtNanos.put(row.seq(), System.nanoTime());
                 }
             }
             if (handled) {
@@ -1017,7 +1078,7 @@ final class ShardOwner implements LeasedOwner {
         }
         var delay = redeliveryPolicy.delayAfter(attempts);
         if (!storage.scheduleRetryIfOwned(connection, ShardOwnedSchema.UNORDERED_TABLE, shard, row.seq(), attempts,
-                                          delay.toMillis(), instanceId, fence)
+                                          delay.toMillis(), instanceId, fence, DeliveryErrorText.describe(cause))
                 && leaseLost("retry")) {
             // The successor redelivers it; scheduling it here as well would deliver it twice
             synchronized (stateLock) {
@@ -1087,7 +1148,7 @@ final class ShardOwner implements LeasedOwner {
                 retry = retrySchedule.poll();
             }
             metrics.retriesDispatched.increment();
-            if (deliver(retry.row())) {
+            if (deliver(retry.row(), NOT_READ)) {
                 delivered++;
             }
         }

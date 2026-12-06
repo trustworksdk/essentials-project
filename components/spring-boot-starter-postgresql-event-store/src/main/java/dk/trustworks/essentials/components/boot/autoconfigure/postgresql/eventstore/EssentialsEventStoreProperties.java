@@ -523,7 +523,7 @@ public class EssentialsEventStoreProperties {
          * {@code EventStorePollingOptimizer} so subscribers ramp their poll cadence to
          * the configured cap on quiet systems but wake immediately on writes.
          * <p>
-         * See {@code subscription-improvements.md} (S1) for the full design including
+         * See {@code docs/archive/subscription-improvements.md} (S1) for the full design including
          * trade-offs vs CDC INBOX, the operator decision tree, and the phase-2 path to
          * sub-10 ms reactive wake-up.
          */
@@ -885,6 +885,20 @@ public class EssentialsEventStoreProperties {
          */
         private double   backoffMultiplier  = 2.0d;
 
+        /**
+         * S2 interruptible wake-up. {@code false} (default) keeps the Phase 1 behaviour: a NOTIFY only shortens the
+         * next wait, so on a quiet system the wake-up latency is up to {@code max-delay}. {@code true}: a NOTIFY ends the
+         * wait between two polls at once, so {@code max-delay} bounds the query rate of a quiet subscription without
+         * also being its wake-up latency, and a larger {@code max-delay} can be used. Early wake-ups are coalesced to at
+         * most one per {@code initial-delay} per subscription. The wake-up latency is then bounded by
+         * {@code essentials.multi-table-change-listener.polling-interval} (default 50 ms), the interval at which the
+         * shared listener reads NOTIFYs; lowering it runs no extra SQL. When the listener re-establishes a lost LISTEN
+         * connection, every waiting subscription polls at once, so the NOTIFYs lost meanwhile cost one extra poll, not
+         * {@code max-delay}. A NOTIFY lost any other way (a bus dropping on overflow) still costs up to {@code max-delay},
+         * so keep it an acceptable worst-case latency. Only applies when {@code enabled=true}.
+         */
+        private boolean  interruptibleWait  = false;
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -915,6 +929,14 @@ public class EssentialsEventStoreProperties {
 
         public void setBackoffMultiplier(double backoffMultiplier) {
             this.backoffMultiplier = backoffMultiplier;
+        }
+
+        public boolean isInterruptibleWait() {
+            return interruptibleWait;
+        }
+
+        public void setInterruptibleWait(boolean interruptibleWait) {
+            this.interruptibleWait = interruptibleWait;
         }
     }
 

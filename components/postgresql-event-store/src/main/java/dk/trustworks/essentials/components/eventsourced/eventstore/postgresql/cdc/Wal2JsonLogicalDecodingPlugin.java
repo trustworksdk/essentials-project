@@ -29,11 +29,7 @@ import org.jdbi.v3.core.Handle;
 import org.slf4j.*;
 
 import java.nio.charset.StandardCharsets;
-import java.util.List;
-import java.util.Map;
-import java.util.Arrays;
-import java.util.Optional;
-import java.util.Set;
+import java.util.*;
 import java.util.function.Supplier;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -82,19 +78,29 @@ public final class Wal2JsonLogicalDecodingPlugin implements LogicalDecodingPlugi
 
     /**
      * @param outputPluginLibraries the server's {@code output_plugin_libraries}, empty on a server without the setting
-     * @return why wal2json cannot be used - naming the allow-list when it leaves wal2json out
+     * @return why wal2json cannot be used - naming the allow-list when it leaves wal2json out. An empty setting is named as
+     * such without claiming it is the cause, and both suggested fixes are built from the same trimmed, non-empty library names
      */
     static String unusableReason(Optional<String> outputPluginLibraries) {
-        if (outputPluginLibraries.isPresent() && Arrays.stream(outputPluginLibraries.get().split(",")).map(String::trim).noneMatch(PLUGIN_NAME::equals)) {
-            // PostgreSQL 17.12 and 18 allow only the output plugins listed there (default pgoutput, test_decoding)
-            return "wal2json plugin not usable: the server allows only the output plugins in output_plugin_libraries ('" + outputPluginLibraries.get() +
-                    "'). Add wal2json - in postgresql.conf: output_plugin_libraries = '" + outputPluginLibraries.get() + ", wal2json', or as superuser: " +
-                    "ALTER SYSTEM SET output_plugin_libraries = " + String.join(", ", Arrays.stream((outputPluginLibraries.get() + ",wal2json").split(","))
-                                                                                              .map(String::trim).filter(name -> !name.isEmpty())
-                                                                                              .map(name -> "'" + name + "'").toList()) +
-                    " (each name quoted on its own) - then SELECT pg_reload_conf(). Or use the pgoutput plugin";
+        if (outputPluginLibraries.isEmpty()) {
+            return "wal2json plugin not usable";
         }
-        return "wal2json plugin not usable";
+        var names = Arrays.stream(outputPluginLibraries.get().split(",")).map(String::trim).filter(name -> !name.isEmpty()).toList();
+        if (names.contains(PLUGIN_NAME)) {
+            return "wal2json plugin not usable";
+        }
+        var namesWithWal2Json = new ArrayList<>(names);
+        namesWithWal2Json.add(PLUGIN_NAME);
+        var howToAddWal2Json = "in postgresql.conf: output_plugin_libraries = '" + String.join(", ", namesWithWal2Json) + "', or as superuser: " +
+                "ALTER SYSTEM SET output_plugin_libraries = " + String.join(", ", namesWithWal2Json.stream().map(name -> "'" + name + "'").toList()) +
+                " (each name quoted on its own) - then SELECT pg_reload_conf(). Or use the pgoutput plugin";
+        if (names.isEmpty()) {
+            return "wal2json plugin not usable: output_plugin_libraries is empty. If the server refuses every output plugin not listed there, add wal2json - " +
+                    howToAddWal2Json;
+        }
+        // PostgreSQL 17.12 and 18 allow only the output plugins listed there (default pgoutput, test_decoding)
+        return "wal2json plugin not usable: the server allows only the output plugins in output_plugin_libraries ('" + outputPluginLibraries.get() +
+                "'). Add wal2json - " + howToAddWal2Json;
     }
 
     @Override
