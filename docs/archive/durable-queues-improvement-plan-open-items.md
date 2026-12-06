@@ -1,6 +1,8 @@
 # Durable Queues Improvement Plan — open items
 
-What is left of the durable-queue improvement plan after 0.60.1. The full plan, with the verification of the original report, every measurement and the reasoning behind each item that was built or closed, is archived at [`../archive/durable-queues-improvement-plan.md`](../archive/durable-queues-improvement-plan.md). Item ids (D4, E3, …) are kept from it.
+> **ARCHIVED (2026-12-06).** Nothing left to build: D4 was closed with no measured gain, and C4's ordered-claim skip shipped in 0.61.1. The two remaining questions, batched acknowledgements (decide whether the subset is worth a second path) and F10 (measure the NOTIFY cost on the commit path), are tracked in [`../plans/README.md`](../plans/README.md) under "Open items from documents kept elsewhere". Kept for the D4 and C4 measurements.
+
+What is left of the durable-queue improvement plan after 0.60.1. The full plan, with the verification of the original report, every measurement and the reasoning behind each item that was built or closed, is archived at [`durable-queues-improvement-plan.md`](durable-queues-improvement-plan.md). Item ids (D4, E3, …) are kept from it.
 
 Last checked against the code: 2026-11-26 (`release/0.61.1`).
 
@@ -46,4 +48,4 @@ The shard-owned engine acknowledges in batches on the poller's connection. Since
 
 ### F10. NOTIFY cost on the commit path
 
-One channel per queue was tried and performed worse (closed). The local hand-off already wakes the owner after commit instead of notifying inside an autocommit transaction (`ShardOwnedQueue.wakesAfterCommit`). Not yet measured: commit throughput with N concurrent producers, with NOTIFY on and off. Measure before changing anything. The related pgjdbc notification drain limit is tracked in [`README.md`](README.md) under "Open items from documents kept elsewhere".
+One channel per queue was tried and performed worse (closed). The local hand-off already wakes the owner after commit instead of notifying inside an autocommit transaction (`ShardOwnedQueue.wakesAfterCommit`). Not yet measured: commit throughput with N concurrent producers, with NOTIFY on and off. Measure before changing anything. The related pgjdbc notification drain limit is tracked in [`../plans/README.md`](../plans/README.md) under "Open items from documents kept elsewhere".

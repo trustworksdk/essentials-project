@@ -43,7 +43,7 @@ import java.util.concurrent.atomic.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Step 5 of {@code docs/plans/classic_queue_improvements.md}: does the classic engine's shared queue table bloat under
+ * Step 5 of {@code docs/archive/classic-queue-improvements.md}: does the classic engine's shared queue table bloat under
  * sustained load with PostgreSQL's default autovacuum settings, and do per-table settings
  * ({@code autovacuum_vacuum_scale_factor = 0} plus a fixed {@code autovacuum_vacuum_threshold}) change that?
  * <p>
