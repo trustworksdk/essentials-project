@@ -32,12 +32,15 @@ jobs:
         run: python3 scripts/check-release-exclusions.py
 
       - name: Release to Maven Central
+        # -Dversions.skip=true turns off the versions-maven-plugin update report the root pom.xml binds to compile in
+        # every module; it fetches metadata for every managed dependency from Central and runs into 429s. Only on this
+        # step: versions:set above reads the same property and would do nothing.
         # The example modules are not published artifacts. They are left out of the reactor here, the release
         # profile's excludeArtifacts in the root pom.xml also leaves them out of the bundle, and each sets
         # skipPublishing=true in its own POM; a new example module needs all three (scripts/check-release-exclusions.py
         # fails until it has them). maven.deploy.skip does not do it - central-publishing-maven-plugin never reads it
         run: >-
-          mvn -B clean deploy -P release -DskipTests -DskipDependencyCheck=true
+          mvn -B clean deploy -P release -DskipTests -DskipDependencyCheck=true -Dversions.skip=true
           -pl '!:essentials-trading-demo,!:essentials-performance-lab,!:essentials-spring-examples,!:postgresql-cqrs,!:postgresql-inbox-outbox,!:mongodb-inbox-outbox'
         env:
           MAVEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
