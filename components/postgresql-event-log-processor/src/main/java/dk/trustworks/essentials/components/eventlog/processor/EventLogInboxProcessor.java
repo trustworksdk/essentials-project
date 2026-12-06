@@ -105,7 +105,7 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
         this.dependencies = requireNonNull(dependencies, "No dependencies provided");
         this.inboxes = requireNonNull(inboxes, "No inboxes provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
-        this.handler = new PatternMatchingMessageHandler(this, List.of());
+        this.handler = new PatternMatchingMessageHandler(this, dependencies.messageHandlerInterceptors());
         handler.allowUnmatchedMessages();
         handler.setUnitOfWorkFactory(unitOfWorkFactory);
     }

@@ -52,7 +52,9 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  *     {@code Handle}), with {@link SpringPageTransactions} the Spring transaction. Its writes commit with the page.</li>
  *     <li>A handler's exception is the engine's: retried, the page shrunk, the event parked ({@link ParkEventException}
  *     parks at once). Nothing is caught here.</li>
- *     <li>Not carried over from the old processors: {@code MessageHandlerInterceptor}s, {@link MessageHandler#unitOfWork()},
+ *     <li>The {@code MessageHandlerInterceptor}s of the {@link EventLogProcessorDependencies} run around each handler call,
+ *     as on the old processors; the handler's exception still reaches the engine unchanged.</li>
+ *     <li>Not carried over from the old processors: {@link MessageHandler#unitOfWork()},
  *     the built-in permanent-error list, inbox redelivery, Reactor and the {@code FencedLock}.</li>
  *     <li>An aggregate type not yet registered with the {@link EventLog} is registered (default tables) at {@link #start()}.</li>
  *     <li>{@link #rebuild()} replays the view from the start; override {@link #onRebuild(ProjectionContext)} to clear it,
@@ -81,7 +83,7 @@ public abstract class EventLogViewProcessor implements Lifecycle {
         this.name = requireNonBlank(name, "No name provided");
         this.aggregateTypes = List.copyOf(requireNonEmpty(aggregateTypes, "No aggregateTypes provided"));
         this.dependencies = requireNonNull(dependencies, "No dependencies provided");
-        this.dispatch = new MessageHandlerDispatch(this);
+        this.dispatch = new MessageHandlerDispatch(this, dependencies.messageHandlerInterceptors());
     }
 
     /** {@link ConsistencyMode#CONTIGUOUS} unless overridden */

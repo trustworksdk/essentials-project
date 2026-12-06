@@ -19,8 +19,10 @@ import dk.trustworks.essentials.components.eventlog.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.AggregateIdSerializer;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.JSONEventSerializer;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.TenantSerializer;
+import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
 import dk.trustworks.essentials.components.foundation.types.Tenant;
 
+import java.util.List;
 import java.util.function.Function;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -41,16 +43,39 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * @param tenantSerializers the {@link TenantSerializer} of each aggregate type, so a handler gets the application's own
  *                         {@code Tenant} type - the one the event store wrote it with ({@code tenantSerializer} of the same
  *                         configuration). The three- and four-argument constructors deliver {@code TenantId} tenants
+ * @param messageHandlerInterceptors the {@link MessageHandlerInterceptor}s every processor built with these dependencies runs
+ *                         around each {@code @MessageHandler} call, as the old engine's processors do; empty from the
+ *                         three-, four- and five-argument constructors. Use {@link #withMessageHandlerInterceptors(List)}
+ *                         to give one processor a different list
  */
 public record EventLogProcessorDependencies(EventLog eventLog, JSONEventSerializer serializer, PageTransactionSource pageTransactions,
                                             Function<String, AggregateIdSerializer> aggregateIdSerializers,
-                                            Function<String, TenantSerializer<? extends Tenant>> tenantSerializers) {
+                                            Function<String, TenantSerializer<? extends Tenant>> tenantSerializers,
+                                            List<MessageHandlerInterceptor> messageHandlerInterceptors) {
     public EventLogProcessorDependencies {
         requireNonNull(eventLog, "No eventLog provided");
         requireNonNull(serializer, "No serializer provided");
         requireNonNull(pageTransactions, "No pageTransactions provided");
         requireNonNull(aggregateIdSerializers, "No aggregateIdSerializers provided");
         requireNonNull(tenantSerializers, "No tenantSerializers provided");
+        messageHandlerInterceptors = List.copyOf(requireNonNull(messageHandlerInterceptors, "No messageHandlerInterceptors provided"));
+    }
+
+    /**
+     * Typed aggregate ids and tenants per the given serializers, no {@link MessageHandlerInterceptor}s
+     */
+    public EventLogProcessorDependencies(EventLog eventLog, JSONEventSerializer serializer, PageTransactionSource pageTransactions,
+                                         Function<String, AggregateIdSerializer> aggregateIdSerializers,
+                                         Function<String, TenantSerializer<? extends Tenant>> tenantSerializers) {
+        this(eventLog, serializer, pageTransactions, aggregateIdSerializers, tenantSerializers, List.of());
+    }
+
+    /**
+     * @param messageHandlerInterceptors the interceptors to run around each {@code @MessageHandler} call instead of these
+     * @return a copy of these dependencies with {@code messageHandlerInterceptors}
+     */
+    public EventLogProcessorDependencies withMessageHandlerInterceptors(List<MessageHandlerInterceptor> messageHandlerInterceptors) {
+        return new EventLogProcessorDependencies(eventLog, serializer, pageTransactions, aggregateIdSerializers, tenantSerializers, messageHandlerInterceptors);
     }
 
     /**

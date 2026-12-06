@@ -400,13 +400,15 @@ public class EventLogAutoConfiguration {
     }
 
     /**
-     * What an {@link EventLogViewProcessor} / {@link EventLogReactor} / {@link EventLogInboxProcessor} subclass bean is built with. Those are foundation
+     * What an {@link EventLogViewProcessor} / {@link EventLogReactor} / {@link EventLogInboxProcessor} subclass bean is built with,
+     * including every {@code MessageHandlerInterceptor} bean. Those are foundation
      * {@code Lifecycle}s, started by the components starter's lifecycle manager (not in schema mode {@code emit}).
      */
     @Bean
     @ConditionalOnMissingBean
     public EventLogProcessorDependencies eventLogProcessorDependencies(EventLog eventLog, JSONEventSerializer serializer, PageTransactionSource pageTransactionSource,
-                                                                      ObjectProvider<ConfigurableEventStore<?>> eventStores) {
+                                                                      ObjectProvider<ConfigurableEventStore<?>> eventStores,
+                                                                      List<dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor> messageHandlerInterceptors) {
         // Each aggregate type's id and tenant serializers from the event store's configuration, as the old engine's processors
         // resolve them (String ids and TenantId tenants when the application declares an EventStore that is not configurable)
         return new EventLogProcessorDependencies(eventLog, serializer, pageTransactionSource,
@@ -418,7 +420,9 @@ public class EventLogAutoConfiguration {
                                                          // The single-tenant default throws on any tenant it reads; an event appended through the
                                                          // EventLog directly can still carry one, so it is read as a TenantId, as before
                                                          .filter(tenantSerializer -> !(tenantSerializer instanceof TenantSerializer.NoSupportForMultiTenancySerializer))
-                                                         .orElseGet(TenantSerializer.TenantIdSerializer::new));
+                                                         .orElseGet(TenantSerializer.TenantIdSerializer::new),
+                                                 // Every MessageHandlerInterceptor bean, as the old engine's processors get them
+                                                 messageHandlerInterceptors);
     }
 
     private static Optional<AggregateEventStreamConfiguration> configurationOf(ObjectProvider<ConfigurableEventStore<?>> eventStores, String aggregateType) {

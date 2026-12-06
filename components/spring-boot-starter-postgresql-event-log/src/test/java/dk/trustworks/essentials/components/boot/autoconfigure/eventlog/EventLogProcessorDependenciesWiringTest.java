@@ -23,6 +23,7 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ev
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.EventMetaData;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.*;
+import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
 import dk.trustworks.essentials.components.foundation.types.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -67,6 +68,11 @@ class EventLogProcessorDependenciesWiringTest {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static EventLogProcessorDependencies dependenciesWith(TenantSerializer<?> tenantSerializer) {
+        return dependenciesWith(tenantSerializer, List.of());
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static EventLogProcessorDependencies dependenciesWith(TenantSerializer<?> tenantSerializer, List<MessageHandlerInterceptor> messageHandlerInterceptors) {
         var eventStore = mock(ConfigurableEventStore.class);
         when(eventStore.findAggregateEventStreamConfiguration(AggregateType.of("Orders")))
                 .thenReturn(Optional.of(new EventLogAggregateEventStreamConfiguration(AggregateType.of("Orders"), SERIALIZER,
@@ -75,7 +81,19 @@ class EventLogProcessorDependenciesWiringTest {
         ObjectProvider eventStores = mock(ObjectProvider.class);
         when(eventStores.getIfAvailable()).thenReturn(eventStore);
         return new EventLogAutoConfiguration().eventLogProcessorDependencies(EventLog.builder().setDataSource(new org.postgresql.ds.PGSimpleDataSource()).build(),
-                                                                             SERIALIZER, mock(PageTransactionSource.class), eventStores);
+                                                                             SERIALIZER, mock(PageTransactionSource.class), eventStores, messageHandlerInterceptors);
+    }
+
+    @Test
+    void the_processors_get_every_message_handler_interceptor_bean() {
+        var interceptor = new MessageHandlerInterceptor() {
+        };
+
+        var dependencies = dependenciesWith(new TenantSerializer.TenantIdSerializer(), List.of(interceptor));
+
+        assertThat(dependencies.messageHandlerInterceptors()).containsExactly(interceptor);
+        // One processor can be given another list
+        assertThat(dependencies.withMessageHandlerInterceptors(List.of()).messageHandlerInterceptors()).isEmpty();
     }
 
     @Test

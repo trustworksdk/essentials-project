@@ -40,6 +40,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.10 New event store engine: per-subscriber TRACE and causation in every processor (`postgresql-event-log`, `postgresql-event-log-processor`)](#210-new-event-store-engine-per-subscriber-trace-and-causation-in-every-processor-postgresql-event-log-postgresql-event-log-processor)
    - [2.11 New event store engine: processors read only the event types they handle (`postgresql-event-log-processor`)](#211-new-event-store-engine-processors-read-only-the-event-types-they-handle-postgresql-event-log-processor)
    - [2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#212-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
+   - [2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#213-new-event-store-engine-messagehandlerinterceptors-run-in-every-processor-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -548,6 +549,22 @@ set `terminal-parked-status` to a status the probe ignores or switch the indicat
 an operator retried or discarded it.
 
 ---
+### 2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+The four processor base classes (§2.5) now run foundation's `MessageHandlerInterceptor`s around each `@MessageHandler`
+call, as the classic `EventProcessor` family does, so a handler-level interceptor - `RecordExecutionTimeMessageHandlerInterceptor`
+or your own - keeps working after a port. `EventLogProcessorDependencies` gains a `messageHandlerInterceptors` list (empty
+from the existing constructors) and `withMessageHandlerInterceptors(List)` for one processor's own list; the starter
+fills it with every `MessageHandlerInterceptor` bean. On `EventLogViewProcessor` and `EventLogReactor` the interceptor's
+`InvokeMessageHandlerMethod` carries the event as an `OrderedMessage` (key = aggregate id, order = event order,
+metadata = the event's plus its event id); a replaced message replaces the payload the handler gets, and a handler's
+exception reaches the engine unchanged through the interceptors, so `ParkEventException` still parks at once.
+`EventLogInboxProcessor` and `EventLogPartitionedViewProcessor` pass the list to their `PatternMatchingMessageHandler`.
+With no interceptors nothing changes. `@MessageHandler(unitOfWork = …)` is still not honoured by view processors and reactors.
+
+---
 
 ## 3. Bug fixes
 
@@ -568,7 +585,8 @@ the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/
   `EventLogPartitionedViewProcessor` (§2.5), consistency and page transactions, porting from the `EventProcessor`
   family, the settings, observability (§2.8-§2.11), parked aggregates that retry by themselves (§2.12), the admin
   operations (69 in all), migration and the known limits; the trap `ESS-148` for a classic processor once the new
-  engine is on; and the statement that the engine is a preview from 0.62.0.
+  engine is on; `MessageHandlerInterceptor`s in every processor (§2.13); and the statement that the engine is a preview
+  from 0.62.0.
 
 ---
 

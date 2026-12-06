@@ -31,6 +31,9 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ev
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.shared.security.*;
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
+import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
+import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.operation.InvokeMessageHandlerMethod;
+import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.support.BeanDefinitionOverrideException;
 import org.springframework.boot.autoconfigure.*;
@@ -67,11 +70,13 @@ class EventLogAutoConfigurationIT {
 
     static final List<TestOrder.OrderPlaced> PROJECTED = new CopyOnWriteArrayList<>();
     static final List<TestOrder.OrderPlaced> ANNOTATED = new CopyOnWriteArrayList<>();
+    static final List<Object>                INTERCEPTED = new CopyOnWriteArrayList<>();
 
     @BeforeEach
     void emptyDatabase() throws SQLException {
         PROJECTED.clear();
         ANNOTATED.clear();
+        INTERCEPTED.clear();
         var dataSource = new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
         try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
             statement.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
@@ -335,6 +340,37 @@ class EventLogAutoConfigurationIT {
             assertThat(ctx.getBean(EventStore.class)).isNotInstanceOf(EventLogEventStore.class);
             assertThat(ctx).hasSingleBean(EventStoreSubscriptionManager.class);
         });
+    }
+
+    @Test
+    void a_message_handler_interceptor_bean_runs_around_an_annotated_processors_handler() {
+        enabled().withUserConfiguration(InterceptorConfiguration.class).run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            var unitOfWorkFactory = ctx.getBean(EventStoreUnitOfWorkFactory.class);
+            @SuppressWarnings("unchecked")
+            StatefulAggregateRepository<TestOrder.OrderId, Object, TestOrder> repository = ctx.getBean(StatefulAggregateRepository.class);
+            var orderId = TestOrder.OrderId.random();
+
+            unitOfWorkFactory.usingUnitOfWork(() -> repository.save(new TestOrder(orderId, 7)));
+
+            await().atMost(Duration.ofSeconds(20))
+                   .untilAsserted(() -> assertThat(ANNOTATED).containsExactly(new TestOrder.OrderPlaced(orderId, 7)));
+            assertThat(INTERCEPTED).containsExactly(new TestOrder.OrderPlaced(orderId, 7));
+        });
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class InterceptorConfiguration {
+        @Bean
+        MessageHandlerInterceptor recordingMessageHandlerInterceptor() {
+            return new MessageHandlerInterceptor() {
+                @Override
+                public void intercept(InvokeMessageHandlerMethod operation, InterceptorChain<InvokeMessageHandlerMethod, Void, MessageHandlerInterceptor> interceptorChain) {
+                    INTERCEPTED.add(operation.getPayload());
+                    interceptorChain.proceed();
+                }
+            };
+        }
     }
 
     @Configuration(proxyBeanMethods = false)

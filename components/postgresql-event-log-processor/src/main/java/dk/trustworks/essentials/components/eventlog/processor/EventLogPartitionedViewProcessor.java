@@ -116,7 +116,7 @@ public abstract class EventLogPartitionedViewProcessor implements Lifecycle {
         this.durableQueues = requireNonNull(durableQueues, "No durableQueues provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
         this.queueName = QueueName.of(name + ":queue");
-        this.handler = new PatternMatchingMessageHandler(this, List.of());
+        this.handler = new PatternMatchingMessageHandler(this, dependencies.messageHandlerInterceptors());
         handler.allowUnmatchedMessages();
     }
 

@@ -9,6 +9,10 @@ The event-log (new event store engine) reference work below was made on the engi
 never-released versions 0.61.0-2 to 0.61.0-15, and ships as one release on top of 0.61.1. Its trap for an unported
 classic processor is `ESS-148` (the branch had numbered it `ESS-145`, which 0.61.1 took).
 
+- **Event log: `MessageHandlerInterceptor`s in every processor** — the event-log reference no longer lists
+  `MessageHandlerInterceptor`s as not carried over: every processor base class runs them around each `@MessageHandler`
+  call, from `EventLogProcessorDependencies` (every interceptor bean, with the starter), with the message an interceptor
+  sees, payload replacement and an unwrapped handler exception. No skill, rule or script changed.
 - **Event log: parked aggregates retry by themselves** — the event-log reference says a parked aggregate is retried by
   the engine (`parked-retry-initial` 1 s doubling to `parked-retry-max` 5 min, forever) unless its head is terminal (a
   `ParkEventException`, or a payload that is not JSON), lists the new settings, the parked meters

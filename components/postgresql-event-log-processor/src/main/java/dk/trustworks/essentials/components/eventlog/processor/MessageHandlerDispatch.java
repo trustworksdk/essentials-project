@@ -16,11 +16,18 @@
 package dk.trustworks.essentials.components.eventlog.processor;
 
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
+import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
+import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.operation.InvokeMessageHandlerMethod;
+import dk.trustworks.essentials.components.foundation.messaging.queue.OrderedMessage;
+import dk.trustworks.essentials.shared.Exceptions;
+import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import dk.trustworks.essentials.shared.reflection.invocation.*;
 
 import java.lang.reflect.*;
+import java.util.*;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+import static dk.trustworks.essentials.shared.interceptor.DefaultInterceptorChain.sortInterceptorsByOrder;
 
 /**
  * The {@link MessageHandler} dispatch of {@link EventLogViewProcessor} and {@link EventLogReactor}: a handler method
@@ -31,15 +38,33 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * this module's method pattern, because {@code PatternMatchingMessageHandler} itself fits neither half of the contract:
  * it accepts only a {@code Message} as the second parameter, and wraps a handler's exception in a
  * {@code ReflectionException}, which would hide a {@code ParkEventException} and the failure's class from the engine.
- * Here the handler's own exception reaches the engine unchanged. Interceptors and
- * {@link MessageHandler#unitOfWork()} are not honoured.
+ * Here the handler's own exception reaches the engine unchanged, also through the interceptors.
+ * <p>
+ * <b>Interceptors.</b> The {@link MessageHandlerInterceptor}s run around each handler call, as in
+ * {@code PatternMatchingMessageHandler}: the operation is an {@link InvokeMessageHandlerMethod} whose message is the
+ * event as the old engine's processors present it - an {@link OrderedMessage} keyed by the aggregate id, ordered by
+ * the event order, with the event's metadata plus its event id ({@link #messageOf(DeliveredEvent)}). An interceptor
+ * that replaces the message through {@link InvokeMessageHandlerMethod#setMessage} replaces the payload the handler
+ * gets; the handler method is not re-resolved, and a {@link DeliveredEvent} second parameter is still the event as
+ * delivered. With no interceptors no chain is built. {@link MessageHandler#unitOfWork()} is not honoured: a handler
+ * runs in the page's transaction ({@link EventLogViewProcessor}) or in none ({@link EventLogReactor}).
  */
 final class MessageHandlerDispatch {
     private final PatternMatchingMethodInvoker<Object> invoker;
 
-    MessageHandlerDispatch(Object handlers) {
+    MessageHandlerDispatch(Object handlers, List<MessageHandlerInterceptor> interceptors) {
         requireNonNull(handlers, "No handlers provided");
-        this.invoker = new PatternMatchingMethodInvoker<>(handlers, new HandlerMethodPattern(), InvocationStrategy.InvokeMostSpecificTypeMatched);
+        var sorted = new ArrayList<>(requireNonNull(interceptors, "No interceptors provided"));
+        sortInterceptorsByOrder(sorted);
+        this.invoker = new PatternMatchingMethodInvoker<>(handlers, new HandlerMethodPattern(List.copyOf(sorted)), InvocationStrategy.InvokeMostSpecificTypeMatched);
+    }
+
+    /**
+     * @return {@code event} as the message a {@link MessageHandlerInterceptor} sees: the payload keyed by the aggregate id
+     * (as stored), ordered by the event order, with the event's metadata plus its event id, as the inbox processor forwards it
+     */
+    static OrderedMessage messageOf(DeliveredEvent event) {
+        return OrderedMessage.of(event.payload(), event.raw().aggregateId(), event.raw().eventOrder(), EventLogInboxProcessor.messageMetaData(event));
     }
 
     /** Invoke the handler for {@code event}'s payload; nothing if there is none. A handler's exception propagates as thrown */
@@ -52,6 +77,12 @@ final class MessageHandlerDispatch {
     }
 
     private static final class HandlerMethodPattern implements MethodPatternMatcher<Object> {
+        private final List<MessageHandlerInterceptor> interceptors;
+
+        HandlerMethodPattern(List<MessageHandlerInterceptor> interceptors) {
+            this.interceptors = interceptors;
+        }
+
         @Override
         public boolean isInvokableMethod(Method method) {
             if (!method.isAnnotationPresent(MessageHandler.class) || Modifier.isStatic(method.getModifiers())) {
@@ -80,11 +111,41 @@ final class MessageHandlerDispatch {
         @Override
         public void invokeMethod(Method methodToInvoke, Object argument, Object invokeMethodOn, Class<?> resolvedInvokeMethodWithArgumentOfType) throws Exception {
             var event = (DeliveredEvent) argument;
+            if (interceptors.isEmpty()) {
+                invoke(methodToInvoke, invokeMethodOn, event.payload(), event);
+                return;
+            }
+            var operation = new InvokeMessageHandlerMethod(methodToInvoke, messageOf(event), event.payload(), invokeMethodOn, resolvedInvokeMethodWithArgumentOfType);
+            InterceptorChain.<InvokeMessageHandlerMethod, Void, MessageHandlerInterceptor>newInterceptorChainForOperation(operation,
+                                            interceptors,
+                                            (interceptor, chain) -> {
+                                                interceptor.intercept(chain.operation(), chain);
+                                                return null;
+                                            },
+                                            () -> {
+                                                // Read from the operation: an interceptor may have replaced the message
+                                                try {
+                                                    invoke(methodToInvoke, invokeMethodOn, operation.getPayload(), event);
+                                                    return null;
+                                                } catch (Exception e) {
+                                                    // Unwrapped, through every interceptor: the engine classifies the handler's own exception
+                                                    return Exceptions.<RuntimeException, Void>sneakyThrow(e);
+                                                }
+                                            }).proceed();
+        }
+
+        private static void invoke(Method methodToInvoke, Object invokeMethodOn, Object payload, DeliveredEvent event) throws Exception {
+            var payloadType = methodToInvoke.getParameterTypes()[0];
+            if (!payloadType.isInstance(payload)) {
+                throw new IllegalArgumentException("@MessageHandler method " + methodToInvoke.toGenericString() + " cannot take the payload " +
+                                                           (payload == null ? "null" : payload.getClass().getName()) +
+                                                           " a MessageHandlerInterceptor replaced the message with");
+            }
             try {
                 if (methodToInvoke.getParameterCount() == 1) {
-                    methodToInvoke.invoke(invokeMethodOn, event.payload());
+                    methodToInvoke.invoke(invokeMethodOn, payload);
                 } else {
-                    methodToInvoke.invoke(invokeMethodOn, event.payload(), event);
+                    methodToInvoke.invoke(invokeMethodOn, payload, event);
                 }
             } catch (InvocationTargetException e) {
                 // The handler's own exception, unwrapped: the engine classifies it (ParkEventException parks at once)

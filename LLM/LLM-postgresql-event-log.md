@@ -346,7 +346,17 @@ To run both engines from one code base, keep each handler body in an engine-neut
 `on(Handle, Event)` methods, and add two thin wrappers, one per engine, each gated on a property; the trading demo does
 this behind `trading-demo.engine` (`examples/essentials-trading-demo`, `config/CLAUDE.md`).
 
-**Not carried over** from the classic processors: `MessageHandlerInterceptor`s, `@MessageHandler(unitOfWork = …)` on
+**`MessageHandlerInterceptor`s** run around every `@MessageHandler` call of all four base classes, as on the classic
+processors. The starter hands each processor every `MessageHandlerInterceptor` bean through
+`EventLogProcessorDependencies`; without Spring, pass them to its constructor, and give one processor another list with
+`dependencies.withMessageHandlerInterceptors(list)`. On `EventLogViewProcessor` and `EventLogReactor` an interceptor sees
+the event as an `OrderedMessage` keyed by the aggregate id, ordered by the event order, with the event's metadata plus
+its event id; replacing the message (`InvokeMessageHandlerMethod.setMessage`) replaces the payload the handler gets,
+while a `DeliveredEvent` parameter stays the event as delivered. The handler's exception passes through the interceptors
+unwrapped, so a `ParkEventException` still parks. A view processor's interceptor runs inside the page transaction, again
+for each retry of the page.
+
+**Not carried over** from the classic processors: `@MessageHandler(unitOfWork = …)` on
 view processors and reactors, the permanent-error list, inbox redelivery and the `RedeliveryPolicy` (except on
 `EventLogInboxProcessor` and `EventLogPartitionedViewProcessor`), Reactor, and the `FencedLock` (exclusivity is the engine's lease).
 
