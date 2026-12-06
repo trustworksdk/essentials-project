@@ -1,5 +1,7 @@
 # Classic durable queue improvements
 
+> **ARCHIVED (2026-12-06).** Every step is built or dropped with a measured reason: step 1 (opt-in `AFTER_COMMIT` change notification), step 2 (claim heartbeat) and step 4 (bounded stuck-message reset and purge) shipped in 0.61.1; step 3 (an index for the reset) and step 5 (per-table autovacuum settings) were measured and dropped. The undecided "Later, needs a schema migration" list is tracked in [`../plans/README.md`](../plans/README.md) under "Open items from documents kept elsewhere". Kept for the measurements and decisions; the code is authoritative.
+
 Branch: `classic_queue_improvements`. Scope: `components/postgresql-queue` (`PostgresqlDurableQueues`, the
 "classic" engine) and, where the notification trigger lives, `components/foundation`
 (`ListenNotify`, `MultiTableChangeListener`). The shard-owned engine is out of scope; it already does

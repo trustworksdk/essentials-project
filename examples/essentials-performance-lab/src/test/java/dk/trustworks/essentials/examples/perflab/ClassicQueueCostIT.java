@@ -46,7 +46,7 @@ import java.util.function.IntFunction;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Step 0 of {@code docs/plans/classic_queue_improvements.md}: what the classic engine's change-notification trigger
+ * Step 0 of {@code docs/archive/classic-queue-improvements.md}: what the classic engine's change-notification trigger
  * costs, and what the stuck-message reset query costs with and without a partial index on {@code delivery_ts}.
  * <p>
  * Classic engine only ({@link PostgresqlDurableQueues}). Within one load shape the arms vary one thing - the
@@ -726,7 +726,7 @@ class ClassicQueueCostIT {
         execute("VACUUM ANALYZE " + RESET_TABLE);
 
         // The bounded statement the engine runs: one chunk of DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE rows, FOR UPDATE SKIP
-        // LOCKED. The numbers recorded in docs/plans/classic_queue_improvements.md before 07274ed6d measured the old,
+        // LOCKED. The numbers recorded in docs/archive/classic-queue-improvements.md before 07274ed6d measured the old,
         // unbounded UPDATE (getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesSql, now deprecated)
         var sql = new DurableQueuesSql(RESET_TABLE).getResetMessagesStuckBeingDeliveredAcrossMultipleQueuesChunkSql()
                                                    .replace(":limit", String.valueOf(PostgresqlDurableQueues.DEFAULT_STUCK_MESSAGE_RESET_CHUNK_SIZE))
