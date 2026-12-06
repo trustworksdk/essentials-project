@@ -110,8 +110,11 @@ class PostgresqlDurableQueuesSaturationIT {
                                   + "(one poll per interval would need at least %,d ms) ===%n%n",
                           MESSAGES, PARALLEL_CONSUMERS, POLLING_INTERVAL.toMillis(), elapsed.toMillis(), fixedRateDrain.toMillis());
 
+        // A fetcher limited to one poll per interval cannot drain below fixedRateDrain on any machine, so half of it still
+        // tells the two apart by a factor of two. A third of it (16.7 s) measured the build machine instead: 2.6 s locally,
+        // 17.9 s on a loaded CI runner
         assertThat(elapsed)
                 .as("draining %s messages at one poll per %s ms interval takes at least %s", MESSAGES, POLLING_INTERVAL.toMillis(), fixedRateDrain)
-                .isLessThan(fixedRateDrain.dividedBy(3));
+                .isLessThan(fixedRateDrain.dividedBy(2));
     }
 }
