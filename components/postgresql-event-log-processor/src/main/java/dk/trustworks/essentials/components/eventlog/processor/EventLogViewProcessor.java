@@ -18,7 +18,7 @@ package dk.trustworks.essentials.components.eventlog.processor;
 import dk.trustworks.essentials.components.foundation.causation.CausationContext;
 import dk.trustworks.essentials.components.eventlog.*;
 import dk.trustworks.essentials.components.foundation.Lifecycle;
-import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
+import dk.trustworks.essentials.components.foundation.messaging.*;
 import org.slf4j.*;
 
 import java.sql.SQLException;
@@ -54,8 +54,10 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  *     parks at once). Nothing is caught here.</li>
  *     <li>The {@code MessageHandlerInterceptor}s of the {@link EventLogProcessorDependencies} run around each handler call,
  *     as on the old processors; the handler's exception still reaches the engine unchanged.</li>
- *     <li>Not carried over from the old processors: {@link MessageHandler#unitOfWork()},
- *     the built-in permanent-error list, inbox redelivery, Reactor and the {@code FencedLock}.</li>
+ *     <li>A handler runs in the page's transaction, which also moves the subscription's progress, so
+ *     {@link MessageHandler#unitOfWork()} {@code NONE} cannot be honoured: {@link #start()} refuses such a handler. Call
+ *     an external system from an {@link EventLogReactor} or an {@link EventLogInboxProcessor} instead.</li>
+ *     <li>Not carried over from the old processors: the built-in permanent-error list, inbox redelivery, Reactor and the {@code FencedLock}.</li>
  *     <li>An aggregate type not yet registered with the {@link EventLog} is registered (default tables) at {@link #start()}.</li>
  *     <li>{@link #rebuild()} replays the view from the start; override {@link #onRebuild(ProjectionContext)} to clear it,
  *     in the transaction that resets the subscriptions.</li>
@@ -153,6 +155,10 @@ public abstract class EventLogViewProcessor implements Lifecycle {
         try (var ignored = gate.enter()) {
             if (started) {
                 return;
+            }
+            if (MessageHandlerMethods.declaresNonTransactionalMessageHandlers(this)) {
+                throw new IllegalStateException("[" + name + "] declares a @MessageHandler with UnitOfWorkMode.NONE: an EventLogViewProcessor handler runs in the page's transaction. " +
+                                                "Call an external system from an EventLogReactor or an EventLogInboxProcessor instead");
             }
             startAll();
             started = true;

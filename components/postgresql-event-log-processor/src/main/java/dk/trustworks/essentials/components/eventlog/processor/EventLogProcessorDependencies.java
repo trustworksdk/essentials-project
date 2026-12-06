@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.se
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.JSONEventSerializer;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.TenantSerializer;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
+import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.components.foundation.types.Tenant;
 
 import java.util.List;
@@ -47,11 +48,18 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  *                         around each {@code @MessageHandler} call, as the old engine's processors do; empty from the
  *                         three-, four- and five-argument constructors. Use {@link #withMessageHandlerInterceptors(List)}
  *                         to give one processor a different list
+ * @param unitOfWorkFactory where an {@link EventLogReactor} gets the unit of work of each {@code @MessageHandler} call
+ *                         that declares (or defaults to) {@code UnitOfWorkMode.REQUIRED}, as the old engine's
+ *                         {@code EventProcessor} does; a {@code UnitOfWorkMode.NONE} handler gets none. May be
+ *                         {@code null} (the three- to five-argument constructors): every reactor handler then runs
+ *                         without a unit of work, as before. Not used by the view processors, whose handlers run in
+ *                         the page's transaction. The starter passes the application's {@code EventStoreUnitOfWorkFactory}
  */
 public record EventLogProcessorDependencies(EventLog eventLog, JSONEventSerializer serializer, PageTransactionSource pageTransactions,
                                             Function<String, AggregateIdSerializer> aggregateIdSerializers,
                                             Function<String, TenantSerializer<? extends Tenant>> tenantSerializers,
-                                            List<MessageHandlerInterceptor> messageHandlerInterceptors) {
+                                            List<MessageHandlerInterceptor> messageHandlerInterceptors,
+                                            UnitOfWorkFactory<? extends UnitOfWork> unitOfWorkFactory) {
     public EventLogProcessorDependencies {
         requireNonNull(eventLog, "No eventLog provided");
         requireNonNull(serializer, "No serializer provided");
@@ -62,12 +70,13 @@ public record EventLogProcessorDependencies(EventLog eventLog, JSONEventSerializ
     }
 
     /**
-     * Typed aggregate ids and tenants per the given serializers, no {@link MessageHandlerInterceptor}s
+     * Typed aggregate ids and tenants per the given serializers, no {@link MessageHandlerInterceptor}s and no
+     * {@link UnitOfWorkFactory} (reactor handlers run without a unit of work)
      */
     public EventLogProcessorDependencies(EventLog eventLog, JSONEventSerializer serializer, PageTransactionSource pageTransactions,
                                          Function<String, AggregateIdSerializer> aggregateIdSerializers,
                                          Function<String, TenantSerializer<? extends Tenant>> tenantSerializers) {
-        this(eventLog, serializer, pageTransactions, aggregateIdSerializers, tenantSerializers, List.of());
+        this(eventLog, serializer, pageTransactions, aggregateIdSerializers, tenantSerializers, List.of(), null);
     }
 
     /**
@@ -75,7 +84,16 @@ public record EventLogProcessorDependencies(EventLog eventLog, JSONEventSerializ
      * @return a copy of these dependencies with {@code messageHandlerInterceptors}
      */
     public EventLogProcessorDependencies withMessageHandlerInterceptors(List<MessageHandlerInterceptor> messageHandlerInterceptors) {
-        return new EventLogProcessorDependencies(eventLog, serializer, pageTransactions, aggregateIdSerializers, tenantSerializers, messageHandlerInterceptors);
+        return new EventLogProcessorDependencies(eventLog, serializer, pageTransactions, aggregateIdSerializers, tenantSerializers, messageHandlerInterceptors, unitOfWorkFactory);
+    }
+
+    /**
+     * @param unitOfWorkFactory where an {@link EventLogReactor}'s {@code UnitOfWorkMode.REQUIRED} handlers get their unit of work
+     * @return a copy of these dependencies with {@code unitOfWorkFactory}
+     */
+    public EventLogProcessorDependencies withUnitOfWorkFactory(UnitOfWorkFactory<? extends UnitOfWork> unitOfWorkFactory) {
+        return new EventLogProcessorDependencies(eventLog, serializer, pageTransactions, aggregateIdSerializers, tenantSerializers, messageHandlerInterceptors,
+                                                 requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided"));
     }
 
     /**

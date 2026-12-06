@@ -81,7 +81,7 @@ class EventLogProcessorDependenciesWiringTest {
         ObjectProvider eventStores = mock(ObjectProvider.class);
         when(eventStores.getIfAvailable()).thenReturn(eventStore);
         return new EventLogAutoConfiguration().eventLogProcessorDependencies(EventLog.builder().setDataSource(new org.postgresql.ds.PGSimpleDataSource()).build(),
-                                                                             SERIALIZER, mock(PageTransactionSource.class), eventStores, messageHandlerInterceptors);
+                                                                             SERIALIZER, mock(PageTransactionSource.class), eventStores, messageHandlerInterceptors, mock(EventStoreUnitOfWorkFactory.class));
     }
 
     @Test

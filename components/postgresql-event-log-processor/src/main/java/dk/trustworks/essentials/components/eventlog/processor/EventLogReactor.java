@@ -53,8 +53,10 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  *     parks at once). Nothing is caught here.</li>
  *     <li>The {@code MessageHandlerInterceptor}s of the {@link EventLogProcessorDependencies} run around each handler call,
  *     as on the old processors; the handler's exception still reaches the engine unchanged.</li>
- *     <li>Not carried over from the old processors: {@link MessageHandler#unitOfWork()},
- *     the built-in permanent-error list, inbox redelivery, Reactor and the {@code FencedLock}.</li>
+ *     <li>{@link MessageHandler#unitOfWork()} as on the old {@code EventProcessor}: with a {@code UnitOfWorkFactory} in the
+ *     {@link EventLogProcessorDependencies} (the starter's), a {@code REQUIRED} handler (the default) runs in a unit of work
+ *     of its own, a {@code NONE} handler - one that calls an external system - in none. Without a factory none does.</li>
+ *     <li>Not carried over from the old processors: the built-in permanent-error list, inbox redelivery, Reactor and the {@code FencedLock}.</li>
  *     <li>An aggregate type not yet registered with the {@link EventLog} is registered (default tables) at {@link #start()}.</li>
  * </ul>
  * Started and stopped as a foundation {@link Lifecycle} - by the Spring Boot starter's lifecycle manager, or by hand.
@@ -80,7 +82,7 @@ public abstract class EventLogReactor implements Lifecycle {
         this.name = requireNonBlank(name, "No name provided");
         this.aggregateTypes = List.copyOf(requireNonEmpty(aggregateTypes, "No aggregateTypes provided"));
         this.dependencies = requireNonNull(dependencies, "No dependencies provided");
-        this.dispatch = new MessageHandlerDispatch(this, dependencies.messageHandlerInterceptors());
+        this.dispatch = new MessageHandlerDispatch(this, dependencies.messageHandlerInterceptors(), dependencies.unitOfWorkFactory());
     }
 
     /** {@link ConsistencyMode#FRESH} unless overridden */

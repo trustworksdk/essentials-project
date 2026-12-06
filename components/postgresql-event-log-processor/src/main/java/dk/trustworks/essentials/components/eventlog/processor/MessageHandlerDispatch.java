@@ -15,10 +15,11 @@
  */
 package dk.trustworks.essentials.components.eventlog.processor;
 
-import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
+import dk.trustworks.essentials.components.foundation.messaging.*;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.operation.InvokeMessageHandlerMethod;
 import dk.trustworks.essentials.components.foundation.messaging.queue.OrderedMessage;
+import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.shared.Exceptions;
 import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import dk.trustworks.essentials.shared.reflection.invocation.*;
@@ -46,17 +47,33 @@ import static dk.trustworks.essentials.shared.interceptor.DefaultInterceptorChai
  * the event order, with the event's metadata plus its event id ({@link #messageOf(DeliveredEvent)}). An interceptor
  * that replaces the message through {@link InvokeMessageHandlerMethod#setMessage} replaces the payload the handler
  * gets; the handler method is not re-resolved, and a {@link DeliveredEvent} second parameter is still the event as
- * delivered. With no interceptors no chain is built. {@link MessageHandler#unitOfWork()} is not honoured: a handler
- * runs in the page's transaction ({@link EventLogViewProcessor}) or in none ({@link EventLogReactor}).
+ * delivered. With no interceptors no chain is built.
+ * <p>
+ * <b>Unit of work.</b> Given a {@link UnitOfWorkFactory} ({@link EventLogReactor}), a handler whose
+ * {@link MessageHandler#unitOfWork()} is {@link UnitOfWorkMode#REQUIRED} (the default) runs, with its interceptors,
+ * in a unit of work of its own, committed when it returns and rolled back when it throws, as the old engine's
+ * {@code EventProcessor} does; a {@link UnitOfWorkMode#NONE} handler runs in none. The handler's own exception is
+ * rethrown as thrown, not as the {@link UnitOfWorkException} {@code usingUnitOfWork} wraps it in; a failing commit
+ * stays a {@link UnitOfWorkException}. Without a factory ({@link EventLogViewProcessor}, whose handlers run in the
+ * page's transaction) no unit of work is opened.
  */
 final class MessageHandlerDispatch {
     private final PatternMatchingMethodInvoker<Object> invoker;
 
-    MessageHandlerDispatch(Object handlers, List<MessageHandlerInterceptor> interceptors) {
+    /**
+     * @param handlers          the object whose {@link MessageHandler} methods are called
+     * @param interceptors      run around each handler call
+     * @param unitOfWorkFactory where a {@link UnitOfWorkMode#REQUIRED} handler gets its unit of work; {@code null} for none
+     */
+    MessageHandlerDispatch(Object handlers, List<MessageHandlerInterceptor> interceptors, UnitOfWorkFactory<? extends UnitOfWork> unitOfWorkFactory) {
         requireNonNull(handlers, "No handlers provided");
         var sorted = new ArrayList<>(requireNonNull(interceptors, "No interceptors provided"));
         sortInterceptorsByOrder(sorted);
-        this.invoker = new PatternMatchingMethodInvoker<>(handlers, new HandlerMethodPattern(List.copyOf(sorted)), InvocationStrategy.InvokeMostSpecificTypeMatched);
+        this.invoker = new PatternMatchingMethodInvoker<>(handlers, new HandlerMethodPattern(List.copyOf(sorted), unitOfWorkFactory), InvocationStrategy.InvokeMostSpecificTypeMatched);
+    }
+
+    MessageHandlerDispatch(Object handlers, List<MessageHandlerInterceptor> interceptors) {
+        this(handlers, interceptors, null);
     }
 
     /**
@@ -77,10 +94,12 @@ final class MessageHandlerDispatch {
     }
 
     private static final class HandlerMethodPattern implements MethodPatternMatcher<Object> {
-        private final List<MessageHandlerInterceptor> interceptors;
+        private final List<MessageHandlerInterceptor>           interceptors;
+        private final UnitOfWorkFactory<? extends UnitOfWork> unitOfWorkFactory;
 
-        HandlerMethodPattern(List<MessageHandlerInterceptor> interceptors) {
+        HandlerMethodPattern(List<MessageHandlerInterceptor> interceptors, UnitOfWorkFactory<? extends UnitOfWork> unitOfWorkFactory) {
             this.interceptors = interceptors;
+            this.unitOfWorkFactory = unitOfWorkFactory;
         }
 
         @Override
@@ -111,6 +130,30 @@ final class MessageHandlerDispatch {
         @Override
         public void invokeMethod(Method methodToInvoke, Object argument, Object invokeMethodOn, Class<?> resolvedInvokeMethodWithArgumentOfType) throws Exception {
             var event = (DeliveredEvent) argument;
+            if (unitOfWorkFactory == null || MessageHandlerMethods.resolveUnitOfWorkMode(methodToInvoke) == UnitOfWorkMode.NONE) {
+                intercepted(methodToInvoke, invokeMethodOn, resolvedInvokeMethodWithArgumentOfType, event);
+                return;
+            }
+            var handlerFailure = new Throwable[1];
+            try {
+                unitOfWorkFactory.usingUnitOfWork(() -> {
+                    try {
+                        intercepted(methodToInvoke, invokeMethodOn, resolvedInvokeMethodWithArgumentOfType, event);
+                    } catch (Throwable t) {
+                        handlerFailure[0] = t;
+                        Exceptions.sneakyThrow(t);
+                    }
+                });
+            } catch (UnitOfWorkException e) {
+                // The handler's own exception, not usingUnitOfWork's wrapper: the engine classifies it (ParkEventException parks at once)
+                if (handlerFailure[0] != null && e.getCause() == handlerFailure[0]) {
+                    Exceptions.sneakyThrow(handlerFailure[0]);
+                }
+                throw e;
+            }
+        }
+
+        private void intercepted(Method methodToInvoke, Object invokeMethodOn, Class<?> resolvedInvokeMethodWithArgumentOfType, DeliveredEvent event) throws Exception {
             if (interceptors.isEmpty()) {
                 invoke(methodToInvoke, invokeMethodOn, event.payload(), event);
                 return;

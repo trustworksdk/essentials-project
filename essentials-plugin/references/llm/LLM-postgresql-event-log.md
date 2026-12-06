@@ -162,7 +162,9 @@ and the reset resume points commit together or not at all, and starts again if i
 ### `EventLogReactor` - side effects
 
 One `EventReactor` per aggregate type: `FRESH`, exclusive, **at least once**, progress saved periodically
-(`progress-save-interval`). Handlers are not in a page transaction; make them idempotent.
+(`progress-save-interval`). Handlers are not in a page transaction; make them idempotent. As on the classic
+`EventProcessor`, a handler runs in a unit of work of its own (`UnitOfWorkMode.REQUIRED`, the default) unless it is
+marked `unitOfWork = UnitOfWorkMode.NONE` - do that for a handler that calls an external system.
 
 ```java
 @Service
@@ -174,7 +176,7 @@ public class ShippingNotifier extends EventLogReactor {
         this.mailer = mailer;
     }
 
-    @MessageHandler
+    @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)   // an external call: no transaction held open around it
     void on(OrderShipped shipped, DeliveredEvent event) {
         mailer.sendOnce(event.eventId(), shipped.customerEmail());   // idempotent by event id: a restart may redeliver
     }
@@ -356,8 +358,19 @@ while a `DeliveredEvent` parameter stays the event as delivered. The handler's e
 unwrapped, so a `ParkEventException` still parks. A view processor's interceptor runs inside the page transaction, again
 for each retry of the page.
 
-**Not carried over** from the classic processors: `@MessageHandler(unitOfWork = …)` on
-view processors and reactors, the permanent-error list, inbox redelivery and the `RedeliveryPolicy` (except on
+**`@MessageHandler(unitOfWork = …)`:**
+
+| Processor | `REQUIRED` (the default) | `NONE` |
+|---|---|---|
+| `EventLogReactor` | a unit of work of its own per call, committed when the handler returns, rolled back when it throws (needs the `UnitOfWorkFactory` the starter puts in `EventLogProcessorDependencies`; without one, no unit of work) | none - use it for a handler that calls an external system |
+| `EventLogViewProcessor` | the page's transaction, which also moves the subscription's progress | **refused at `start()`**: a view handler cannot leave the page's transaction |
+| `EventLogInboxProcessor` | a unit of work per message, as the classic inbox consumer | none |
+| `EventLogPartitionedViewProcessor` | a unit of work per message | refused at `start()` |
+
+A reactor handler's exception still reaches the engine as thrown (not wrapped in a `UnitOfWorkException`), so a
+`ParkEventException` parks at once. Without Spring, add the factory with `dependencies.withUnitOfWorkFactory(factory)`.
+
+**Not carried over** from the classic processors: the permanent-error list, inbox redelivery and the `RedeliveryPolicy` (except on
 `EventLogInboxProcessor` and `EventLogPartitionedViewProcessor`), Reactor, and the `FencedLock` (exclusivity is the engine's lease).
 
 ## Settings

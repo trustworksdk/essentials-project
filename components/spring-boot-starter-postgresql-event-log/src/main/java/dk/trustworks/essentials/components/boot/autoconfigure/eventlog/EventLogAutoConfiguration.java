@@ -401,14 +401,16 @@ public class EventLogAutoConfiguration {
 
     /**
      * What an {@link EventLogViewProcessor} / {@link EventLogReactor} / {@link EventLogInboxProcessor} subclass bean is built with,
-     * including every {@code MessageHandlerInterceptor} bean. Those are foundation
+     * including every {@code MessageHandlerInterceptor} bean and the {@code EventStoreUnitOfWorkFactory} a reactor's
+     * {@code UnitOfWorkMode.REQUIRED} handlers run in. Those are foundation
      * {@code Lifecycle}s, started by the components starter's lifecycle manager (not in schema mode {@code emit}).
      */
     @Bean
     @ConditionalOnMissingBean
     public EventLogProcessorDependencies eventLogProcessorDependencies(EventLog eventLog, JSONEventSerializer serializer, PageTransactionSource pageTransactionSource,
                                                                       ObjectProvider<ConfigurableEventStore<?>> eventStores,
-                                                                      List<dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor> messageHandlerInterceptors) {
+                                                                      List<dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor> messageHandlerInterceptors,
+                                                                      EventStoreUnitOfWorkFactory<? extends EventStoreUnitOfWork> unitOfWorkFactory) {
         // Each aggregate type's id and tenant serializers from the event store's configuration, as the old engine's processors
         // resolve them (String ids and TenantId tenants when the application declares an EventStore that is not configurable)
         return new EventLogProcessorDependencies(eventLog, serializer, pageTransactionSource,
@@ -422,7 +424,9 @@ public class EventLogAutoConfiguration {
                                                          .filter(tenantSerializer -> !(tenantSerializer instanceof TenantSerializer.NoSupportForMultiTenancySerializer))
                                                          .orElseGet(TenantSerializer.TenantIdSerializer::new),
                                                  // Every MessageHandlerInterceptor bean, as the old engine's processors get them
-                                                 messageHandlerInterceptors);
+                                                 messageHandlerInterceptors,
+                                                 // An EventLogReactor's UnitOfWorkMode.REQUIRED handlers run in a unit of work of this factory, as the old EventProcessor's do
+                                                 unitOfWorkFactory);
     }
 
     private static Optional<AggregateEventStreamConfiguration> configurationOf(ObjectProvider<ConfigurableEventStore<?>> eventStores, String aggregateType) {

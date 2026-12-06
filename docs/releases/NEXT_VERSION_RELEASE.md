@@ -41,6 +41,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.11 New event store engine: processors read only the event types they handle (`postgresql-event-log-processor`)](#211-new-event-store-engine-processors-read-only-the-event-types-they-handle-postgresql-event-log-processor)
    - [2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#212-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
    - [2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#213-new-event-store-engine-messagehandlerinterceptors-run-in-every-processor-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
+   - [2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#214-new-event-store-engine-messagehandlerunitofwork--in-reactors-and-view-processors-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -562,7 +563,28 @@ fills it with every `MessageHandlerInterceptor` bean. On `EventLogViewProcessor`
 metadata = the event's plus its event id); a replaced message replaces the payload the handler gets, and a handler's
 exception reaches the engine unchanged through the interceptors, so `ParkEventException` still parks at once.
 `EventLogInboxProcessor` and `EventLogPartitionedViewProcessor` pass the list to their `PatternMatchingMessageHandler`.
-With no interceptors nothing changes. `@MessageHandler(unitOfWork = …)` is still not honoured by view processors and reactors.
+With no interceptors nothing changes.
+
+### 2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+`EventLogReactor` now honours `@MessageHandler(unitOfWork = …)` as the classic `EventProcessor` does: a `REQUIRED`
+handler (the default) runs, with its interceptors, in a unit of work of its own, committed when it returns and rolled
+back when it throws; a `NONE` handler, one that calls an external system, runs in none. The unit of work comes from a
+new `UnitOfWorkFactory` in `EventLogProcessorDependencies`, which the starter fills with the application's
+`EventStoreUnitOfWorkFactory` (without Spring: `withUnitOfWorkFactory(factory)`; without a factory, reactor handlers run
+without a unit of work, as before). The handler's own exception still reaches the engine as thrown, so a
+`ParkEventException` parks at once.
+
+**What changes for you:** with the starter, a reactor handler without the attribute now runs in a unit of work - a
+repository or an `Inbox`/`Outbox` call there now works, and its writes commit only when the handler returns. Mark a
+handler that calls an external system `unitOfWork = UnitOfWorkMode.NONE`.
+
+`EventLogViewProcessor` handlers run in the page's transaction, which also moves the subscription's progress, so a
+`NONE` handler there cannot be honoured: `start()` now refuses it with an `IllegalStateException` naming
+`EventLogReactor` and `EventLogInboxProcessor` instead of running it inside the transaction without a word.
+`EventLogInboxProcessor` already honoured the attribute, and `EventLogPartitionedViewProcessor` already refused `NONE`.
 
 ---
 
@@ -585,7 +607,8 @@ the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/
   `EventLogPartitionedViewProcessor` (§2.5), consistency and page transactions, porting from the `EventProcessor`
   family, the settings, observability (§2.8-§2.11), parked aggregates that retry by themselves (§2.12), the admin
   operations (69 in all), migration and the known limits; the trap `ESS-148` for a classic processor once the new
-  engine is on; `MessageHandlerInterceptor`s in every processor (§2.13); and the statement that the engine is a preview
+  engine is on; `MessageHandlerInterceptor`s in every processor (§2.13) and `@MessageHandler(unitOfWork = …)` per processor (§2.14); and
+  the statement that the engine is a preview
   from 0.62.0.
 
 ---

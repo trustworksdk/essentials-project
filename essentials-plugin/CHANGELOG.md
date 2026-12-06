@@ -9,6 +9,10 @@ The event-log (new event store engine) reference work below was made on the engi
 never-released versions 0.61.0-2 to 0.61.0-15, and ships as one release on top of 0.61.1. Its trap for an unported
 classic processor is `ESS-148` (the branch had numbered it `ESS-145`, which 0.61.1 took).
 
+- **Event log: `@MessageHandler(unitOfWork = …)` per processor** — the event-log reference has a table of what each
+  processor base class does with `REQUIRED` and `NONE`: a reactor opens a unit of work per `REQUIRED` call from the
+  `UnitOfWorkFactory` in `EventLogProcessorDependencies` and none for `NONE`; a view processor refuses `NONE` at start;
+  the inbox processor honours both. No skill, rule or script changed.
 - **Event log: `MessageHandlerInterceptor`s in every processor** — the event-log reference no longer lists
   `MessageHandlerInterceptor`s as not carried over: every processor base class runs them around each `@MessageHandler`
   call, from `EventLogProcessorDependencies` (every interceptor bean, with the starter), with the message an interceptor

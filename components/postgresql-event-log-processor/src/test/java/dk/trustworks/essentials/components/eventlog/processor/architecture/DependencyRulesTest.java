@@ -19,7 +19,7 @@ package dk.trustworks.essentials.components.eventlog.processor.architecture;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.processor.FailoverRedeliveryPolicy;
-import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
+import dk.trustworks.essentials.components.foundation.messaging.*;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.operation.InvokeMessageHandlerMethod;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
@@ -56,8 +56,8 @@ class DependencyRulesTest {
 
     @Test
     void the_old_subscription_model_is_not_used() {
-        // foundation messaging is the durable queues' world; only the @MessageHandler annotation and the MessageHandlerInterceptor
-        // seam (the interceptor, its operation and the message it sees) are used here, except by EventLogInboxProcessor and
+        // foundation messaging is the durable queues' world; only the @MessageHandler annotation, its UnitOfWorkMode and the
+        // MessageHandlerInterceptor seam (the interceptor, its operation and the message it sees) are used here, except by EventLogInboxProcessor and
         // EventLogPartitionedViewProcessor, whose job is forwarding into a queue - checked by the next rule
         noClasses().that().haveNameNotMatching(INBOX_PROCESSOR).should().dependOnClassesThat(JavaClass.Predicates.resideInAnyPackage("dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.subscription..",
                                                                                          "dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.processor..",
@@ -69,9 +69,14 @@ class DependencyRulesTest {
                    .check(moduleClasses);
     }
 
-    /** What running {@code MessageHandlerInterceptor}s around a handler call needs from foundation messaging, and nothing more */
+    /**
+     * What honouring {@code @MessageHandler(unitOfWork = …)} and running {@code MessageHandlerInterceptor}s around a handler
+     * call needs from foundation messaging, and nothing more
+     */
     private static final DescribedPredicate<JavaClass> MESSAGE_HANDLER_INTERCEPTOR_SEAM =
             JavaClass.Predicates.equivalentTo(MessageHandlerInterceptor.class)
+                                .or(JavaClass.Predicates.equivalentTo(UnitOfWorkMode.class))
+                                .or(JavaClass.Predicates.equivalentTo(MessageHandlerMethods.class))
                                 .or(JavaClass.Predicates.equivalentTo(InvokeMessageHandlerMethod.class))
                                 .or(JavaClass.Predicates.equivalentTo(Message.class))
                                 .or(JavaClass.Predicates.equivalentTo(OrderedMessage.class))
