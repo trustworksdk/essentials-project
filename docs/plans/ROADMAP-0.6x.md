@@ -54,7 +54,7 @@ creation fails naming it when it is missing (SB-2).
 Bug fixes only; no API breaks. Everything planned here before the 2026-10-14 review fix waves shipped in 0.60.1;
 nothing is open now.
 
-None open. RW-1 is fixed for 0.61.1 (see `docs/releases/NEXT_VERSION_RELEASE.md` §3); RW-11 was fixed in 0.60.1
+None open. RW-1 is fixed in 0.61.1 (see `docs/releases/RELEASE-NOTES-0.61.1.md` §3); RW-11 was fixed in 0.60.1
 (`DBFencedLockManager.asyncLockAcquiringTick` re-checks the registration and releases a lock acquired for a cancelled
 acquiring).
 
@@ -349,7 +349,7 @@ starter that WARNs once when a DML statement runs with no active transaction.
 
 ## P3: documentation
 
-Everything planned here before 2026-10-13 shipped in 0.60.1; NW-5, RW-7, RW-8, RW-19 and RW-20 ship in 0.61.1. None open.
+Everything planned here before 2026-10-13 shipped in 0.60.1; NW-5, RW-7, RW-8, RW-19 and RW-20 shipped in 0.61.1 (`docs/releases/RELEASE-NOTES-0.61.1.md`). None open.
 
 ---
 

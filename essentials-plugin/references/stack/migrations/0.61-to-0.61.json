@@ -1,0 +1,118 @@
+{
+  "from": "0.61.0",
+  "to": "0.61.1",
+  "guide": {
+    "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+    "line": 53,
+    "token": "Breaking — what you MUST apply"
+  },
+  "requiredPins": [
+    {
+      "pin": "essentials.version",
+      "tolerated": [],
+      "reason": "the release itself",
+      "cite": {
+        "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+        "line": 1,
+        "token": "Essentials 0.61.1"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "id": "pins",
+      "kind": "pins",
+      "title": "Move essentials.version to 0.61.1",
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 1,
+          "token": "Essentials 0.61.1"
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "kind": "checklist",
+      "phase": "review",
+      "title": "Behaviour that changed without a compile error: decide per item",
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 83,
+          "token": "Silent behaviour changes"
+        }
+      ]
+    },
+    {
+      "id": "deploy",
+      "kind": "checklist",
+      "phase": "deploy",
+      "title": "Before the first start on 0.61.1 under validate: apply the schema changes",
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 55,
+          "token": "durable-subscriptions-fence-token"
+        },
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 66,
+          "token": "re-apply the `engine-schema` change"
+        }
+      ]
+    },
+    {
+      "id": "after",
+      "kind": "checklist",
+      "phase": "after",
+      "title": "If the fenced-lock tokens ever restart: clear the stored fence tokens",
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 74,
+          "token": "If the fenced-lock tokens restart, clear the stored tokens."
+        }
+      ]
+    }
+  ],
+  "checklist": [
+    {
+      "id": "ESS-146",
+      "phase": "review",
+      "cite": {
+        "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+        "line": 85,
+        "token": "a queue that holds no ordered message stops running the ordered"
+      }
+    },
+    {
+      "id": "ESS-143",
+      "phase": "deploy",
+      "cite": {
+        "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+        "line": 55,
+        "token": "apply the new schema change `durable-subscriptions-fence-token`"
+      }
+    },
+    {
+      "id": "ESS-144",
+      "phase": "deploy",
+      "cite": {
+        "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+        "line": 66,
+        "token": "re-apply the `engine-schema` change"
+      }
+    },
+    {
+      "id": "ESS-145",
+      "phase": "after",
+      "cite": {
+        "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+        "line": 74,
+        "token": "If the fenced-lock tokens restart, clear the stored tokens."
+      }
+    }
+  ],
+  "fixedIn": []
+}

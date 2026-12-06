@@ -1,9 +1,9 @@
 {
   "tool": "migration-plan",
   "project": "already-there",
-  "from": "0.61.0",
+  "from": "0.61.1",
   "fromSource": "pom.xml:8",
-  "to": "0.61.0",
+  "to": "0.61.1",
   "notes": [],
   "upToDate": true,
   "pins": [],

@@ -3,11 +3,12 @@
   "project": "kotlin-from-flag",
   "from": "0.50.0",
   "fromSource": "--from",
-  "to": "0.61.0",
+  "to": "0.61.1",
   "notes": [
     "references/stack/migrations/0.50-to-0.60.json",
     "references/stack/migrations/0.60-to-0.60.json",
-    "references/stack/migrations/0.60-to-0.61.json"
+    "references/stack/migrations/0.60-to-0.61.json",
+    "references/stack/migrations/0.61-to-0.61.json"
   ],
   "upToDate": false,
   "pins": [
@@ -15,7 +16,7 @@
       "pin": "essentials.version",
       "current": "0.50.0",
       "at": "pom.xml:10",
-      "target": "0.61.0",
+      "target": "0.61.1",
       "status": "move",
       "fix": {
         "mechanical": false,
@@ -24,10 +25,10 @@
       "tolerated": [],
       "reason": "the release itself",
       "cite": {
-        "path": "docs/releases/RELEASE-NOTES-0.61.0.md",
+        "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
         "line": 1,
-        "token": "Essentials 0.61.0",
-        "url": "https://github.com/trustworksdk/essentials-project/blob/0.61.0/docs/releases/RELEASE-NOTES-0.61.0.md#L1"
+        "token": "Essentials 0.61.1",
+        "url": "https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/releases/RELEASE-NOTES-0.61.1.md#L1"
       }
     },
     {
@@ -508,6 +509,90 @@
       "items": [
         "ESS-140",
         "ESS-141"
+      ]
+    },
+    {
+      "id": "pins",
+      "kind": "pins",
+      "title": "Move essentials.version to 0.61.1",
+      "release": null,
+      "phase": null,
+      "ess": [],
+      "stackLint": [],
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 1,
+          "token": "Essentials 0.61.1",
+          "url": "https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/releases/RELEASE-NOTES-0.61.1.md#L1"
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "kind": "checklist",
+      "title": "Behaviour that changed without a compile error: decide per item",
+      "release": null,
+      "phase": "review",
+      "ess": [],
+      "stackLint": [],
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 83,
+          "token": "Silent behaviour changes",
+          "url": "https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/releases/RELEASE-NOTES-0.61.1.md#L83"
+        }
+      ],
+      "items": [
+        "ESS-146"
+      ]
+    },
+    {
+      "id": "deploy",
+      "kind": "checklist",
+      "title": "Before the first start on 0.61.1 under validate: apply the schema changes",
+      "release": null,
+      "phase": "deploy",
+      "ess": [],
+      "stackLint": [],
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 55,
+          "token": "durable-subscriptions-fence-token",
+          "url": "https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/releases/RELEASE-NOTES-0.61.1.md#L55"
+        },
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 66,
+          "token": "re-apply the `engine-schema` change",
+          "url": "https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/releases/RELEASE-NOTES-0.61.1.md#L66"
+        }
+      ],
+      "items": [
+        "ESS-143",
+        "ESS-144"
+      ]
+    },
+    {
+      "id": "after",
+      "kind": "checklist",
+      "title": "If the fenced-lock tokens ever restart: clear the stored fence tokens",
+      "release": null,
+      "phase": "after",
+      "ess": [],
+      "stackLint": [],
+      "cites": [
+        {
+          "path": "docs/releases/RELEASE-NOTES-0.61.1.md",
+          "line": 74,
+          "token": "If the fenced-lock tokens restart, clear the stored tokens.",
+          "url": "https://github.com/trustworksdk/essentials-project/blob/0.61.1/docs/releases/RELEASE-NOTES-0.61.1.md#L74"
+        }
+      ],
+      "items": [
+        "ESS-145"
       ]
     }
   ],

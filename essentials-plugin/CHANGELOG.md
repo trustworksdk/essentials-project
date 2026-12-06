@@ -3,6 +3,16 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1 — targets Essentials 0.61.1
+- **Targets Essentials 0.61.1.** The `essentials.version` pin moves to `0.61.1`; generated projects and
+  `/essentials:upgrade` use it, and the bundled LLM docs link to the `0.61.1` tag.
+- **`/essentials:upgrade` carries the 0.61.0 → 0.61.1 migration plan.** Besides the pin it lists, before the first
+  start under `essentials.schema.mode=validate`, the schema change `durable-subscriptions-fence-token` (`ESS-143`) and
+  the shard-owned `engine-schema` re-apply (`ESS-144`); for review, the default-on ordered-claim skip of classic queues
+  and how to turn it off (`ESS-146`); and afterwards, clearing the stored fence tokens if the fenced-lock tokens ever
+  restart (`ESS-145`). New traps `ESS-143`–`ESS-146` link to `docs/releases/RELEASE-NOTES-0.61.1.md`. No skill, rule
+  or script changed.
+
 ## 0.61.0-7 — targets Essentials 0.61.0
 
 - **Event-store reference: notify-polling wiring and failure modes** — the non-Spring recipe now registers the
