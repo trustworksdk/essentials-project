@@ -19,10 +19,11 @@ package dk.trustworks.essentials.components.eventsourced.aggregates.snapshot;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.EventOrder;
 import dk.trustworks.essentials.shared.collections.Lists;
+import dk.trustworks.essentials.shared.concurrent.ThreadFactoryBuilder;
 import org.slf4j.*;
 
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.*;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
@@ -31,18 +32,43 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * Delegating {@link AggregateSnapshotRepository} which directly delegates all operations to the provided <code>delegateRepository</code>,
  * except for {@link AggregateSnapshotRepository#aggregateUpdated(Object, AggregateEventStream)}, {@link AggregateSnapshotRepository#deleteSnapshots(AggregateType, Object, Class, List)}, which are performed asynchronously in the background.<br>
  * This ensures that expensive update/clean-up for aggregate snapshots in the database don't affect aggregate persistence performance.
+ * <p>
+ * The background work runs on the {@link Executor} passed to {@link #delegateTo(AggregateSnapshotRepository, Executor)}, or by default on
+ * one fixed-size pool of daemon threads named {@code delayed-aggregate-snapshot-N}, shared by every instance and sized as the JDK's common
+ * pool ({@code availableProcessors - 1}, at least 1). It never runs on {@code ForkJoinPool.commonPool()}, where blocking database calls
+ * would starve every other user of that pool. A failing background operation, or one the executor rejects, is logged at ERROR and never
+ * reaches the caller.
  */
 public class DelayedAddAndDeleteAggregateSnapshotDelegate implements AggregateSnapshotRepository {
     private static final Logger log = LoggerFactory.getLogger(DelayedAddAndDeleteAggregateSnapshotDelegate.class);
 
     private final AggregateSnapshotRepository delegateRepository;
+    private final Executor                    executor;
 
     public static AggregateSnapshotRepository delegateTo(AggregateSnapshotRepository delegateRepository) {
         return new DelayedAddAndDeleteAggregateSnapshotDelegate(delegateRepository);
     }
 
+    /**
+     * @param delegateRepository the repository the operations are delegated to
+     * @param executor           runs the delayed operations; owned by the caller, who shuts it down
+     */
+    public static AggregateSnapshotRepository delegateTo(AggregateSnapshotRepository delegateRepository, Executor executor) {
+        return new DelayedAddAndDeleteAggregateSnapshotDelegate(delegateRepository, executor);
+    }
+
+    /** Runs the delayed operations on the shared default pool, see the class javadoc */
     public DelayedAddAndDeleteAggregateSnapshotDelegate(AggregateSnapshotRepository delegateRepository) {
+        this(delegateRepository, DefaultExecutor.INSTANCE);
+    }
+
+    /**
+     * @param delegateRepository the repository the operations are delegated to
+     * @param executor           runs the delayed operations; owned by the caller, who shuts it down
+     */
+    public DelayedAddAndDeleteAggregateSnapshotDelegate(AggregateSnapshotRepository delegateRepository, Executor executor) {
         this.delegateRepository = requireNonNull(delegateRepository, "No delegateRepository provided");
+        this.executor = requireNonNull(executor, "No executor provided");
         log.info("Delegating to {}", delegateRepository);
     }
 
@@ -63,7 +89,7 @@ public class DelayedAddAndDeleteAggregateSnapshotDelegate implements AggregateSn
 
     @Override
     public <ID, AGGREGATE_IMPL_TYPE> void aggregateUpdated(AGGREGATE_IMPL_TYPE aggregate, AggregateEventStream<ID> persistedEvents) {
-        CompletableFuture.runAsync(() -> {
+        runDelayed("aggregateUpdated", persistedEvents.aggregateType(), persistedEvents.aggregateId(), () -> {
             log.debug("[{}:{}] Delegating aggregateUpdated for '{}' and last_included_event_order {}",
                       persistedEvents.aggregateType(),
                       persistedEvents.aggregateId(),
@@ -85,7 +111,7 @@ public class DelayedAddAndDeleteAggregateSnapshotDelegate implements AggregateSn
 
     @Override
     public <ID, AGGREGATE_IMPL_TYPE> void deleteSnapshots(AggregateType aggregateType, ID aggregateId, Class<AGGREGATE_IMPL_TYPE> withAggregateImplementationType, List<EventOrder> snapshotEventOrdersToDelete) {
-        CompletableFuture.runAsync(() -> {
+        runDelayed("deleteSnapshots", aggregateType, aggregateId, () -> {
             log.debug("[{}:{}] Delegating deleteSnapshots for '{}' and snapshotEventOrdersToDelete: {}",
                       aggregateType,
                       aggregateId,
@@ -93,6 +119,29 @@ public class DelayedAddAndDeleteAggregateSnapshotDelegate implements AggregateSn
                       snapshotEventOrdersToDelete);
             delegateRepository.deleteSnapshots(aggregateType, aggregateId, withAggregateImplementationType, snapshotEventOrdersToDelete);
         });
+    }
 
+    /** Hands the operation to the executor; its failure, or the executor's refusal, is logged and never reaches the caller */
+    private void runDelayed(String operation, AggregateType aggregateType, Object aggregateId, Runnable work) {
+        try {
+            executor.execute(() -> {
+                try {
+                    work.run();
+                } catch (Throwable e) {
+                    log.error("[{}:{}] Delayed {} failed", aggregateType, aggregateId, operation, e);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            log.error("[{}:{}] Delayed {} was rejected by the executor and is skipped", aggregateType, aggregateId, operation, e);
+        }
+    }
+
+    /** The default pool, created on first use and shared by every instance; its daemon threads never block JVM exit */
+    private static final class DefaultExecutor {
+        static final Executor INSTANCE = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors() - 1),
+                                                                      ThreadFactoryBuilder.builder()
+                                                                                          .nameFormat("delayed-aggregate-snapshot-%d")
+                                                                                          .daemon(true)
+                                                                                          .build());
     }
 }
