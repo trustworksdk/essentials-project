@@ -1,0 +1,723 @@
+# Durable Workflows
+
+**Status:** proposal, 2026-12-07. Nothing is built. Branch `design/durable-workflows`, cut from
+`feature/event-store-engine-phase9`, because the design builds on the event-log engine, which is not on `main` yet.
+
+Scoped to a new module, `components/durable-workflows`, plus its Spring Boot starter. It builds on
+`postgresql-event-log` (history), `foundation` (durable queues, unit of work, `@MessageHandler`, causation) and
+`eventsourced-aggregates` (the `Decider` shape). It changes none of them. If a gap turns up, it is raised as a
+separate, additive change to the owning module.
+
+## Why
+
+Users keep asking for a structured way to write longer-running business processes in Essentials: "reserve stock,
+charge the card, wait up to three days for the warehouse, ship, refund if anything fails". They want such a process
+to be:
+
+- **atomic**: every step of the process is recorded together with the scheduling of the next step, or not at all
+- **resumable**: a crash, a deploy or a downstream outage pauses the process; it never loses or repeats the process's
+  own progress
+- **dry-runnable**: they can see what the process would do without it doing anything
+
+Today they build this by hand from an event-sourced aggregate (the process state), an `EventLogReactor` or inbox
+processor (the reaction), `DurableQueues` (retries, delays) and a scheduler (timeouts). Every team builds it slightly
+differently, and none of them gets visibility, versioning or a dry-run.
+
+The model they point at is Temporal. What they do not want is Temporal's central server: another clustered system to
+run, upgrade and secure, with its own database, beside the PostgreSQL database they already run.
+
+## Decided
+
+Decided with the maintainers on 2026-12-07.
+
+| # | Decision | Why |
+|---|---|---|
+| D1 | **The core is a pure Decider; a step DSL compiles onto it.** No Temporal-style deterministic replay of arbitrary Java code. | A pure `decide`/`evolve` has no determinism trap, is trivially unit-testable, and makes a dry-run cheap. Linear "step after step" code is still offered, as a thin layer whose determinism surface is the code *between* named steps only |
+| D2 | **Dry-run means a shadow run**: the workflow runs with stubbed or recorded activities and persists nothing. | It is what users ask for. Plan previews and replay checks against production history are possible later on the same machinery (see *Later*) but are not in scope |
+| D3 | **Built on the event-log engine (`postgresql-event-log`)**, not the classic event store. | Building it twice is the alternative. The consequence: durable workflows ship no earlier than the event log leaves preview |
+
+## The server is the database
+
+A Temporal cluster provides a handful of services. Essentials already has each of them inside the application's own
+PostgreSQL database:
+
+| What Temporal's server does | What Essentials uses instead |
+|---|---|
+| Workflow history | One event-log stream per workflow instance |
+| Task queues and workers | `DurableQueues` with competing consumers on every instance |
+| Activity retries with backoff | The workflow's own retry schedule, delivered with `queueMessage(queue, message, deliveryDelay)` |
+| Durable timers | A queue message with a delivery delay |
+| Only one transition of an instance at a time | Optimistic append: `appendToStream` with the expected event order, retried on `OptimisticAppendToStreamException` |
+| Atomic "record result, schedule next task" | One unit of work: the event append, the enqueue and the queue acknowledgement commit together |
+| Visibility | An `EventLogViewProcessor` maintaining an instances table, served through the admin API and admin UI |
+
+The last-but-one row is where this design is *stronger* than Temporal. A Temporal worker's side effects and Temporal's
+history are two systems, so an activity that writes to the application's database and then reports completion is a
+dual write. Here they are one database. An activity whose effect is a write to the same database can
+commit that write, the workflow history and the scheduling of the next step in a single transaction. That is
+exactly-once, not at-least-once, for in-database effects.
+
+What makes the atomicity possible, and is already true today:
+
+- `EventLogEventStore` appends inside the current `UnitOfWork`.
+- `queueMessage` called inside a `UnitOfWork` joins it (the Outbox relies on this).
+- Since 0.60.1 a durable-queue handler's writes and the message's acknowledgement commit in the handler's
+  transaction (`LLM-postgresql-queue.md` § Transactions).
+
+## Non-goals
+
+- **Cross-service orchestration.** Queues and leases are intra-service (the same rule as FencedLock, queues, Inbox and
+  Outbox). A workflow lives in one service. It talks to other services through activities that use the Outbox, and
+  their replies come back through an Inbox as signals. One workflow cluster serving many services, as Temporal does,
+  is out of scope.
+- **Polyglot workers.** Activities are JVM code in the same application.
+- **Temporal API compatibility.** The concepts carry over; the API does not try to.
+- **Very high throughput of short workflows.** Every transition is a transaction on the application's PostgreSQL. That
+  is plenty for business processes (thousands of transitions per second on ordinary hardware, to be measured), and
+  the wrong tool for millions of tiny workflows per second.
+- **The classic event store.** See D3.
+
+## Concepts
+
+| Term | Meaning |
+|---|---|
+| **Workflow type** | A named, versioned definition, e.g. `OrderFulfilment` v3 |
+| **Workflow instance** | One run, identified by a caller-chosen `WorkflowId` (usually a business key) |
+| **History** | The instance's event-log stream: every fact the workflow has observed and every effect it has issued |
+| **Fact** | Something that happened *to* the workflow: started, activity completed or failed, timer fired, signal received, cancel requested |
+| **Effect** | Something the workflow *asks for*: schedule an activity, start a timer, complete, fail, compensate |
+| **Activity** | A named unit of side-effecting work, run by an activity worker with retries. Each scheduled activity has a stable **step id** |
+| **Transition** | One atomic transaction: append a fact, run `decide`, append the resulting effects, enqueue the work they ask for |
+
+## The core: a workflow is a Decider
+
+The engine's API is deliberately close to `eventsourced-aggregates`' typed `Decider` (`handle(command, state)`,
+`applyEvent(event, state)`, `isFinal(state)`), with facts playing the role of commands:
+
+```java
+public interface WorkflowDefinition<INPUT, STATE> {
+    WorkflowType type();                       // name + version
+
+    STATE initialState(INPUT input);
+
+    /** Fold a fact into the state. Pure. */
+    STATE evolve(STATE state, Fact fact);
+
+    /** Given the state after a fact, what should happen next. Pure. */
+    List<Effect> decide(STATE state, Fact fact);
+}
+```
+
+Facts and effects are engine types (sealed interfaces). The application supplies the activity requests and results,
+signal payloads, the state and the workflow's own result:
+
+```java
+sealed interface Fact {
+    record Started(Object input)                                   implements Fact {}
+    record ActivityCompleted(StepId step, Object result)           implements Fact {}
+    record ActivityFailed(StepId step, Failure failure)            implements Fact {}   // retries exhausted
+    record TimerFired(TimerId timer)                               implements Fact {}
+    record SignalReceived(Object signal)                           implements Fact {}
+    record CancelRequested(String reason)                          implements Fact {}
+}
+
+sealed interface Effect {
+    record ScheduleActivity(StepId step, Object request, ActivityOptions options) implements Effect {}
+    record StartTimer(TimerId timer, Duration after)               implements Effect {}
+    record CancelTimer(TimerId timer)                              implements Effect {}
+    record Complete(Object result)                                 implements Effect {}
+    record Fail(String reason)                                     implements Effect {}
+}
+```
+
+An example: reserve stock, then charge, then wait for the warehouse for up to three days.
+
+```java
+public final class OrderFulfilment implements WorkflowDefinition<PlaceOrder, Fulfilment> {
+    public WorkflowType type() { return WorkflowType.of("OrderFulfilment", 1); }
+
+    public Fulfilment initialState(PlaceOrder input) { return Fulfilment.from(input); }
+
+    public Fulfilment evolve(Fulfilment s, Fact fact) {
+        return switch (fact) {
+            case ActivityCompleted(var step, StockReserved r) -> s.withReservation(r);
+            case ActivityCompleted(var step, PaymentCaptured p) -> s.withPayment(p);
+            case SignalReceived(Packed p)                       -> s.packed();
+            default                                             -> s;
+        };
+    }
+
+    public List<Effect> decide(Fulfilment s, Fact fact) {
+        return switch (fact) {
+            case Started _                                       -> List.of(schedule("reserve", new ReserveStock(s.lines())));
+            case ActivityCompleted(var step, StockReserved _)    -> List.of(schedule("charge", new CapturePayment(s.total())));
+            case ActivityCompleted(var step, PaymentCaptured _)  -> List.of(new StartTimer(TimerId.of("warehouse"), Duration.ofDays(3)));
+            case SignalReceived(Packed _)                        -> List.of(new CancelTimer(TimerId.of("warehouse")), new Complete(s.summary()));
+            case TimerFired _, ActivityFailed _                  -> List.of(schedule("refund", new Refund(s.payment())), new Fail("not fulfilled"));
+            default                                              -> List.of();
+        };
+    }
+}
+```
+
+Rules the engine enforces:
+
+- **Step ids are stable keys, not positions.** An effect that schedules a step id already in the history is a no-op
+  when the request is equal, and a *divergence* (see *Versioning*) when it differs. This is what makes `decide`
+  safe to run again after a crash: re-issuing an effect never repeats work.
+- **`decide` and `evolve` must be pure.** They receive time only through the fact (each fact carries the
+  timestamp of its transition), never through a clock call. The definition is unit-tested like any Decider: given
+  facts, expect effects.
+- **Terminal states.** After `Complete` or `Fail` the instance accepts no more facts except reads. Late activity
+  results and timers are recorded as ignored, not lost.
+
+### Why facts and effects are engine types
+
+An alternative is to let the definition's own domain events be the history, as in an aggregate. It was rejected for
+the core: the engine has to understand the history to schedule, retry, time out and display it, and it cannot do that
+with arbitrary event types. Domain events still have a place: an activity can append domain events to the
+application's own aggregates, and the workflow can be started by, or receive signals from, an event reaction.
+
+## The step DSL
+
+Most processes are linear with a few branches, and the Decider form makes the author write a state machine by hand.
+The DSL lets them write the process as one method:
+
+```java
+public final class OrderFulfilmentFlow extends StepWorkflow<PlaceOrder, FulfilmentSummary> {
+    public WorkflowType type() { return WorkflowType.of("OrderFulfilment", 2); }
+
+    protected FulfilmentSummary run(PlaceOrder order, StepContext ctx) {
+        var reservation = ctx.step("reserve", new ReserveStock(order.lines()), StockReserved.class)
+                             .compensateWith(r -> new ReleaseStock(r.reservationId()));
+
+        var payment = ctx.step("charge", new CapturePayment(order.total()), PaymentCaptured.class)
+                         .compensateWith(p -> new Refund(p.paymentId()));
+
+        var packed = ctx.awaitSignal(Packed.class, Duration.ofDays(3));
+        if (packed.isEmpty()) {
+            throw ctx.failAndCompensate("warehouse did not pack within 3 days");
+        }
+        return new FulfilmentSummary(reservation, payment, packed.get());
+    }
+}
+```
+
+**How it compiles onto the core.** `StepWorkflow` implements `WorkflowDefinition`. Its state is the journal: the
+facts received so far, indexed by step id. Its `decide` runs `run(...)` from the top against that journal:
+
+- `ctx.step(id, …)` returns the journalled result when the step has completed.
+- Otherwise it records a `ScheduleActivity` effect and suspends the run.
+- `awaitSignal` and `sleep` do the same with timers and signals.
+- `decide` returns the effects collected up to the first suspension.
+
+There are no continuations, threads or bytecode tricks; the method is simply run again on every transition.
+Its cost is linear in the number of completed steps and bounded by a configurable maximum history length (see *History
+length*).
+
+**The determinism surface.** Only the code *between* steps must be deterministic. Inside `run`:
+
+- Read time with `ctx.now()`. It returns the current fact's timestamp, so it is the same on every re-run.
+- Use `ctx.random()` for randomness and `ctx.uuid()` for ids. Both are seeded by the workflow id and the step count.
+- Do not call services, repositories or `Instant.now()` directly. Side effects belong in steps.
+
+### How much of that can be enforced
+
+Java offers no way to prove a method pure. No layer below makes it impossible to break the rule, and the documentation
+must not claim otherwise. What the design does is close the easy paths and catch the rest early. Four layers, from
+strongest to weakest:
+
+1. **The definition has nothing to call (enforced at registration, always on).** A workflow definition cannot reach
+   a service if it holds no reference to one. Registration refuses a definition class that has:
+   - an instance field that is not `final`
+   - a field whose type is not an allowed value type (primitives, `String`, enums, records of allowed types, the
+     `types` module's single-value types, `Duration`, immutable collections of those)
+   - a constructor with parameters other than such values
+
+   In Spring, this means a definition cannot be a bean with injected dependencies. The starter registers definitions
+   by class and instantiates them itself. This closes the common path: `@Autowired` repositories and services. It
+   cannot close static access (a static singleton, `Instant.now()`, `UUID.randomUUID()`, `ThreadLocalRandom`). Layers 2
+   and 3 are for those.
+2. **A static rule (opt-in, in the application's tests).** `DurableWorkflowRules`, in `foundation-test` next to the
+   existing `EssentialsSchemaRules`, is an ArchUnit rule set. Classes implementing `WorkflowDefinition` or extending
+   `StepWorkflow`, and their nested classes and lambdas, must not access:
+   - clocks and time sources: `Instant.now`, `LocalDate(Time).now`, `Clock`, `System.currentTimeMillis`, `System.nanoTime`
+   - randomness: `Random`, `UUID.randomUUID`, `ThreadLocalRandom`, `SecureRandom`
+   - concurrency: `Thread`, executors, `CompletableFuture`
+   - I/O: `java.io`, `java.nio`, `java.net`, JDBC, JDBI
+   - Essentials persistence: `EventStore`, repositories, `DurableQueues`, `UnitOfWorkFactory`, `CommandBus`
+   - Spring's `ApplicationContext`
+
+   ArchUnit sees direct calls in the definition's own bytecode, and only one level deep. A call through a
+   helper class outside the definition is not seen unless the helper is also covered.
+3. **A double run (always in tests and shadow runs; opt-in in production).** In test mode and every shadow run, the
+   engine runs `decide` twice per transition on two independently folded states. It fails the transition if the two
+   effect lists differ. This catches non-determinism wherever it hides (helpers, libraries, hash-ordering of
+   collections), *as long as a test exercises that path*. In production it can be turned on per workflow type with
+   `essentials.workflows.verify-determinism=true`, at the cost of a second `decide`.
+4. **Divergence in production (always on).** A re-run that asks for a different step at a position the history has
+   already recorded, or with a different request, appends `WorkflowDiverged` and stops the instance. Non-determinism
+   that slipped through the other three layers therefore stops one instance visibly. It never silently corrupts the
+   instance's state.
+
+What remains unenforceable is a hidden side effect that does not change the effect list: for example, a static helper
+that sends an e-mail from inside `run` on every re-run. Layers 2 and 3 make this unlikely; nothing makes it
+impossible. It needs an ESS trap entry and a clear line in the documentation. The Decider form has the same rule and
+the same four layers. Because a definition's methods are short and are given only the state and the fact, it
+needs them less.
+
+**Parallel steps.** `ctx.async(id, request)` schedules without suspending and returns a handle.
+`ctx.all(handles...)` and `ctx.any(handles...)` suspend until the handles complete. Every step scheduled before the
+first suspension goes out in one transition.
+
+**Suspension mechanics.** Suspension is signalled by an engine-owned `Throwable` that extends `Error`, so ordinary
+`catch (Exception e)` blocks in `run` do not swallow it. A `catch (Throwable t)` would, so the DSL's runner detects a
+run that returned or threw something else after a suspension was requested, and fails the transition with a message
+naming the step. This needs to be an ESS trap entry once built.
+
+**Compensation (saga).** `compensateWith` registers an undo activity for a completed step. `ctx.failAndCompensate`, a
+`CancelRequested` fact, or an exhausted step with no handler schedules the registered compensations in reverse
+completion order, each with its own step id (`<step>#compensate`) and retries, then fails the instance. In the core,
+compensation is just more effects; the DSL bookkeeps it.
+
+## Execution
+
+### Storage
+
+- **One event-log aggregate type per workflow type**, named `wf_<type name>` (validated with
+  `PostgresqlUtil.checkIsValidTableOrColumnName`). The aggregate id is the `WorkflowId`. A type of its own keeps each
+  workflow type's tables, event-type indexes and subscriptions separate. The version is not part of the aggregate
+  type, so all versions of a type share one stream space.
+- **Event payloads are the engine's records** (`WorkflowStarted`, `ActivityScheduled`, `ActivityAttemptFailed`,
+  `ActivityCompleted`, `ActivityFailed`, `TimerStarted`, `TimerFired`, `TimerCancelled`, `SignalReceived`,
+  `CancelRequested`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowDiverged`). Application payloads inside them
+  (activity requests and results, signals, input, result) are stored as JSON through `EssentialsObjectMappers`. That
+  makes them part of the JSON contract like any event payload, including the Jackson 3 constructor parameter
+  name rule.
+- **Schema** comes from the event log's own `EventLogSchemaContributor` when the module registers the aggregate types,
+  plus a `DurableWorkflowsSchemaContributor` for the visibility table (*Visibility*). No DDL elsewhere.
+
+### Queues
+
+One durable queue per workflow type, `wf:<type name>`, carries three message kinds, all `OrderedMessage`s keyed by
+workflow id:
+
+| Message | Sent by | Consumer does |
+|---|---|---|
+| `RunActivity(workflowId, stepId, attempt)` | a transition that scheduled an activity, or a failed attempt with retries left | runs the activity, then a transition with its outcome |
+| `FireTimer(workflowId, timerId)` | a transition that started a timer, with `deliveryDelay` = the timer's duration | a transition with `TimerFired`, unless the history shows it cancelled |
+| `Resume(workflowId)` | an operator retry or a divergence resolution | a transition with no new fact (re-runs `decide`) |
+
+The key is used for observability and dead-letter grouping. Correctness does not depend on key order: two messages of
+the same instance handled at once are serialised by the optimistic append (below). The plain `PostgresqlDurableQueues`
+and the shard-owned engine both work.
+
+### A transition
+
+A transition is one unit of work:
+
+1. Load the instance's history from the event log (or from a snapshot plus the tail; see *History length*).
+2. Fold it with `evolve` to the current state. Note its highest event order `n`.
+3. Append the new fact with expected event order `n`.
+4. Run `decide(state, fact)`. Drop effects already in the history (same step id, equal request). Turn a conflicting
+   one into a `WorkflowDiverged` fact instead.
+5. Append the effects' events.
+6. Enqueue a `RunActivity` per scheduled activity and a `FireTimer` per started timer, in the same unit of work.
+7. When run from a queue handler, the message's acknowledgement commits in the same transaction (the 0.60.1 queue
+   behaviour).
+
+If any step fails, nothing of the transition is visible: no fact, no effect, no enqueued message, and the triggering
+queue message is redelivered. An `OptimisticAppendToStreamException` at step 3 or 5 means another transition of the
+same instance committed first. The transition is retried from step 1 a bounded number of times in the same
+handler call, then left to queue redelivery.
+
+### Activities
+
+```java
+@WorkflowActivity("ReserveStock")
+public final class ReserveStockActivity implements Activity<ReserveStock, StockReserved> {
+    public StockReserved execute(ReserveStock request, ActivityContext ctx) {
+        return inventory.reserve(request.lines(), ctx.idempotencyKey());
+    }
+}
+```
+
+- **Idempotency key.** `ctx.idempotencyKey()` is `<workflowId>:<stepId>`, the same on every attempt. An activity
+  calling an external system passes it on. This is the one thing the engine cannot do for the user: an activity is
+  run **at least once**. A crash after the external call and before the commit runs it again. The documentation must
+  say this in plain words, because "atomic workflows" will otherwise be read as "exactly-once side effects".
+- **Exactly once for in-database effects.** An activity that only writes to the application's database through the
+  current `UnitOfWork` (an aggregate command, a document write) commits that write in the transition's transaction.
+  Opt in with `@WorkflowActivity(transactional = true)`. Such an activity runs inside the transaction and must not
+  call out.
+- **Retries belong to the workflow, not the queue.** `ActivityOptions` carries a `RetrySchedule` (initial delay,
+  multiplier, max delay, max attempts, non-retryable exception types) and an attempt timeout. On a failed attempt the
+  consumer's transaction appends `ActivityAttemptFailed` (so every attempt is visible in the history) and enqueues the
+  next `RunActivity` with the backoff as its delivery delay. The queue message itself is acknowledged. The queue's
+  own `RedeliveryPolicy` is left for engine-level failures (database unavailable, serialisation), where the engine
+  does not get as far as recording anything. After the last attempt the transition appends `ActivityFailed` and runs
+  `decide`. The queue's built-in permanent-error list (the one that dead-letters an `IllegalArgumentException`
+  on first delivery) does not apply to an activity's own exceptions, because the engine catches them; only the
+  `RetrySchedule`'s non-retryable types stop retries early.
+- **Non-transactional activities never run inside a transaction.** How they are run without holding a connection is
+  the next section.
+
+### Long-running work without exhausting the database
+
+The rule: **no database connection or transaction is held while an activity's own work runs, and none is held while a
+workflow waits.** A workflow can run for weeks and an activity for hours without holding a pooled connection or a
+lock, and without depending on the queue's `messageHandlingTimeout`.
+
+Waiting costs nothing beyond rows. A workflow waiting for a timer or a signal is a stream plus, for a timer, one queue
+row with a future delivery time. No thread, connection or lock is held between transitions. A million workflows
+waiting for a T+2 settlement cost a million queue rows and nothing else.
+
+Activities run in three short transactions. The pattern is the lease-and-fencing-token model that the event log
+already uses for its subscriptions, applied to one activity attempt:
+
+1. **Claim (short transaction, in the queue handler).** The `RunActivity` handler appends
+   `ActivityStarted(step, attempt, worker, leaseUntil)` with the expected event order. In the same transaction it
+   enqueues a `FireTimer` for the heartbeat deadline, and the message is acknowledged. That handler transaction then
+   commits, and the connection goes back to the pool.
+2. **Run (no transaction).** The handler has handed the activity to the activity executor, a bounded pool of
+   virtual threads with a per-activity-type concurrency limit (`maxConcurrent`, default 16). It runs there with no
+   connection held. If it needs the database it opens its own short units of work, as any application code does.
+3. **Heartbeat (short transactions, as needed).** `ctx.heartbeat(details)` extends the lease. It updates a row in a
+   small `wf_activity_leases` table, not the history, so heartbeats do not grow the stream, and it stores an optional
+   **progress checkpoint** (`details`, JSON). A retried attempt starts with `ctx.lastCheckpoint()`, so a file
+   parse can resume at the last committed line instead of line one. Heartbeats are throttled: at most one write per
+   `heartbeatInterval` (default leaseDuration / 3) per attempt, however often the activity calls it.
+4. **Complete (short transaction).** The result is recorded by a normal transition: `ActivityCompleted(step, attempt,
+   result)`, then `decide`, the next effects and enqueues. The attempt number is the **fencing token**. A result whose
+   attempt is no longer the current one is a late zombie whose lease expired and was retried. It is recorded as
+   ignored and never applied. The same check covers asynchronous completion (below).
+
+If the worker dies or stalls, the heartbeat-deadline `FireTimer` comes due. Its transition checks the lease table:
+
+- **The lease was renewed:** the transition re-arms the timer for the new deadline. It is one queue row per attempt, moved
+  forward lazily, never one per heartbeat.
+- **The lease ran out:** the transition appends `ActivityAttemptFailed(timeout)` and schedules the next attempt under
+  the `RetrySchedule`.
+
+The activity code itself sees the loss through `ctx.heartbeat()`, which throws `ActivityLeaseLostException` once
+another attempt has started. A well-behaved activity stops at its next heartbeat; a badly behaved one is fenced out at
+completion.
+
+**Asynchronous completion.** An activity that hands work to an external system and gets the answer later by webhook
+returns `ActivityResult.pending()` from step 2. No thread waits. The answer arrives through
+`DurableWorkflows.completeActivity(workflowId, stepId, attempt, result)`, typically from a webhook controller or an
+Inbox handler, and is a normal transition with the same fencing. The attempt's `startToCloseTimeout` still bounds
+the wait, through the same timer.
+
+**Protecting the pool.** Three settings protect the database.
+
+| Setting | Default | Protects against |
+|---|---|---|
+| `maxConcurrent` per activity type | 16 | A fan-out of 10 000 steps opening 10 000 connections, or flooding a downstream system |
+| Number of transition consumers per workflow type (queue consumer threads) | 4 | Transitions competing with the application's own traffic. Each holds a connection only for its short transaction |
+| `maxScheduledPerTransition` | 1 000 | One `decide` enqueueing an unbounded fan-out in a single transaction. Larger fan-outs go in batches (below) |
+
+The steady-state connection use of the engine is therefore bounded by the transition consumers plus the heartbeat
+and claim transactions in flight, regardless of how many workflows exist or how long their activities run.
+
+### Large data and large fan-outs
+
+- **Payloads go by reference.** An activity request or result above `maxPayloadBytes` (default 256 KiB) is refused at
+  the transition. The history is read on every transition and must stay small. A large input (an uploaded file) is
+  stored before the workflow starts, or by its first activity, in a table or object store the application owns. The
+  workflow carries a reference with an id, a size and a checksum. Intermediate data (parsed lines, generated commands,
+  projected balances) goes in staging tables keyed by workflow id, written by activities. The workflow carries counts
+  and totals, never rows.
+- **Fan-out in chunks.** One step per chunk, not per item: `apply#chunk-0042` applies items 42 000-42 999 from the
+  staging table. `ctx.forEachChunk(id, totalItems, chunkSize, maxParallel, chunk -> request)` schedules at most
+  `maxParallel` chunks at a time and the next ones as earlier ones complete. A million items in chunks of 1 000 is
+  1 000 steps, well inside the history limit, without one row per item in the history.
+- **Child workflows** (see *Later*) are the answer when each item is a process of its own with waits and retries,
+  rather than a unit of work.
+
+### A domain dry-run inside a workflow: preview, approve, apply
+
+Users who ask for "dry-runnable" often mean something different from D2's shadow run. They mean that the *business
+operation* can be previewed: "show me what these 40 000 commands would do to the accounts, let me check it, then do it".
+That is not a dry-run of the workflow. It is a step of the workflow, and it is common enough to deserve support:
+
+- **`@WorkflowActivity(transactional = true, rollbackOnly = true)`.** The activity runs its commands through the
+  normal command handlers, in a unit of work that the engine always rolls back. It reads the state the commands
+  produced (balances, positions) from the loaded aggregates inside that unit of work. It returns a summary as its result,
+  or writes it to a staging table through a *separate* unit of work, because the rolled-back one cannot keep anything.
+- **The hazard it must guard against: holes in the event log.** An event-log append that rolls back leaves a hole in
+  the aggregate type's `global_order`. Every `CONTIGUOUS` subscriber of that type (every view) waits until a probe
+  proves the hole can no longer commit. A rolled-back dry-run of 40 000 commands that actually executed its appends
+  would stall every account view.
+  - It is safe when appends are deferred to commit, as `StatefulAggregateRepository` does: it appends in
+    `beforeCommit`, so a rolled-back unit of work never executes an append.
+  - It is not safe for a command handler that appends eagerly.
+  - So the rollback-only unit of work installs an event-store interceptor that **refuses any append** with a clear
+    exception, instead of trusting the handler shape. A dry-run that would draw a `global_order` fails loudly instead
+    of stalling views.
+- **Drift between preview and apply.** Production keeps running between the preview and the apply. The preview
+  records each touched aggregate's event order. The apply step is a transactional activity, exactly once with its
+  workflow transition, and appends with those expected orders. A changed aggregate fails its chunk with
+  `OptimisticAppendToStreamException`, and the workflow decides: re-preview that chunk and re-check the thresholds,
+  or apply anyway if the rule allows it. That choice is the application's, expressed in the definition.
+- **Approval is a signal with a timeout.** `ctx.awaitSignal(Approved.class, Duration.ofHours(8))` waits for a person.
+  Auto-approval is a branch in the definition, when every check is inside its threshold.
+
+### Starting, signalling, cancelling
+
+```java
+DurableWorkflows workflows = ...;
+
+workflows.start(OrderFulfilmentFlow.class, WorkflowId.of(order.id()), placeOrder);  // idempotent by id
+workflows.signal(WorkflowId.of(order.id()), new Packed(shipmentId));
+workflows.cancel(WorkflowId.of(order.id()), "customer cancelled");
+WorkflowStatus status = workflows.status(WorkflowId.of(order.id()));
+```
+
+- Each call is a transition and joins the caller's unit of work when there is one, so starting a workflow commits or
+  rolls back with the command that caused it.
+- `start` appends `WorkflowStarted` with expected event order "no stream". Starting an existing id with an equal
+  input is a no-op that returns the existing instance; a different input is refused.
+- A signal to a completed or unknown instance is refused, not silently dropped.
+- Signals from other services arrive through an Inbox handler calling `signal`.
+- `CausationContext` is bound around every transition, so events an activity appends record the workflow event that
+  caused them.
+
+### Versioning
+
+Long-running instances outlive deploys, so a definition changes under running instances. The rules:
+
+1. **An instance is pinned to the version it started on.** `WorkflowStarted` records the `WorkflowType` version, and
+   the engine dispatches each instance to the registered definition of that version. Keeping the old class
+   registered until its instances finish is the safe default; the visibility table shows how many are left per
+   version.
+2. **Within one version, compatible edits are allowed.** Adding steps after the furthest point any running
+   instance has reached, adding branches, and changing a step's implementation (the activity, not its id or request
+   shape) are all compatible.
+3. **Anything else diverges, and a divergence stops the instance instead of corrupting it.** Examples:
+   - a step id the history recorded is no longer asked for at that point
+   - a step is asked for with a different request
+   - a step's result no longer deserialises
+
+   The transition appends `WorkflowDiverged` with the difference and schedules nothing. The instance shows as
+   `DIVERGED` in the admin view. An operator can resume it after a fix (`Resume`), fail it, or (later) migrate it.
+
+The shadow run (below) is the tool for checking a change before a deploy. Run the new definition against a
+copy of a running instance's history and look for `WorkflowDiverged` (see *Later* for automating this).
+
+### History length
+
+The DSL re-runs from the top and the core loads the full stream on every transition, so the history must stay
+bounded:
+
+- **Snapshots.** The engine snapshots the folded state every N events (default 100) through the event log's snapshot
+  support, and the DSL snapshots its journal the same way.
+- **A hard limit.** `maxHistoryEvents` (default 10 000) fails a transition that would exceed it, with a message that
+  points to `continueAsNew`.
+- **`continueAsNew(input)`.** This effect completes the instance and starts a fresh one of the same id with a new
+  stream generation. It is for workflows that loop forever (a subscription renewal, a polling process).
+
+## Shadow run (dry-run)
+
+```java
+ShadowRunResult result = workflows.shadow(OrderFulfilmentFlow.class)
+    .input(placeOrder)
+    .stub(ReserveStock.class, req -> new StockReserved("R-1"))
+    .stub(CapturePayment.class, req -> { throw new CardDeclined(); })
+    .signal(Packed.class, after(Duration.ofHours(4)))
+    .run();
+
+result.outcome();     // FAILED("not fulfilled")
+result.trace();       // every fact and effect in order, with virtual timestamps
+result.unstubbed();   // activities the run reached that had no stub
+result.finalState();
+```
+
+What a shadow run is:
+
+- **The same definition and the same transition code**, run against an in-memory history instead of the event log.
+  Nothing is appended, enqueued or committed. A shadow run needs no database at all, so it runs in a unit test.
+- **Activities never run.** Each one is resolved by a stub, by a recorded result, or not at all. An unstubbed activity
+  either fails the run (`strict()`, the default in tests) or completes with a placeholder and is listed in
+  `unstubbed()` (`lenient()`, for exploration). Running a real activity is not offered: whether an activity is "safe
+  to run for real" is not something the engine can know, and getting it wrong would be a real side effect from a
+  dry-run.
+- **Time is virtual.** Timers fire when the virtual clock reaches them; the clock jumps to the next due timer or
+  scripted signal. A three-day timeout takes no time.
+- **Shadow from a live instance.** `workflows.shadow(workflowId)` loads the instance's real history read-only, so
+  completed steps replay their recorded results, then continues in shadow from where the instance is with the given
+  stubs. This answers "what happens next if the warehouse never answers?" for a real order. With a different
+  definition version it is also the manual pre-deploy check for divergence.
+- **Exposed in the admin API** as a read-only operation, `POST /workflows/{type}/shadow`, taking an input, stub
+  results and scripted signals as JSON. It runs on the serving instance and returns the trace. It needs the reader
+  role, because it writes nothing.
+
+## Visibility and admin
+
+- **The instances view.** An `EventLogViewProcessor` over every `wf_*` aggregate type maintains `wf_instances`: id,
+  type, version, status (`RUNNING`, `WAITING_TIMER`, `WAITING_SIGNAL`, `COMPLETED`, `FAILED`, `DIVERGED`,
+  `CANCELLING`), current step, attempts of the current step, last error, next timer, started and updated timestamps,
+  and an optional business key. The view is `CONTIGUOUS` and exactly once, so the status table is never ahead of or
+  behind the history it was built from.
+- **Admin surface.** The admin surface is one contract kept in three places: a `DurableWorkflowsApi` SPI, its rows in
+  the `EssentialsAdminApiSpec` mapping table, and a controller in `spring-boot-starter-admin-api`. Operations:
+  - list and filter instances
+  - get an instance with its history
+  - signal, cancel or terminate an instance
+  - retry a failed step now
+  - resume a diverged instance
+  - start a shadow run
+  - count running instances per version
+
+  Reads need a new `WORKFLOW_READER` role, changes `WORKFLOW_WRITER`; `ESSENTIALS_ADMIN` does both.
+- **Admin UI.** A *Workflows* page: the instance list, and per instance a timeline of facts and effects with each
+  activity's attempts.
+- **Meters.** `essentials.workflow.transitions` (outcome), `essentials.workflow.activity.attempts` (outcome),
+  `essentials.workflow.instances` (gauge by status and version, from the view), and
+  `essentials.workflow.transition.retries` (optimistic conflicts).
+
+## Module layout
+
+| Module | Contents |
+|---|---|
+| `components/durable-workflows` | Core API (`WorkflowDefinition`, facts, effects), step DSL, transition engine, activity worker, shadow runner, `DurableWorkflowsApi`. Depends on `postgresql-event-log`, `postgresql-event-log-processor`, `foundation`. Third-party dependencies `provided`, as everywhere |
+| `spring-boot-starter-durable-workflows` | Registers every `WorkflowDefinition` and `@WorkflowActivity` bean, the queue consumers, the instances view and schema contributor; `essentials.workflows.*` properties; takes `properties.getSchema().getMode().schemaOwnership()` like every schema-owning bean |
+| `spring-boot-starter-admin-api`, `-admin-ui` | The controller and the page |
+| `kotlin-eventsourcing` (later) | A Kotlin step DSL with `suspend`-free syntax over the same core |
+
+## Verification examples
+
+Three worked examples are written **before** the engine, as the specification it must satisfy. Each one stresses
+something the others do not, and none is done until it runs with injected faults, on two instances and as a shadow
+run.
+
+### E1 — Trade reconciliation file import (from a production trading engine)
+
+This case comes from a production trading engine outside this repository, and is the kind of process users describe
+when they ask for durable workflows. A counterparty sends a large reconciliation file, and every line becomes a cash or
+position correction on an account. Applying it blindly is not acceptable: a rule or a person must see the effect first.
+
+It is rebuilt here as a self-contained example: a minimal event-sourced `Account` aggregate (cash balance and
+positions, appending at commit), a file format with a control-total trailer, a generator for files of any size, and a
+background load that keeps changing accounts while the import runs. It is not part of the trading demo.
+
+| # | Step | Kind | What it proves |
+|---|---|---|---|
+| 1 | Store the uploaded file (500 k-1 M lines) in a files table; start the workflow with its id, size and checksum | caller's transaction | Payloads by reference; start joins the upload's unit of work |
+| 2 | Parse into a staging lines table, heartbeating every 10 000 lines with the line offset as checkpoint | long activity | A parse killed at line 600 000 resumes at the last checkpoint, not at 0; no connection held for the parse's duration |
+| 3 | Match lines to accounts and build the account commands into a staging commands table; unmatched lines become breaks | activity | Staging data keyed by workflow id; history holds only counts |
+| 4 | Dry-run apply: run the commands per chunk in a rollback-only unit of work; record projected balances and each account's event order | `forEachChunk`, rollback-only | Domain dry-run; no event-log append, so no hole and no stalled view (asserted by `oldest_candidate_age` staying 0) |
+| 5 | Check balances: control totals equal the file trailer; no projected negative balance; breaks under a threshold | pure, in `run` | Deterministic logic between steps |
+| 6 | Auto-approve when every check passes; otherwise wait for an `Approved` or `Rejected` signal, escalating after 4 hours and expiring after 24 | signal and timers | Human in the loop |
+| 7 | Apply per chunk, exactly once, with the dry-run's expected event orders; a drifted chunk is dry-run again and re-checked | transactional `forEachChunk` | Atomic apply together with the workflow's progress; drift while the background load runs |
+| 8 | Wait until the account view has caught up past the last apply; compare actual with projected balances | condition poll | Reading your own writes through a `CONTIGUOUS` view |
+| 9 | Write the report; on any failure after step 7 began, it lists exactly which chunks applied | activity | No half-applied file is ever unaccounted for |
+
+Faults to pass:
+- kill an instance during each of steps 2, 4 and 7
+- restart the database during step 7
+- deploy a new definition version mid-run
+- upload the same file twice: same workflow id, so the second start is a no-op
+- a 1 M line file with `maxConcurrent` 4, staying under a fixed connection-pool size
+
+### E2 — Trading demo: order and settlement lifecycle
+
+Place order, then reserve shares or hold funds, then submit to the exchange, then partial fills, then expiry at the
+business-day close, then settlement at T+2 business days (`BusinessCalendar`), then settle the trade or reverse the
+booking. Today this is spread over several reactions (`OrderLedgerProcessor`, `ExchangeOrderRouter`,
+`SettlementLedgerProcessor`).
+
+What it proves:
+- **Volume.** One workflow per order, at the order-flow load generator's rate. Measure transitions per second and
+  step-to-step latency against today's reactions, with equal burst counts.
+- **Long waits at scale.** Hundreds of thousands of workflows waiting on T+2 timers.
+- **Signals from translated external events.** Fills, settlement reports and late fills after close.
+- **Behaviour under the demo's fault scripts** (`run-faults.sh`, the exchange-simulator outage) with nothing left
+  stuck.
+
+The withdrawal flow is a smaller second case:
+- hold funds, then submit to the payment gateway, then wait for the webhook
+- the bank returns the payment days later, and the flow credits the return
+- that return is a compensation arriving after "success"
+
+### E3 — Webshop: the order flow, rewritten and then expanded
+
+Today the webshop (Kotlin, `presentation` branch) builds this from hand-written automations:
+- `HoldFundsOnOrderPlacedPolicy`
+- packaging by a person
+- `CaptureFundsWhenPackagedPolicy`
+- the asynchronous capture webhook
+- `CaptureReconciler` for unanswered captures
+- shipping, published to Kafka
+
+**Step 1, rewrite:** the same behaviour as one workflow, with no work-item rows and no reconciler. Compare the code,
+tests and failure behaviour side by side. This is the teaching example and the Kotlin DSL's first user.
+
+**Step 2, expand:**
+- customer cancellation at any point, with compensation (release the hold, refund the capture)
+- a packaging deadline that escalates, then cancels
+- partial shipment of a split order using child workflows
+- a capture that never gets an answer, handled by an activity timeout instead of a reconciler
+
+## Open questions
+
+1. **Inline or queued transitions for signals.** `signal` runs its transition in the caller's unit of work, which
+   gives the caller immediate feedback and atomicity but makes the caller pay for loading the history. An alternative
+   is to enqueue a `Signal` message and return. Proposal: inline by default, with a queued variant for callers on a
+   hot path.
+2. **Where the DSL's journal lives.** The proposal is to rebuild it from the history on each transition, plus
+   snapshots. That needs measuring with 50+ step workflows before it is settled.
+3. **Business-key lookup.** Many users will know an order id rather than a workflow id. Should the
+   `WorkflowId` simply be the business key (the proposal), or should there be a separate indexed key?
+4. **Timer precision under load.** A delayed queue message is due "at or after" its time. The expected lateness under
+   load is the queue's polling interval; it needs a number before documenting.
+5. **Mongo.** The design uses the event log, which is PostgreSQL only. A Mongo variant would need its own history
+   store, and is not planned.
+6. **Where E1 lives — decided 2026-12-07: a new `examples/` module.** It must be excluded from the release in three
+   places (root `pom.xml` `excludeArtifacts`, the release workflow's `-pl` list, and `skipPublishing` in the module);
+   CI job `release-exclusions` checks it.
+7. **Rollback-only dry-run for eagerly appending handlers.** The append-refusing interceptor makes E1's dry-run fail
+   for a command handler that appends eagerly, rather than making it work. Is an in-memory dry-run (load, `decide`,
+   `evolve`, no unit of work) worth offering for `Decider`-based handlers?
+8. **Where E3 lives.** The webshop is on the `presentation` branch and the classic engine. E3 needs it on the event
+   log, which means porting its processors first.
+
+## Later
+
+Built on the same machinery, out of scope now:
+
+- **Replay check** (the dry-run kind not chosen in D2): run a new definition against every running instance's
+  history and report divergences, as a test helper and a CI gate before deploy.
+- **Plan preview**: a static view of which steps a definition can reach, for the Decider form only.
+- **Child workflows**: a `StartChild` effect, with the child's completion delivered as a fact to the parent.
+- **Instance migration**: move a diverged instance to a new version with a user-supplied history mapping.
+
+## Implementation plan
+
+Each phase ends green on `scripts/fast-verify.sh` and adds its `NEXT_VERSION_RELEASE.md` entry. The module ships as
+**preview**, like the event log.
+
+**Phase 0: the examples as tests, before any engine code.** Write E1, E2 and E3 as definitions plus shadow-run tests
+against the proposed API. A definition that is awkward to write is an API defect found for free. The engine phases
+below then close the gates one at a time:
+
+| Gate | Closed after phase |
+|---|---|
+| E1 runs end to end on one instance | 3 |
+| E3 rewrite passes the webshop's existing behaviour tests | 4 |
+| E1 survives every listed fault on two instances | 5 |
+| E2 meets the performance gate | 9 |
+
+1. **Core types and the transition engine.** `WorkflowDefinition`, facts, effects, the in-memory transition loop
+   (which is also the shadow runner's). Unit tests only, written as given-facts-expect-effects.
+2. **Persistence.** Event-log streams, the optimistic transition, the queue and the activity worker, timers. The
+   decisive integration test kills an instance between every pair of statements of a transition and checks that the
+   history, the queue and an in-database activity's write stay consistent.
+3. **Activity retries, async completion, cancellation, compensation.**
+4. **The step DSL**, with the determinism guard and the suspension-swallowing detection.
+5. **Versioning and divergence.**
+6. **Shadow run**, including from a live instance.
+7. **Visibility view, admin API (three places), admin UI, meters.**
+8. **Starter, `LLM/LLM-durable-workflows.md`, traps, plugin skill support** (an automation slice can be a workflow).
+9. **Performance gate.** Transitions per second and step-to-step latency on the trading-demo hardware, against a
+   hand-written reactor-plus-queue process as the baseline.
