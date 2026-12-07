@@ -27,7 +27,6 @@ import dk.trustworks.essentials.components.foundation.types.EventId;
 import org.slf4j.*;
 
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 import static dk.trustworks.essentials.shared.FailFast.*;
@@ -252,7 +251,7 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
         var message = new ForwardedEvent(event.payload(), event.raw().aggregateId(), event.eventOrder().longValue(), messageMetaData(event));
         if (seams.has(ProcessorMutant.INBOX_FORWARD_OUTSIDE_PAGE_TRANSACTION)) {
             log.warn("[{}] MUTANT INBOX_FORWARD_OUTSIDE_PAGE_TRANSACTION: {} enqueued in a unit of work of its own", name, event.globalOrder());
-            CompletableFuture.runAsync(() -> unitOfWorkFactory.usingUnitOfWork(() -> inbox.addMessageReceived(message))).join();
+            ProcessorSeams.runOnOwnThread("eventlog-mutant-inbox-forward", () -> unitOfWorkFactory.usingUnitOfWork(() -> inbox.addMessageReceived(message)));
             return;
         }
         unitOfWorkFactory.getRequiredUnitOfWork();

@@ -27,7 +27,6 @@ import dk.trustworks.essentials.components.foundation.types.EventId;
 import org.slf4j.*;
 
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 
 import static dk.trustworks.essentials.shared.FailFast.*;
 
@@ -333,7 +332,7 @@ public abstract class EventLogPartitionedViewProcessor implements Lifecycle {
         }
         if (seams.has(ProcessorMutant.PARTITIONED_ENQUEUE_OUTSIDE_PAGE_TRANSACTION)) {
             log.warn("[{}] MUTANT PARTITIONED_ENQUEUE_OUTSIDE_PAGE_TRANSACTION: {} message(s) enqueued in a unit of work of their own", name, messages.size());
-            CompletableFuture.runAsync(() -> unitOfWorkFactory.usingUnitOfWork(() -> durableQueues.queueMessages(queueName, messages))).join();
+            ProcessorSeams.runOnOwnThread("eventlog-mutant-partitioned-enqueue", () -> unitOfWorkFactory.usingUnitOfWork(() -> durableQueues.queueMessages(queueName, messages)));
             return;
         }
         unitOfWorkFactory.getRequiredUnitOfWork();

@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.eventlog.*;
 
 import java.sql.SQLException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * <b>Test-only</b> seams of a processor: its mutants and how it subscribes (a test routes it through the engine's
@@ -34,6 +35,33 @@ record ProcessorSeams(Set<ProcessorMutant> mutants, Subscriber subscriber) {
 
     boolean has(ProcessorMutant mutant) {
         return mutants.contains(mutant);
+    }
+
+    /**
+     * Runs {@code work} on a new virtual thread named {@code threadName} and waits for it, rethrowing what it threw. A
+     * mutant uses it to step out of the caller's thread-bound unit of work, so its own unit of work is a separate transaction.
+     */
+    static void runOnOwnThread(String threadName, Runnable work) {
+        var failure = new AtomicReference<Throwable>();
+        var thread = Thread.ofVirtual().name(threadName).start(() -> {
+            try {
+                work.run();
+            } catch (Throwable e) {
+                failure.set(e);
+            }
+        });
+        try {
+            thread.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for " + threadName, e);
+        }
+        switch (failure.get()) {
+            case null -> { }
+            case RuntimeException e -> throw e;
+            case Error e -> throw e;
+            case Throwable e -> throw new IllegalStateException(threadName + " failed", e);
+        }
     }
 
     /** How a processor subscribes */
