@@ -18,10 +18,13 @@ package dk.trustworks.essentials.components.eventsourced.aggregates.snapshot;
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.EventOrder;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -47,15 +50,44 @@ class DelayedAddAndDeleteAggregateSnapshotDelegateTest {
     }
 
     @Test
-    void the_default_executor_runs_on_its_own_named_daemon_threads() throws Exception {
+    void the_default_executor_runs_each_operation_on_a_named_virtual_thread() throws Exception {
         var thread = new CompletableFuture<Thread>();
         doAnswer(invocation -> thread.complete(Thread.currentThread())).when(delegate).deleteSnapshots(any(), any(), any(), anyList());
 
         DelayedAddAndDeleteAggregateSnapshotDelegate.delegateTo(delegate).deleteSnapshots(TYPE, "order-1", Object.class, ORDERS);
 
         var ran = thread.get(10, TimeUnit.SECONDS);
-        assertThat(ran.getName()).startsWith("delayed-aggregate-snapshot-");
-        assertThat(ran.isDaemon()).isTrue();
+        assertThat(ran.getName()).isEqualTo("delayed-aggregate-snapshot");
+        assertThat(ran.isVirtual()).isTrue();
+    }
+
+    @Test
+    void bounded_virtual_threads_run_at_most_the_given_number_of_operations_at_once() throws Exception {
+        var executor = DelayedAddAndDeleteAggregateSnapshotDelegate.boundedVirtualThreads(2);
+        var running  = new AtomicInteger();
+        var peak     = new AtomicInteger();
+        var release  = new CountDownLatch(1);
+        var done     = new CountDownLatch(5);
+        for (int i = 0; i < 5; i++) {
+            executor.execute(() -> {
+                peak.accumulateAndGet(running.incrementAndGet(), Math::max);
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                running.decrementAndGet();
+                done.countDown();
+            });
+        }
+
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> running.get() == 2);
+        Thread.sleep(200); // give a third operation the chance to (wrongly) start
+        assertThat(running.get()).isEqualTo(2);
+
+        release.countDown();
+        assertThat(done.await(10, TimeUnit.SECONDS)).as("every operation ran once a permit was free").isTrue();
+        assertThat(peak.get()).isEqualTo(2);
     }
 
     @Test

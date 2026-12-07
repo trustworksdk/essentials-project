@@ -19,7 +19,6 @@ package dk.trustworks.essentials.components.eventsourced.aggregates.snapshot;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.EventOrder;
 import dk.trustworks.essentials.shared.collections.Lists;
-import dk.trustworks.essentials.shared.concurrent.ThreadFactoryBuilder;
 import org.slf4j.*;
 
 import java.util.*;
@@ -34,10 +33,11 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * This ensures that expensive update/clean-up for aggregate snapshots in the database don't affect aggregate persistence performance.
  * <p>
  * The background work runs on the {@link Executor} passed to {@link #delegateTo(AggregateSnapshotRepository, Executor)}, or by default on
- * one fixed-size pool of daemon threads named {@code delayed-aggregate-snapshot-N}, shared by every instance and sized as the JDK's common
- * pool ({@code availableProcessors - 1}, at least 1). It never runs on {@code ForkJoinPool.commonPool()}, where blocking database calls
- * would starve every other user of that pool. A failing background operation, or one the executor rejects, is logged at ERROR and never
- * reaches the caller.
+ * one new virtual thread per operation, named {@code delayed-aggregate-snapshot}, at most {@code availableProcessors - 1} (at least 1) of
+ * them running the delegate at once per instance, so a burst cannot take every database connection. There is no pool: nothing to shut
+ * down, and nothing left running once the operations are done. It never runs on {@code ForkJoinPool.commonPool()}, where blocking
+ * database calls would starve every other user of that pool. A failing background operation, or one the executor rejects, is logged at
+ * ERROR and never reaches the caller.
  */
 public class DelayedAddAndDeleteAggregateSnapshotDelegate implements AggregateSnapshotRepository {
     private static final Logger log = LoggerFactory.getLogger(DelayedAddAndDeleteAggregateSnapshotDelegate.class);
@@ -57,9 +57,9 @@ public class DelayedAddAndDeleteAggregateSnapshotDelegate implements AggregateSn
         return new DelayedAddAndDeleteAggregateSnapshotDelegate(delegateRepository, executor);
     }
 
-    /** Runs the delayed operations on the shared default pool, see the class javadoc */
+    /** Runs the delayed operations on bounded virtual threads, see the class javadoc */
     public DelayedAddAndDeleteAggregateSnapshotDelegate(AggregateSnapshotRepository delegateRepository) {
-        this(delegateRepository, DefaultExecutor.INSTANCE);
+        this(delegateRepository, boundedVirtualThreads(Math.max(1, Runtime.getRuntime().availableProcessors() - 1)));
     }
 
     /**
@@ -136,12 +136,26 @@ public class DelayedAddAndDeleteAggregateSnapshotDelegate implements AggregateSn
         }
     }
 
-    /** The default pool, created on first use and shared by every instance; its daemon threads never block JVM exit */
-    private static final class DefaultExecutor {
-        static final Executor INSTANCE = Executors.newFixedThreadPool(Math.max(1, Runtime.getRuntime().availableProcessors() - 1),
-                                                                      ThreadFactoryBuilder.builder()
-                                                                                          .nameFormat("delayed-aggregate-snapshot-%d")
-                                                                                          .daemon(true)
-                                                                                          .build());
+    /**
+     * @param maxConcurrent the most operations running at once; the rest wait, each on its own (cheap) virtual thread
+     * @return an executor starting a virtual thread per operation, which waits for one of {@code maxConcurrent} permits before running it
+     */
+    static Executor boundedVirtualThreads(int maxConcurrent) {
+        var permits = new Semaphore(maxConcurrent);
+        var threads = Thread.ofVirtual().name("delayed-aggregate-snapshot");
+        return work -> threads.start(() -> {
+            try {
+                permits.acquire();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn("Interrupted while waiting to run a delayed snapshot operation; it is skipped");
+                return;
+            }
+            try {
+                work.run();
+            } finally {
+                permits.release();
+            }
+        });
     }
 }
