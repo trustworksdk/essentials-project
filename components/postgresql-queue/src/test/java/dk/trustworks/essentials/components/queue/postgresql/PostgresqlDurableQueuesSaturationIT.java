@@ -39,16 +39,25 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>
  * The {@code CentralizedMessageFetcher} claims at most a queue's free worker slots per poll. Polling only once per
  * interval capped a queue at {@code parallelConsumers / pollingInterval} messages per second however fast its handler
- * was - with the long interval used here, 8 / 200 ms = 40 msg/s, so draining the backlog would take about 50 s. When a
+ * was - with the long interval used here, 8 / 5 s = 1.6 msg/s, so draining the backlog would take at least 625 s. When a
  * poll fills every free slot the fetcher now polls again as soon as slots free up, so the drain is bounded by the
  * handler and the database rather than by the interval.
+ * <p>
+ * The interval is deliberately long so the test does not measure the build machine. The drain is limited to
+ * {@link #DRAIN_LIMIT}, a fifth of what one poll per interval needs, and still several times what a slow CI runner
+ * takes (about 9 s for this backlog, plus up to one interval before the first poll). With 200 ms and 2,000 messages
+ * the fixed-rate floor was 50 s and the limit a third of it, which a loaded runner (17-18 s against 2.6 s locally)
+ * crossed from time to time.
  */
 @Testcontainers
 class PostgresqlDurableQueuesSaturationIT {
     private static final QueueName QUEUE              = QueueName.of("SaturationQueue");
-    private static final int       MESSAGES           = 2_000;
+    private static final int       MESSAGES           = 1_000;
     private static final int       PARALLEL_CONSUMERS = 8;
-    private static final Duration  POLLING_INTERVAL   = Duration.ofMillis(200);
+    private static final Duration  POLLING_INTERVAL   = Duration.ofSeconds(5);
+    /** One poll per interval: {@code MESSAGES / PARALLEL_CONSUMERS} polls, one {@code POLLING_INTERVAL} apart (625 s) */
+    private static final Duration  FIXED_RATE_DRAIN   = POLLING_INTERVAL.multipliedBy(MESSAGES / PARALLEL_CONSUMERS);
+    private static final Duration  DRAIN_LIMIT        = FIXED_RATE_DRAIN.dividedBy(5);
 
     @Container
     private static final PostgreSQLContainer postgreSQLContainer = EssentialsTestContainers.postgres("saturation-db");
@@ -99,19 +108,16 @@ class PostgresqlDurableQueuesSaturationIT {
                                                                   .setQueueMessageHandler(message -> handled.incrementAndGet())
                                                                   .build());
 
-        Awaitility.waitAtMost(Duration.ofMinutes(2))
+        // Fails within DRAIN_LIMIT, so a fetcher back at one poll per interval fails the test in 2 minutes, not 10
+        Awaitility.waitAtMost(DRAIN_LIMIT)
                   .pollInterval(Duration.ofMillis(50))
-                  .untilAsserted(() -> assertThat(handled.get()).isEqualTo(MESSAGES));
+                  .untilAsserted(() -> assertThat(handled.get())
+                          .as("messages handled within %s; one poll per %s ms interval needs at least %s", DRAIN_LIMIT, POLLING_INTERVAL.toMillis(), FIXED_RATE_DRAIN)
+                          .isEqualTo(MESSAGES));
         var elapsed = Duration.ofNanos(System.nanoTime() - startedAt);
 
-        var ceilingMessagesPerSecond = PARALLEL_CONSUMERS * 1_000d / POLLING_INTERVAL.toMillis();
-        var fixedRateDrain           = Duration.ofMillis((long) (MESSAGES / ceilingMessagesPerSecond * 1_000));
         System.out.printf("%n=== Drained %,d messages with %d consumers and %d ms polling in %,d ms "
-                                  + "(one poll per interval would need at least %,d ms) ===%n%n",
-                          MESSAGES, PARALLEL_CONSUMERS, POLLING_INTERVAL.toMillis(), elapsed.toMillis(), fixedRateDrain.toMillis());
-
-        assertThat(elapsed)
-                .as("draining %s messages at one poll per %s ms interval takes at least %s", MESSAGES, POLLING_INTERVAL.toMillis(), fixedRateDrain)
-                .isLessThan(fixedRateDrain.dividedBy(3));
+                                  + "(limit %,d ms; one poll per interval would need at least %,d ms) ===%n%n",
+                          MESSAGES, PARALLEL_CONSUMERS, POLLING_INTERVAL.toMillis(), elapsed.toMillis(), DRAIN_LIMIT.toMillis(), FIXED_RATE_DRAIN.toMillis());
     }
 }
