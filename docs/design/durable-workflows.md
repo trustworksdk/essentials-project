@@ -1,6 +1,7 @@
 # Durable Workflows
 
-**Status:** proposal, 2026-12-07. Nothing is built. Branch `design/durable-workflows`, cut from
+**Status:** proposal, 2026-12-07, revised 2026-12-09 after review (step DSL explained, activities and step ids
+introduced before their code, strict versioning with an upgrade path). Nothing is built. Branch `design/durable-workflows`, cut from
 `feature/event-store-engine-phase9`, because the design builds on the event-log engine, which is not on `main` yet.
 
 Scoped to a new module, `components/durable-workflows`, plus its Spring Boot starter. It builds on
@@ -35,6 +36,8 @@ Decided with the maintainers on 2026-12-07.
 | D1 | **The core is a pure Decider; a step DSL compiles onto it.** No Temporal-style deterministic replay of arbitrary Java code. | A pure `decide`/`evolve` has no determinism trap, is trivially unit-testable, and makes a dry-run cheap. Linear "step after step" code is still offered, as a thin layer whose determinism surface is the code *between* named steps only |
 | D2 | **Dry-run means a shadow run**: the workflow runs with stubbed or recorded activities and persists nothing. | It is what users ask for. Plan previews and replay checks against production history are possible later on the same machinery (see *Later*) but are not in scope |
 | D3 | **Built on the event-log engine (`postgresql-event-log`)**, not the classic event store. | Building it twice is the alternative. The consequence: durable workflows ship no earlier than the event log leaves preview |
+| D4 | **Versions are explicit and strict** (decided 2026-12-09). Any change to a definition's steps, step ids, request or result types, or branching is a new version. Versions run side by side, each instance runs the version it started on, and an explicit upgrade moves a running instance to a newer version. | A version number must say exactly which code an instance runs. "Compatible edits within a version" made that unanswerable, and left long-running instances with no way forward except waiting them out |
+| D5 | **The step DSL keeps the replay style** (decided 2026-12-09): the engine calls `run` again from the top on every transition. A declarative flow builder was considered and rejected (see *The step DSL*). | Ordinary Java control flow (`if`, loops, `try`) for branching, which a builder turns into a graph API |
 
 ## The server is the database
 
@@ -81,13 +84,21 @@ What makes the atomicity possible, and is already true today:
 
 | Term | Meaning |
 |---|---|
-| **Workflow type** | A named, versioned definition, e.g. `OrderFulfilment` v3 |
-| **Workflow instance** | One run, identified by a caller-chosen `WorkflowId` (usually a business key) |
+| **Workflow type** | A named definition, e.g. `OrderFulfilment`. Has one or more **versions** registered side by side (D4) |
+| **Workflow instance** | One run, identified by a caller-chosen `WorkflowId` (usually a business key). Runs the version it started on until explicitly upgraded |
 | **History** | The instance's event-log stream: every fact the workflow has observed and every effect it has issued |
 | **Fact** | Something that happened *to* the workflow: started, activity completed or failed, timer fired, signal received, cancel requested |
 | **Effect** | Something the workflow *asks for*: schedule an activity, start a timer, complete, fail, compensate |
-| **Activity** | A named unit of side-effecting work, run by an activity worker with retries. Each scheduled activity has a stable **step id** |
+| **Activity** | The only way a workflow does work. A definition is pure and may not touch the world, so every side effect (a call to another system, a write to the database) is an activity, run by the engine outside the definition, with retries. See *Activities* for the two kinds |
+| **Step** | One point in a definition where the workflow waits for something: an activity's result, a timer or a signal |
+| **Step id** | The name the workflow author gives a step, e.g. `"reserve"`. Written in the definition, unique within an instance, recorded in the history. It names *this use* of an activity in *this* workflow, not the activity itself, and is part of the version's contract |
+| **Activity type** | The stable name of an activity implementation, e.g. `@WorkflowActivity("Inventory.Reserve")`. Recorded in the history instead of a class name, so renaming the class does not break running instances |
 | **Transition** | One atomic transaction: append a fact, run `decide`, append the resulting effects, enqueue the work they ask for |
+
+The three identifiers in one line: `ctx.step("reserve", new ReserveStock(lines), …)` schedules **step** `"reserve"`
+with a request of type `ReserveStock`, which the engine routes to the **activity type** `Inventory.Reserve`, the one
+activity registered for that request type. Two workflows (or one workflow twice, as `"reserve"` and `"reserve-backorder"`)
+can use the same activity type under different step ids.
 
 ## The core: a workflow is a Decider
 
@@ -171,6 +182,31 @@ Rules the engine enforces:
 - **Terminal states.** After `Complete` or `Fail` the instance accepts no more facts except reads. Late activity
   results and timers are recorded as ignored, not lost.
 
+### Where step ids come from
+
+A step id is a string the workflow author writes in the definition: the first argument of `schedule(...)` in the
+Decider form, of `ctx.step(...)`, `ctx.awaitSignal(...)` and `ctx.sleep(...)` in the DSL. It is not derived from the
+activity type, the request class or the position in the code. Each kind of step id comes from one place:
+
+| Step id | Comes from |
+|---|---|
+| `"reserve"` | Written by the author |
+| `"apply#chunk-0042"` | Derived by `ctx.forEachChunk("apply", …)` from the author's id and the chunk number |
+| `"reserve#compensate"` | Derived by the engine for a step's compensation |
+| `"reserve"` attempt 3 | Not a new id: retries are attempts of the same step, numbered in the history |
+
+A step id must be unique within an instance and deterministic: computed from the input and earlier results only, never
+from a clock or a random number. The engine uses it as the key for everything about the step:
+
+- the history events (`ActivityScheduled`, `ActivityCompleted`, …)
+- the `RunActivity` and `FireTimer` queue messages
+- the activity's idempotency key
+- the admin timeline
+
+Because running instances and in-flight queue messages refer to steps by id, step ids are part of a version's contract:
+renaming one is a new version, and moving a running instance across the rename is an upgrade with a step-id map (see
+*Versioning*).
+
 ### Why facts and effects are engine types
 
 An alternative is to let the definition's own domain events be the history, as in an aggregate. It was rejected for
@@ -181,20 +217,35 @@ application's own aggregates, and the workflow can be started by, or receive sig
 ## The step DSL
 
 Most processes are linear with a few branches, and the Decider form makes the author write a state machine by hand.
-The DSL lets them write the process as one method:
+The DSL lets them write the process as one method, `run`.
+
+**Read this first: nobody calls `run` once and waits for it.** `run` is not executed as a long-lived call that blocks
+for three days. It is the *definition* of the process, and the **engine** calls it again, from the top, on every
+transition: once when the workflow starts, and once each time an activity completes, a timer fires or a signal
+arrives. Each call is short (microseconds) and ends in one of two ways:
+
+- **It reaches a step that has no result yet.** The `ctx` call records "schedule this" and ends the call by throwing an
+  engine-owned suspension. The engine catches it, persists the scheduled work, and the call is over. No thread waits.
+- **Every step it reaches already has a result.** Then `run` returns normally, and its return value becomes the
+  workflow's `Complete` effect. This is the only way `run` ever "completes", and it happens on the last transition.
+
+So the code reads like a blocking program, but executes as a series of short replays, each one getting one step
+further because the history holds one more result. `StepWorkflow` is a `WorkflowDefinition` whose `decide` is "replay
+`run` against the history", nothing more.
 
 ```java
 public final class OrderFulfilmentFlow extends StepWorkflow<PlaceOrder, FulfilmentSummary> {
     public WorkflowType type() { return WorkflowType.of("OrderFulfilment", 2); }
 
+    @Override   // called by the engine on every transition, never by application code
     protected FulfilmentSummary run(PlaceOrder order, StepContext ctx) {
-        var reservation = ctx.step("reserve", new ReserveStock(order.lines()), StockReserved.class)
-                             .compensateWith(r -> new ReleaseStock(r.reservationId()));
+        StockReserved reservation = ctx.step("reserve", new ReserveStock(order.lines()), StockReserved.class,
+                                             r -> new ReleaseStock(r.reservationId()));      // compensation
 
-        var payment = ctx.step("charge", new CapturePayment(order.total()), PaymentCaptured.class)
-                         .compensateWith(p -> new Refund(p.paymentId()));
+        PaymentCaptured payment = ctx.step("charge", new CapturePayment(order.total()), PaymentCaptured.class,
+                                           p -> new Refund(p.paymentId()));                  // compensation
 
-        var packed = ctx.awaitSignal(Packed.class, Duration.ofDays(3));
+        Optional<Packed> packed = ctx.awaitSignal("packed", Packed.class, Duration.ofDays(3));
         if (packed.isEmpty()) {
             throw ctx.failAndCompensate("warehouse did not pack within 3 days");
         }
@@ -203,17 +254,35 @@ public final class OrderFulfilmentFlow extends StepWorkflow<PlaceOrder, Fulfilme
 }
 ```
 
-**How it compiles onto the core.** `StepWorkflow` implements `WorkflowDefinition`. Its state is the journal: the
-facts received so far, indexed by step id. Its `decide` runs `run(...)` from the top against that journal:
+The same order, transition by transition:
 
-- `ctx.step(id, …)` returns the journalled result when the step has completed.
+| # | Triggered by (fact appended) | What the engine's call of `run` does | Effects persisted |
+|---|---|---|---|
+| 1 | `start(...)` → `Started` | `"reserve"` has no result → suspend | `ScheduleActivity("reserve", ReserveStock)` |
+| 2 | `ActivityCompleted("reserve")` | `"reserve"` returns the recorded `StockReserved`; `"charge"` has no result → suspend | `ScheduleActivity("charge", CapturePayment)` |
+| 3 | `ActivityCompleted("charge")` | `"reserve"`, `"charge"` return recorded results; `"packed"` has no signal → suspend | `StartTimer("packed", 3 days)` |
+| 4a | `SignalReceived(Packed)` | all three return recorded values; `run` **returns** | `CancelTimer("packed")`, `Complete(summary)` |
+| 4b | `TimerFired("packed")` instead | `awaitSignal` returns empty; `failAndCompensate` | `ScheduleActivity("charge#compensate", Refund)`, `ScheduleActivity("reserve#compensate", ReleaseStock)`, then `Fail` once both complete |
+
+**How it maps onto the core.** `StepWorkflow` implements `WorkflowDefinition`. Its state is the journal: the facts
+received so far, indexed by step id. Its `decide` runs `run(...)` from the top against that journal:
+
+- `ctx.step(id, …)` returns the journalled result when step `id` has completed.
 - Otherwise it records a `ScheduleActivity` effect and suspends the run.
-- `awaitSignal` and `sleep` do the same with timers and signals.
+- `awaitSignal(id, …)` and `sleep(id, …)` do the same with signals and timers. Every suspension point takes a step id,
+  so every point the history refers to has a stable name (see *Versioning*).
 - `decide` returns the effects collected up to the first suspension.
 
 There are no continuations, threads or bytecode tricks; the method is simply run again on every transition.
 Its cost is linear in the number of completed steps and bounded by a configurable maximum history length (see *History
 length*).
+
+**Alternative considered: a declarative flow builder** (`flow().step("reserve", …).then("charge", …).awaitSignal(…)`),
+which separates definition from execution visibly. Rejected for the core DSL (D5): every branch, loop and
+`try`/`catch` becomes a builder construct (`.when(...)`, `.forEach(...)`, `.onFailure(...)`), and a step's result is
+only available inside lambdas passed further down the chain, so a five-step flow with two branches becomes a nested
+graph. Replay keeps plain Java for that. A builder remains possible later on the same core, since both compile to a
+`WorkflowDefinition`; the plan preview in *Later* would be its main gain.
 
 **The determinism surface.** Only the code *between* steps must be deterministic. Inside `run`:
 
@@ -275,7 +344,8 @@ first suspension goes out in one transition.
 run that returned or threw something else after a suspension was requested, and fails the transition with a message
 naming the step. This needs to be an ESS trap entry once built.
 
-**Compensation (saga).** `compensateWith` registers an undo activity for a completed step. `ctx.failAndCompensate`, a
+**Compensation (saga).** The optional last argument of `ctx.step` registers an undo activity for that step once it
+has completed. `ctx.failAndCompensate`, a
 `CancelRequested` fact, or an exhausted step with no handler schedules the registered compensations in reverse
 completion order, each with its own step id (`<step>#compensate`) and retries, then fails the instance. In the core,
 compensation is just more effects; the DSL bookkeeps it.
@@ -290,7 +360,7 @@ compensation is just more effects; the DSL bookkeeps it.
   type, so all versions of a type share one stream space.
 - **Event payloads are the engine's records** (`WorkflowStarted`, `ActivityScheduled`, `ActivityAttemptFailed`,
   `ActivityCompleted`, `ActivityFailed`, `TimerStarted`, `TimerFired`, `TimerCancelled`, `SignalReceived`,
-  `CancelRequested`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowDiverged`). Application payloads inside them
+  `CancelRequested`, `WorkflowUpgraded`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowDiverged`). Application payloads inside them
   (activity requests and results, signals, input, result) are stored as JSON through `EssentialsObjectMappers`. That
   makes them part of the JSON contract like any event payload, including the Jackson 3 constructor parameter
   name rule.
@@ -333,23 +403,43 @@ handler call, then left to queue redelivery.
 
 ### Activities
 
+**What they are for.** A workflow definition is pure: it decides *what* should happen, and cannot do anything itself.
+An activity is where the doing happens. Every interaction with the world goes through one: charging a card, calling
+a warehouse API, sending an e-mail, but also writing to the application's own aggregates and tables. The engine runs
+the activity outside the definition, records its result in the history, retries it when it fails, and hands the
+result back to the definition as a fact.
+
+There are two kinds, and the difference is whether the activity's effect can be part of the transition's transaction:
+
+| Kind | Effect | Runs | Guarantee |
+|---|---|---|---|
+| **External** (the default) | Outside the application's database: another service, a payment provider, e-mail, a file store | With no transaction or connection held (see *Long-running work*) | **At least once.** A crash after the call and before its result commits runs it again, so it must be idempotent |
+| **Transactional** (`transactional = true`) | Only the application's own database, through the current `UnitOfWork` | Inside the transition's transaction | **Exactly once.** The write, the history and the next step commit together or not at all |
+
+**Identity.** An activity implementation is registered under a stable **activity type** name and declares one request
+type. The definition never names the activity: it schedules a step id with a request, and the engine routes the
+request type to the single activity registered for it (registration refuses two activities for one request type). The
+history records the step id and the activity type name, never a class name.
+
 ```java
-@WorkflowActivity("ReserveStock")
-public final class ReserveStockActivity implements Activity<ReserveStock, StockReserved> {
+@WorkflowActivity("Inventory.Reserve")          // activity type: stable, persisted
+public final class ReserveStockActivity implements Activity<ReserveStock, StockReserved> {   // request → result
     public StockReserved execute(ReserveStock request, ActivityContext ctx) {
         return inventory.reserve(request.lines(), ctx.idempotencyKey());
     }
 }
 ```
 
-- **Idempotency key.** `ctx.idempotencyKey()` is `<workflowId>:<stepId>`, the same on every attempt. An activity
-  calling an external system passes it on. This is the one thing the engine cannot do for the user: an activity is
-  run **at least once**. A crash after the external call and before the commit runs it again. The documentation must
-  say this in plain words, because "atomic workflows" will otherwise be read as "exactly-once side effects".
-- **Exactly once for in-database effects.** An activity that only writes to the application's database through the
-  current `UnitOfWork` (an aggregate command, a document write) commits that write in the transition's transaction.
-  Opt in with `@WorkflowActivity(transactional = true)`. Such an activity runs inside the transaction and must not
-  call out.
+`ctx.step("reserve", new ReserveStock(...), …)` in the flow above runs this class: step id `"reserve"` (from the
+definition), activity type `Inventory.Reserve` (from the annotation), chosen because the request is a `ReserveStock`.
+
+- **Idempotency key.** `ctx.idempotencyKey()` is `<workflowId>:<stepId>`, the same on every attempt. An external
+  activity passes it on to the system it calls. This is the one thing the engine cannot do for the user: an external
+  activity is run **at least once**. The documentation must say this in plain words, because "atomic workflows" will
+  otherwise be read as "exactly-once side effects".
+- **Exactly once for in-database effects.** A transactional activity writes through the current `UnitOfWork` (an
+  aggregate command, a document write), so its write commits in the transition's transaction. It must not call out:
+  a call to another system from inside it would be repeated whenever the transaction rolls back.
 - **Retries belong to the workflow, not the queue.** `ActivityOptions` carries a `RetrySchedule` (initial delay,
   multiplier, max delay, max attempts, non-retryable exception types) and an attempt timeout. On a failed attempt the
   consumer's transaction appends `ActivityAttemptFailed` (so every attempt is visible in the history) and enqueues the
@@ -460,7 +550,7 @@ That is not a dry-run of the workflow. It is a step of the workflow, and it is c
   workflow transition, and appends with those expected orders. A changed aggregate fails its chunk with
   `OptimisticAppendToStreamException`, and the workflow decides: re-preview that chunk and re-check the thresholds,
   or apply anyway if the rule allows it. That choice is the application's, expressed in the definition.
-- **Approval is a signal with a timeout.** `ctx.awaitSignal(Approved.class, Duration.ofHours(8))` waits for a person.
+- **Approval is a signal with a timeout.** `ctx.awaitSignal("approval", Approved.class, Duration.ofHours(8))` waits for a person.
   Auto-approval is a branch in the definition, when every check is inside its threshold.
 
 ### Starting, signalling, cancelling
@@ -485,25 +575,77 @@ WorkflowStatus status = workflows.status(WorkflowId.of(order.id()));
 
 ### Versioning
 
-Long-running instances outlive deploys, so a definition changes under running instances. The rules:
+Long-running instances outlive deploys, so a definition changes while instances of it are running. D4 makes the
+version the single answer to "which code runs this instance".
 
-1. **An instance is pinned to the version it started on.** `WorkflowStarted` records the `WorkflowType` version, and
-   the engine dispatches each instance to the registered definition of that version. Keeping the old class
-   registered until its instances finish is the safe default; the visibility table shows how many are left per
-   version.
-2. **Within one version, compatible edits are allowed.** Adding steps after the furthest point any running
-   instance has reached, adding branches, and changing a step's implementation (the activity, not its id or request
-   shape) are all compatible.
-3. **Anything else diverges, and a divergence stops the instance instead of corrupting it.** Examples:
-   - a step id the history recorded is no longer asked for at that point
-   - a step is asked for with a different request
-   - a step's result no longer deserialises
+**1. What needs a new version.** Any change to what the definition asks for:
+- adding, removing, reordering or renaming a step id
+- changing a step's request or result type, or the request it builds
+- changing which branch is taken for a given history
 
-   The transition appends `WorkflowDiverged` with the difference and schedules nothing. The instance shows as
-   `DIVERGED` in the admin view. An operator can resume it after a fix (`Resume`), fail it, or (later) migrate it.
+What does **not** need a new version: changing an activity's implementation behind an unchanged activity type,
+request and result (a new warehouse client, a bug fix in `ReserveStockActivity`). The activity type is its own
+contract.
 
-The shadow run (below) is the tool for checking a change before a deploy. Run the new definition against a
-copy of a running instance's history and look for `WorkflowDiverged` (see *Later* for automating this).
+**2. Versions run side by side, and routing is explicit.**
+- Each version is its own class: `OrderFulfilmentFlowV1` and `OrderFulfilmentFlowV2` both return type
+  `OrderFulfilment`, with versions 1 and 2. Registration refuses two classes for the same name and version.
+- `WorkflowStarted` records the version. Every transition of the instance loads the definition registered for that
+  version, never the newest one.
+- `start(...)` uses the highest registered version, unless the caller names one.
+- **A missing version fails at startup, not mid-flight.** The starter checks the instances view for running
+  instances of versions that are not registered and refuses to start, naming the type, version and count. Setting
+  `essentials.workflows.allow-missing-versions=true` turns this into a warning; the affected instances are then not
+  transitioned (their queue messages wait for redelivery) and show as `VERSION_MISSING` in the admin view.
+- **Retiring a version.** The instances view counts running instances per version. Once the count is zero, the old
+  class can be deleted.
+
+**3. The upgrade path: moving a running instance to a newer version.** Waiting for old instances to finish is the
+default, but a workflow waiting three days or three months for a signal needs a way forward. An upgrade is explicit
+code, registered next to the newer version:
+
+```java
+public final class OrderFulfilmentV1ToV2 implements WorkflowUpgrade {
+    public WorkflowType from() { return WorkflowType.of("OrderFulfilment", 1); }
+    public WorkflowType to()   { return WorkflowType.of("OrderFulfilment", 2); }
+
+    public StepIdMap stepIds() {
+        return StepIdMap.builder()
+            .rename("reserve-stock", "reserve")      // same step, new id
+            .drop("fraud-check")                       // v2 no longer has this step; its result is discarded
+            .build();                                  // ids not listed keep their name
+    }
+}
+```
+
+How an upgrade runs:
+- **Trigger.** It is started by an operator, through the admin API, for one instance or for every instance of a
+  version. Upgrades are never automatic on deploy.
+- **One transition.** It appends `WorkflowUpgraded(from, to, stepIdMap)`. From then on the instance is folded and
+  decided with the new version. Events written before the upgrade are read through the recorded map, so the history is
+  never rewritten.
+- **Only at a safe point.** An upgrade is refused while an activity attempt is running (claimed and not yet finished),
+  and is retried later. Pending timers and scheduled-but-not-started activities are carried over under their mapped
+  ids. A timer whose step was dropped is cancelled.
+- **In-flight queue messages.** A `RunActivity` or `FireTimer` message still carries the old step id when it arrives.
+  The transition maps it through the recorded `stepIdMap`. A message for a dropped step is acknowledged and recorded
+  as ignored.
+- **Checked before it commits.** Inside the upgrade transition, the engine replays the mapped history through the new
+  version, like a shadow run. If the new version would ask for anything that contradicts the history (a divergence,
+  below), the upgrade is refused, nothing is appended, and the instance stays on its old version. A refused upgrade
+  never leaves an instance half-upgraded.
+
+**4. Divergence is the backstop, not the versioning mechanism.** If a definition changes without a version bump, the
+first transition that notices appends `WorkflowDiverged` and stops the instance instead of corrupting it. Examples:
+- a step id the history recorded is no longer asked for at that point
+- a step is asked for with a different request
+- a step's result no longer deserialises
+
+The transition schedules nothing. The instance shows as `DIVERGED` in the admin view. An operator can resume it after
+a fix (`Resume`), fail it, or upgrade it to a version that matches its history.
+
+The shadow run (below) is the tool for checking a new version or an upgrade before a deploy. Run it against a copy of
+a running instance's history and look for `WorkflowDiverged` (see *Later* for automating this).
 
 ### History length
 
@@ -556,7 +698,7 @@ What a shadow run is:
 
 - **The instances view.** An `EventLogViewProcessor` over every `wf_*` aggregate type maintains `wf_instances`: id,
   type, version, status (`RUNNING`, `WAITING_TIMER`, `WAITING_SIGNAL`, `COMPLETED`, `FAILED`, `DIVERGED`,
-  `CANCELLING`), current step, attempts of the current step, last error, next timer, started and updated timestamps,
+  `CANCELLING`, `VERSION_MISSING`), current step, attempts of the current step, last error, next timer, started and updated timestamps,
   and an optional business key. The view is `CONTIGUOUS` and exactly once, so the status table is never ahead of or
   behind the history it was built from.
 - **Admin surface.** The admin surface is one contract kept in three places: a `DurableWorkflowsApi` SPI, its rows in
@@ -566,6 +708,7 @@ What a shadow run is:
   - signal, cancel or terminate an instance
   - retry a failed step now
   - resume a diverged instance
+  - upgrade one instance, or every instance of a version, to a newer version
   - start a shadow run
   - count running instances per version
 
@@ -616,7 +759,8 @@ background load that keeps changing accounts while the import runs. It is not pa
 Faults to pass:
 - kill an instance during each of steps 2, 4 and 7
 - restart the database during step 7
-- deploy a new definition version mid-run
+- deploy a new definition version mid-run: running instances stay on the old version
+- upgrade a waiting instance (step 6) to the new version, with one renamed step id
 - upload the same file twice: same workflow id, so the second start is a no-op
 - a 1 M line file with `maxConcurrent` 4, staying under a fixed connection-pool size
 
@@ -690,7 +834,9 @@ Built on the same machinery, out of scope now:
   history and report divergences, as a test helper and a CI gate before deploy.
 - **Plan preview**: a static view of which steps a definition can reach, for the Decider form only.
 - **Child workflows**: a `StartChild` effect, with the child's completion delivered as a fact to the parent.
-- **Instance migration**: move a diverged instance to a new version with a user-supplied history mapping.
+- **Declarative flow builder**: a second DSL over the same core (rejected for now under D5).
+
+Instance migration was listed here originally. Under D4 it is in scope, as the upgrade path in *Versioning*.
 
 ## Implementation plan
 
@@ -715,7 +861,8 @@ below then close the gates one at a time:
    history, the queue and an in-database activity's write stay consistent.
 3. **Activity retries, async completion, cancellation, compensation.**
 4. **The step DSL**, with the determinism guard and the suspension-swallowing detection.
-5. **Versioning and divergence.**
+5. **Versioning and divergence.** Side-by-side registration and routing by version, the missing-version startup
+   check, `WorkflowUpgrade` with step-id maps and the pre-commit replay check, divergence.
 6. **Shadow run**, including from a live instance.
 7. **Visibility view, admin API (three places), admin UI, meters.**
 8. **Starter, `LLM/LLM-durable-workflows.md`, traps, plugin skill support** (an automation slice can be a workflow).
