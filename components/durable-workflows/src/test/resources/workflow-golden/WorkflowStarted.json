@@ -1,0 +1,14 @@
+{
+  "type" : {
+    "name" : "OrderLifecycle",
+    "version" : 2
+  },
+  "input" : {
+    "dk.trustworks.essentials.components.workflows.persistence.GoldenPayloads$PlaceOrder" : {
+      "orderId" : "o-1",
+      "limitPrice" : 10.50,
+      "quantity" : 100
+    }
+  },
+  "at" : "2026-12-14T09:00:00.123456Z"
+}

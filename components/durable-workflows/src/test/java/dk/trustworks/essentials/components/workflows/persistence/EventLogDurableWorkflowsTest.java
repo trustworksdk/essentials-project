@@ -1,0 +1,51 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.persistence;
+
+import dk.trustworks.essentials.components.workflows.*;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class EventLogDurableWorkflowsTest {
+    @Test
+    void backoff_grows_by_the_multiplier_up_to_the_max_delay() {
+        var retry = new RetrySchedule(Duration.ofSeconds(1), 2.0, Duration.ofSeconds(5), 10, Set.of());
+        assertThat(EventLogDurableWorkflows.backoff(retry, 1)).isEqualTo(Duration.ofSeconds(1));
+        assertThat(EventLogDurableWorkflows.backoff(retry, 2)).isEqualTo(Duration.ofSeconds(2));
+        assertThat(EventLogDurableWorkflows.backoff(retry, 3)).isEqualTo(Duration.ofSeconds(4));
+        assertThat(EventLogDurableWorkflows.backoff(retry, 4)).isEqualTo(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void names_follow_the_workflow_type() {
+        assertThat(EventLogDurableWorkflows.queueName(WorkflowName.of("OrderLifecycle")).toString()).isEqualTo("wf:OrderLifecycle");
+        assertThat(EventLogHistoryStore.aggregateType(WorkflowName.of("OrderLifecycle")).toString()).isEqualTo("wf_OrderLifecycle");
+    }
+
+    @Test
+    void the_schema_contributor_creates_the_heads_table_safely() {
+        var changes = new DurableWorkflowsSchemaContributor().contribute(dk.trustworks.essentials.components.foundation.schema.SchemaContext.empty());
+        assertThat(changes).singleElement().satisfies(c -> {
+            assertThat(c.objectName()).isEqualTo("wf_instance_heads");
+            assertThat(c.statements()).allSatisfy(s -> assertThat(s).contains("IF NOT EXISTS").contains("PRIMARY KEY (type_name, workflow_id)"));
+        });
+    }
+}

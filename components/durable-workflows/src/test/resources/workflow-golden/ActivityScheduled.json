@@ -1,0 +1,22 @@
+{
+  "step" : "reserve",
+  "activityType" : "Accounts.Reserve",
+  "request" : {
+    "dk.trustworks.essentials.components.workflows.persistence.GoldenPayloads$Reserve" : {
+      "accountId" : "a-1",
+      "quantity" : 100
+    }
+  },
+  "options" : {
+    "retry" : {
+      "initialDelay" : 1.000000000,
+      "multiplier" : 2.0,
+      "maxDelay" : 300.000000000,
+      "maxAttempts" : 10,
+      "nonRetryable" : [ "java.lang.IllegalStateException" ]
+    },
+    "startToCloseTimeout" : 600.000000000,
+    "leaseDuration" : 60.000000000
+  },
+  "at" : "2026-12-14T09:00:00.123456Z"
+}

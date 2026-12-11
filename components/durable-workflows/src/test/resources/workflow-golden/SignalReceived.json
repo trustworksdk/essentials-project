@@ -1,0 +1,9 @@
+{
+  "signal" : {
+    "dk.trustworks.essentials.components.workflows.persistence.GoldenPayloads$Fill" : {
+      "fillId" : "f-1",
+      "quantity" : 60
+    }
+  },
+  "at" : "2026-12-14T09:00:00.123456Z"
+}

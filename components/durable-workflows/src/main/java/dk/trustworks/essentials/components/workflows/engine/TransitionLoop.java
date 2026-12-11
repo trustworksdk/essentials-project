@@ -104,15 +104,34 @@ public final class TransitionLoop {
      * @throws IllegalArgumentException when the instance was started with another type or version than
      *                                  {@code definition}'s
      */
-    @SuppressWarnings("unchecked")
     public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at) {
+        requireNonNull(definition, "No definition provided");
+        requireNonNull(id, "No id provided");
+        var type = requireNonNull(definition.type(), "Definition " + definition.getClass().getName() + " returned no type");
+        return transition(definition, id, fact, at, store.load(type.name(), id));
+    }
+
+    /**
+     * Runs one transition for {@code fact} on a history the caller has already loaded from {@link #store()} in the
+     * same unit of work, so the persistent engine reads the stream once per transition. The append still checks that
+     * the history has not grown since ({@link ConcurrentHistoryAppendException}).
+     *
+     * @param history the instance's history as {@link HistoryStore#load} returned it
+     * @throws IllegalStateException    for a {@link Fact.Started} on an existing instance, or another fact on an
+     *                                  instance that does not exist
+     * @throws IllegalArgumentException when the instance was started with another type or version than
+     *                                  {@code definition}'s
+     */
+    @SuppressWarnings("unchecked")
+    public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at,
+                                                      List<HistoryEvent> history) {
         requireNonNull(definition, "No definition provided");
         requireNonNull(id, "No id provided");
         requireNonNull(fact, "No fact provided");
         requireNonNull(at, "No at provided");
+        requireNonNull(history, "No history provided");
         var type = requireNonNull(definition.type(), "Definition " + definition.getClass().getName() + " returned no type");
 
-        var history = store.load(type.name(), id);
         var view = HistoryView.of(history);
         STATE state;
         if (fact instanceof Fact.Started started) {
@@ -161,6 +180,32 @@ public final class TransitionLoop {
         return plan.divergence != null
                ? new TransitionResult<>(fact, at, appended, List.of(), List.of(), state, view)
                : new TransitionResult<>(fact, at, appended, plan.recorded, plan.dropped, state, view);
+    }
+
+    /**
+     * Stops the instance at once (decision G1): appends {@link WorkflowTerminated}, runs no compensation and drops its
+     * pending timers. Every later fact is recorded as ignored.
+     *
+     * @param history the instance's history as {@link HistoryStore#load} returned it in this unit of work
+     * @return the view after the termination
+     * @throws IllegalStateException when the instance does not exist or has already stopped
+     */
+    public HistoryView terminate(WorkflowName type, WorkflowId id, String reason, Instant at, List<HistoryEvent> history) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        requireNonNull(at, "No at provided");
+        requireNonNull(history, "No history provided");
+        if (history.isEmpty()) {
+            throw new IllegalStateException("Workflow " + type + "/" + id + " does not exist");
+        }
+        var view = HistoryView.of(history);
+        if (view.isStopped()) {
+            throw new IllegalStateException("Workflow " + type + "/" + id + " is already " + view.status() + " and cannot be terminated");
+        }
+        var terminated = new WorkflowTerminated(reason, at);
+        store.append(type, id, history.size(), List.of(terminated));
+        view.apply(terminated);
+        return view;
     }
 
     /**

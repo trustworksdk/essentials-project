@@ -178,6 +178,13 @@ public final class WorkflowRegistry implements ActivityTypeResolver {
         return Optional.ofNullable(activitiesByRequest.get(requireNonNull(requestType, "No requestType provided")));
     }
 
+    /**
+     * @return every registered activity, ordered by activity type
+     */
+    public synchronized List<RegisteredActivity> activities() {
+        return activitiesByType.values().stream().sorted(Comparator.comparing(RegisteredActivity::activityType)).toList();
+    }
+
     public synchronized Optional<RegisteredActivity> activity(String activityType) {
         return Optional.ofNullable(activitiesByType.get(requireNonNull(activityType, "No activityType provided")));
     }

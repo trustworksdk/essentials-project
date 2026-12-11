@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.engine;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import dk.trustworks.essentials.components.workflows.*;
 
 import java.time.Instant;
@@ -29,8 +30,13 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * {@code decide}); the effect events record what {@code decide} asked for; {@link WorkflowDiverged} and
  * {@link FactIgnored} are the engine's own bookkeeping.
  * <p>
- * <b>Not yet a JSON contract.</b> In phase 1 the history lives in memory only. Phase 3 persists these through the event
- * log and gives each a golden document; from then on their shape is frozen.
+ * <b>A JSON contract since phase 3.</b> Each record is the payload of one event in the instance's event-log stream
+ * (aggregate type {@code wf_<name>}), serialized by the mapper of
+ * {@code dk.trustworks.essentials.components.workflows.persistence.WorkflowJson}. Every record has a golden document in
+ * the module's tests that is never regenerated: never rename a record, a component or a nested type here. An application
+ * object inside a record (an input, a request, a result, a signal) is written wrapped in its class name,
+ * {@code {"com.acme.PlaceOrder": {...}}}, so it obeys the Jackson 3 constructor-parameter-name rule like any event
+ * payload; a {@code String} or a number is written as it is.
  */
 public sealed interface HistoryEvent {
     /**
@@ -50,7 +56,7 @@ public sealed interface HistoryEvent {
 
     // ------------------------------------------------------------------------------------------------ facts
 
-    record WorkflowStarted(WorkflowType type, Object input, Instant at) implements FactEvent {
+    record WorkflowStarted(WorkflowType type, @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input, Instant at) implements FactEvent {
         public WorkflowStarted {
             requireNonNull(type, "No type provided");
             requireNonNull(at, "No at provided");
@@ -62,7 +68,7 @@ public sealed interface HistoryEvent {
         }
     }
 
-    record ActivityCompleted(StepId step, Object result, Instant at) implements FactEvent {
+    record ActivityCompleted(StepId step, @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object result, Instant at) implements FactEvent {
         @Override
         public Fact fact() {
             return new Fact.ActivityCompleted(step, result);
@@ -83,7 +89,7 @@ public sealed interface HistoryEvent {
         }
     }
 
-    record SignalReceived(Object signal, Instant at) implements FactEvent {
+    record SignalReceived(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object signal, Instant at) implements FactEvent {
         @Override
         public Fact fact() {
             return new Fact.SignalReceived(signal);
@@ -102,7 +108,8 @@ public sealed interface HistoryEvent {
     /**
      * @param activityType the activity type the request resolved to at this transition (decision G5)
      */
-    record ActivityScheduled(StepId step, String activityType, Object request, ActivityOptions options, Instant at) implements HistoryEvent {
+    record ActivityScheduled(StepId step, String activityType, @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object request, ActivityOptions options,
+                             Instant at) implements HistoryEvent {
     }
 
     /**
@@ -114,10 +121,46 @@ public sealed interface HistoryEvent {
     record TimerCancelled(TimerId timer, Instant at) implements HistoryEvent {
     }
 
-    record WorkflowCompleted(Object result, Instant at) implements HistoryEvent {
+    record WorkflowCompleted(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object result, Instant at) implements HistoryEvent {
     }
 
     record WorkflowFailed(String reason, Instant at) implements HistoryEvent {
+    }
+
+    /**
+     * An attempt of an activity began (decision G1). Appended by the claim of an external activity (phase 4); the
+     * attempt number is the attempt's fencing token.
+     *
+     * @param attempt    the attempt, starting at 1
+     * @param worker     the application instance that claimed the attempt
+     * @param leaseUntil when the attempt's lease runs out unless a heartbeat renews it
+     */
+    record ActivityStarted(StepId step, int attempt, String worker, Instant leaseUntil, Instant at) implements HistoryEvent {
+    }
+
+    /**
+     * One attempt of an activity failed and the step's {@code RetrySchedule} has attempts left: the next attempt is
+     * queued with the backoff as its delivery delay. Not a fact: the definition sees only the step's final
+     * {@link ActivityFailed} or {@link ActivityCompleted}.
+     *
+     * @param attempt     the attempt that failed, starting at 1
+     * @param nextAttempt when the next attempt is due
+     */
+    record ActivityAttemptFailed(StepId step, int attempt, Failure failure, Instant nextAttempt, Instant at) implements HistoryEvent {
+    }
+
+    /**
+     * The instance was stopped by an operator (decision G1): no compensation runs and its pending timers are dropped.
+     * Every later fact is recorded as {@link FactIgnored}.
+     */
+    record WorkflowTerminated(String reason, Instant at) implements HistoryEvent {
+    }
+
+    /**
+     * This generation ended with {@code ContinueAsNew}; generation {@code nextGeneration} starts with {@code input}
+     * (decisions G3, G9). Written from phase 8; until then {@code ContinueAsNew} diverges.
+     */
+    record WorkflowContinuedAsNew(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input, int nextGeneration, Instant at) implements HistoryEvent {
     }
 
     // ------------------------------------------------------------------------------------------------ engine

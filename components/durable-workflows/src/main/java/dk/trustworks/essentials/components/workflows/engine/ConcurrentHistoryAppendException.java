@@ -24,4 +24,8 @@ public final class ConcurrentHistoryAppendException extends RuntimeException {
     public ConcurrentHistoryAppendException(String message) {
         super(message);
     }
+
+    public ConcurrentHistoryAppendException(String message, Throwable cause) {
+        super(message, cause);
+    }
 }

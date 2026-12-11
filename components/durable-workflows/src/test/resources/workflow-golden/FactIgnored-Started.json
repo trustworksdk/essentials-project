@@ -1,0 +1,15 @@
+{
+  "fact" : {
+    "Started" : {
+      "input" : {
+        "dk.trustworks.essentials.components.workflows.persistence.GoldenPayloads$PlaceOrder" : {
+          "orderId" : "o-1",
+          "limitPrice" : 1,
+          "quantity" : 1
+        }
+      }
+    }
+  },
+  "reason" : "instance is COMPLETED",
+  "at" : "2026-12-14T09:00:00.123456Z"
+}

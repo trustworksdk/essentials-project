@@ -173,6 +173,28 @@ the ESS trap entry for a swallowed suspension (text drafted, added with the `LLM
 - **The decisive test:** kill the transition between every pair of statements and check that history, queue and a
   transactional activity's write stay consistent: all three committed or none.
 
+**Status: done 2026-12-11.** Package `persistence`: `EventLogDurableWorkflows` (the `DurableWorkflows` implementation,
+a `Lifecycle`, built with a builder over the registry, an `EventLogEventStore` and `DurableQueues` on the event store's
+unit-of-work factory), `EventLogHistoryStore` (`wf_<name>`, validated; stream id = workflow id for generation 0),
+`WorkflowJson` (the history mapper), `DurableWorkflowsSchemaContributor` (`wf_instance_heads`), the queue messages
+`RunActivity`, `FireTimer`, `Resume`. The history records gained `ActivityStarted`, `ActivityAttemptFailed`,
+`WorkflowTerminated` and `WorkflowContinuedAsNew`; every record, every `Fact` kind inside `FactIgnored` and every queue
+message has a golden document (`src/test/resources/workflow-golden`, `HistoryJsonGoldenTest`). The persistent path
+compares requests as JSON (`RequestEquality.json`, G4); shadow runs keep `typeNameAndEquals()`. Gates: the crash-point
+IT (`TransitionCrashPointIT`: a queued transition killed after each of its statements, and at the acknowledgement; an
+inline signal killed at each point, also when the caller catches and commits) and E2's `OrderLifecycle` end to end on
+`PostgresqlDurableQueues` and on the shard-owned engine. Settled while building it: G25-G31 in the design document.
+Additive API: `TransitionLoop.transition(..., history)` and `terminate(...)`, `HistoryView.currentAttempt`/`startedAt`/
+`lastTransitionAt`, `WorkflowRegistry.activities()`, `RequestEquality.json(mapper)`, a cause-taking
+`ConcurrentHistoryAppendException` constructor, Jackson annotations on `Fact` and `HistoryEvent`.
+Deferred: external and asynchronous activities, leases, `completeActivity`/`failActivity` (phase 4; `start()` refuses
+such an activity); rollback-only activities (phase 5); `WorkflowUpgraded` and its golden document (phase 7, its shape
+depends on the upgrade design); generations above 0 and `shadow(type, id)` (phase 8); the waiting statuses and
+`currentStep` beyond "first open step" (phase 6); removing a cancelled timer's queue message (it stays queued until due,
+then is ignored); a Spring wiring (phase 10). **Measured: nothing yet.** No transition rate or latency was measured in
+this phase; the ITs only show the chain works. Phase 11's gate numbers still need a first measurement (one per-transition
+cost is new: the `wf_instance_heads` row lock, one extra statement per transition).
+
 ## Phase 4: external activities
 
 - The claim, run and complete transactions: `ActivityStarted(step, attempt, worker, leaseUntil)` plus the

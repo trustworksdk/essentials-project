@@ -1,0 +1,9 @@
+{
+  "fact" : {
+    "TimerFired" : {
+      "timer" : "day-close"
+    }
+  },
+  "reason" : "timer 'day-close' is not pending",
+  "at" : "2026-12-14T09:00:00.123456Z"
+}

@@ -1,0 +1,127 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.persistence;
+
+import dk.trustworks.essentials.components.eventlog.processor.EventLogAggregateEventStreamConfiguration;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.OptimisticAppendToStreamException;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.*;
+import dk.trustworks.essentials.components.foundation.postgresql.PostgresqlUtil;
+import dk.trustworks.essentials.components.foundation.types.EventId;
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.*;
+
+import java.util.*;
+
+import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+
+/**
+ * The persistent {@link HistoryStore}: one event-log aggregate type {@code wf_<name>} per workflow type, one stream per
+ * instance (aggregate id = the workflow id; generation {@code n > 0} will be {@code <workflowId>~<n>}, decision G3),
+ * one event per {@link HistoryEvent}, serialized with {@link WorkflowJson}.
+ * <p>
+ * Every call needs an active unit of work of the event store's {@code UnitOfWorkFactory}: loads read and appends write
+ * in it, so a transition's appends commit with whatever else the unit of work does. {@link #append} appends after event
+ * order {@code expectedSize - 1} and turns a lost optimistic check ({@link OptimisticAppendToStreamException}) into a
+ * {@link ConcurrentHistoryAppendException}. After a lost check the transaction must be rolled back (the event log's
+ * rule); {@link EventLogDurableWorkflows} rolls back to a savepoint and retries.
+ */
+public final class EventLogHistoryStore implements HistoryStore {
+    /** Prefix of every workflow type's aggregate type */
+    public static final String AGGREGATE_TYPE_PREFIX = "wf_";
+
+    private final ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore;
+
+    /**
+     * One entry of a loaded history with the id of the event that stores it, for {@code CausationContext}.
+     */
+    public record Entry(HistoryEvent event, EventId eventId) {
+    }
+
+    public EventLogHistoryStore(ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore) {
+        this.eventStore = requireNonNull(eventStore, "No eventStore provided");
+    }
+
+    /**
+     * @return {@code wf_<name>}
+     * @throws dk.trustworks.essentials.components.foundation.postgresql.InvalidTableOrColumnNameException when the
+     *                                                                                                      result is not a valid table name
+     */
+    public static AggregateType aggregateType(WorkflowName name) {
+        var type = AGGREGATE_TYPE_PREFIX + requireNonNull(name, "No name provided");
+        PostgresqlUtil.checkIsValidTableOrColumnName(type);
+        return AggregateType.of(type);
+    }
+
+    /**
+     * Registers {@code wf_<name>} with the event store (and so with the event log, which creates its tables) with the
+     * {@link WorkflowJson} serializer and string aggregate ids.
+     */
+    public void register(WorkflowName name) {
+        eventStore.addAggregateEventStreamConfiguration(new EventLogAggregateEventStreamConfiguration(aggregateType(name),
+                                                                                                      WorkflowJson.eventSerializer(),
+                                                                                                      AggregateIdSerializer.serializerFor(String.class),
+                                                                                                      new TenantSerializer.NoSupportForMultiTenancySerializer()));
+    }
+
+    /**
+     * @return the instance's history with the event id of each entry; empty when the stream does not exist
+     */
+    public List<Entry> loadEntries(WorkflowName type, WorkflowId id) {
+        var stream = eventStore.fetchStream(aggregateType(type), streamId(id));
+        if (stream.isEmpty()) {
+            return List.of();
+        }
+        var entries = new ArrayList<Entry>();
+        for (var event : stream.get().eventList()) {
+            Object payload = event.event().deserialize();
+            if (!(payload instanceof HistoryEvent historyEvent)) {
+                throw new IllegalStateException("Workflow " + type + "/" + id + " has an event of type " + payload.getClass().getName() +
+                                                " in its history stream, which is not a workflow history record");
+            }
+            entries.add(new Entry(historyEvent, event.eventId()));
+        }
+        return entries;
+    }
+
+    @Override
+    public List<HistoryEvent> load(WorkflowName type, WorkflowId id) {
+        return loadEntries(type, id).stream().map(Entry::event).toList();
+    }
+
+    @Override
+    public void append(WorkflowName type, WorkflowId id, int expectedSize, List<HistoryEvent> events) {
+        requireNonNull(events, "No events provided");
+        if (events.isEmpty()) {
+            return;
+        }
+        try {
+            eventStore.appendToStream(aggregateType(type), streamId(id), Optional.of((long) expectedSize - 1), List.copyOf(events));
+        } catch (OptimisticAppendToStreamException e) {
+            throw new ConcurrentHistoryAppendException("History of " + type + "/" + id + " has grown past the " + expectedSize +
+                                                       " entries the transition was computed from", e);
+        }
+    }
+
+    /**
+     * @return the stream's aggregate id; generation 0's, the workflow id itself (decision G3)
+     */
+    static String streamId(WorkflowId id) {
+        return requireNonNull(id, "No id provided").toString();
+    }
+}

@@ -28,8 +28,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * What the engine knows about an instance from its history, independent of the definition's own state: which steps are
  * scheduled and which of them are still open, which timers are pending, and whether the instance has stopped.
  * <p>
- * Phase 1 tells apart only {@link WorkflowInstanceStatus#RUNNING} and the three stopped states
- * ({@code COMPLETED}, {@code FAILED}, {@code DIVERGED}); the waiting states come with the instances view (phase 6).
+ * It tells apart only {@link WorkflowInstanceStatus#RUNNING} and the stopped states ({@code COMPLETED}, {@code FAILED},
+ * {@code DIVERGED}, {@code TERMINATED}; a generation that continued as new counts as {@code COMPLETED}); the waiting
+ * states come with the instances view (phase 6).
  */
 public final class HistoryView {
     private WorkflowType                             type;
@@ -40,6 +41,9 @@ public final class HistoryView {
     private Object                                   result;
     private String                                   stopReason;
     private int                                      size;
+    private final Map<StepId, Integer>               failedAttempts = new HashMap<>();
+    private Instant                                  startedAt;
+    private Instant                                  lastAt;
 
     private HistoryView() {
     }
@@ -64,13 +68,20 @@ public final class HistoryView {
         copy.result = result;
         copy.stopReason = stopReason;
         copy.size = size;
+        copy.failedAttempts.putAll(failedAttempts);
+        copy.startedAt = startedAt;
+        copy.lastAt = lastAt;
         return copy;
     }
 
     void apply(HistoryEvent event) {
         size++;
+        lastAt = event.at();
         switch (event) {
-            case WorkflowStarted started -> type = started.type();
+            case WorkflowStarted started -> {
+                type = started.type();
+                startedAt = started.at();
+            }
             case HistoryEvent.ActivityCompleted completed -> closedSteps.add(completed.step());
             case HistoryEvent.ActivityFailed failed -> closedSteps.add(failed.step());
             case HistoryEvent.TimerFired fired -> pendingTimers.remove(fired.timer());
@@ -93,6 +104,15 @@ public final class HistoryView {
                 status = WorkflowInstanceStatus.DIVERGED;
                 stopReason = d.reason();
             }
+            case ActivityStarted ignored -> {
+            }
+            case ActivityAttemptFailed failed -> failedAttempts.merge(failed.step(), 1, Integer::sum);
+            case WorkflowTerminated t -> {
+                status = WorkflowInstanceStatus.TERMINATED;
+                stopReason = t.reason();
+                pendingTimers.clear();
+            }
+            case WorkflowContinuedAsNew ignored -> status = WorkflowInstanceStatus.COMPLETED;
             case FactIgnored ignored -> {
             }
         }
@@ -110,7 +130,8 @@ public final class HistoryView {
     }
 
     /**
-     * @return true after {@code Complete}, {@code Fail} or a divergence: every later fact is recorded as ignored
+     * @return true after {@code Complete}, {@code Fail}, a divergence or a termination: every later fact is recorded as
+     * ignored
      */
     public boolean isStopped() {
         return status != WorkflowInstanceStatus.RUNNING;
@@ -156,6 +177,28 @@ public final class HistoryView {
      */
     public Map<TimerId, Instant> pendingTimers() {
         return Collections.unmodifiableMap(pendingTimers);
+    }
+
+    /**
+     * @return the attempt of {@code step} that runs next (or runs now): 1 plus the attempts recorded as
+     * {@link ActivityAttemptFailed}
+     */
+    public int currentAttempt(StepId step) {
+        return 1 + failedAttempts.getOrDefault(requireNonNull(step, "No step provided"), 0);
+    }
+
+    /**
+     * @return the timestamp of the transition that started the instance; empty before it started
+     */
+    public Optional<Instant> startedAt() {
+        return Optional.ofNullable(startedAt);
+    }
+
+    /**
+     * @return the timestamp of the newest history entry; empty for an empty history
+     */
+    public Optional<Instant> lastTransitionAt() {
+        return Optional.ofNullable(lastAt);
     }
 
     /**

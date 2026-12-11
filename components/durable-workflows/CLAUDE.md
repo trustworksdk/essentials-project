@@ -6,13 +6,26 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
 
 - Package `dk.trustworks.essentials.components.workflows`: core API in the root (`WorkflowDefinition`, `Fact`, `Effect`,
   `DurableWorkflows`, `WorkflowRegistry`), `activity`, `dsl` (step DSL), `upgrade`, `shadow`, `engine` (transition loop,
-  `HistoryStore`, history records).
-- State after phase 2: the in-memory transition loop, the shadow runner, the registration checks, the step DSL and
-  the determinism guards (double run, swallowed-suspension detection, `DurableWorkflowRules` in `foundation-test`)
-  run; everything else still throws `UnsupportedOperationException` naming the phase that builds it.
-- `StepJournal` is mutated in place by `evolve`; never share one between folds (the double run folds twice). The `engine.HistoryEvent` records
-  are not a JSON contract until phase 3 persists them (with golden documents).
-- `RequestEquality.typeNameAndEquals()` is a phase 1 stand-in; the engine must compare JSON from phase 3 (G4).
+  `HistoryStore`, history records), `persistence` (`EventLogDurableWorkflows`, `EventLogHistoryStore`, `WorkflowJson`,
+  `DurableWorkflowsSchemaContributor`, the queue messages).
+- State after phase 3: the in-memory loop, shadow runner, registration checks, step DSL and determinism guards, plus
+  persistence: history on the event log, `wf:<name>` queues, transactional activities, timers, start/signal/cancel/
+  terminate/status. External, asynchronous and rollback-only activities are refused by `EventLogDurableWorkflows.start()`;
+  everything else not built throws `UnsupportedOperationException` naming its phase.
+- `StepJournal` is mutated in place by `evolve`; never share one between folds (the double run folds twice).
+- **The history is a JSON contract.** `engine.HistoryEvent` records, the `Fact` kinds and the `persistence` queue
+  messages each have a golden document in `src/test/resources/workflow-golden` (`HistoryJsonGoldenTest`). Never
+  regenerate or edit one, never rename a record, component or nested type (the record class names are the persisted
+  event types). A new record gets a new document: run the test once with `-Dworkflow.golden.write=true`, which writes
+  only missing documents.
+- `WorkflowJson.mapper()` serializes the history (class names for `Object` payloads, G28); the persistent engine compares
+  requests with `RequestEquality.json` (G4), shadow runs keep `typeNameAndEquals()`.
+- Every persistent transition runs in a savepoint and locks its `wf_instance_heads` row first (G25). JDBI forgets a
+  savepoint once rolled back to it: never `release` after `rollbackToSavepoint`. Queue messages are plain `Message`s,
+  not `OrderedMessage`s (G26). The crash-point seams are `persistence.TransitionSeams` (package-private).
+- ITs (`*IT`, Docker): `TransitionCrashPointIT` is the phase-3 gate; E2 runs on both queue engines
+  (`OrderLifecycleOn*IT`). `EventLogEventStore` needs `spring-tx` at run time even without Spring (a test dependency
+  here; reported upstream as a gap).
 - The verification examples E1 (reconciliation import) and E2 (trading order lifecycle, withdrawal) live in
   `src/test/java/.../examples` as specifications. All their shadow tests run since phase 2; never delete them. E1 moves to its own `examples/` module in phase 5 (three-place release
   exclusion), E2 into the trading demo in phase 11.

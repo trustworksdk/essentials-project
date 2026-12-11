@@ -18,14 +18,16 @@ package dk.trustworks.essentials.components.workflows.engine;
 
 import java.util.Objects;
 
+import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+
 /**
  * Decides whether a re-issued {@code ScheduleActivity} asks for the same thing as the one already in the history.
  * Equal: the effect is dropped as a no-op. Different: the instance diverges.
  * <p>
  * Decision G4 defines equality as <b>equal request type name and equal JSON as written by
  * {@code EssentialsObjectMappers}</b>, never {@code equals()}, so a request with a non-value field cannot make every
- * replay diverge. Phase 1 has no serialization yet, so {@link #typeNameAndEquals()} stands in for it with
- * {@code Objects.equals}, which is right for records of values. Phase 3 switches the engine to the JSON comparison.
+ * replay diverge. The persistent engine uses {@link #json(tools.jackson.databind.ObjectMapper)}; the in-memory loop of
+ * tests and shadow runs keeps {@link #typeNameAndEquals()}, which is right for records of values and needs no mapper.
  */
 @FunctionalInterface
 public interface RequestEquality {
@@ -44,6 +46,21 @@ public interface RequestEquality {
                 return recorded == reissued;
             }
             return recorded.getClass().getName().equals(reissued.getClass().getName()) && Objects.equals(recorded, reissued);
+        };
+    }
+
+    /**
+     * Decision G4: equal request type names and equal JSON trees as {@code mapper} writes them. Pass the mapper the
+     * history is serialized with ({@code WorkflowJson.mapper()}), so "equal" means "would be stored the same".
+     */
+    static RequestEquality json(tools.jackson.databind.ObjectMapper mapper) {
+        requireNonNull(mapper, "No mapper provided");
+        return (recorded, reissued) -> {
+            if (recorded == null || reissued == null) {
+                return recorded == reissued;
+            }
+            return recorded.getClass().getName().equals(reissued.getClass().getName()) &&
+                    mapper.valueToTree(recorded).equals(mapper.valueToTree(reissued));
         };
     }
 }
