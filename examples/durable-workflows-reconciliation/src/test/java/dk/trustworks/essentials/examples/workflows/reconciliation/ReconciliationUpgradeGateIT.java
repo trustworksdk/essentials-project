@@ -37,6 +37,8 @@ import static org.awaitility.Awaitility.await;
  *     <li>a new version is deployed mid-run, one node at a time: the running instance stays on version 1, a new start
  *     gets version 2, a node that still registers only version 1 is refused at startup while a version 2 instance
  *     runs (and starts when allowed to), and a version 2 message that such a node takes waits for redelivery</li>
+ *     <li>the rolling-deploy path forced: with the version 2 node down, the version 1-only node takes the version 2
+ *     instance's messages, appends nothing and hands them back; the version 2 node completes the instance</li>
  *     <li>an instance waiting for approval (step 6) is upgraded to version 2 across two renamed step ids</li>
  *     <li>the same file is uploaded on both nodes at once: one workflow, nothing applied twice</li>
  *     <li>1 000 000 lines on a fixed pool with {@code maxConcurrent} 4: completes, and the peak active connections
@@ -103,6 +105,62 @@ class ReconciliationUpgradeGateIT extends AbstractTwoNodeReconciliationIT {
         var summary = assertImportedExactlyOnce(nodeB, v1Id, v2Id);
         System.out.printf("Upgrade gate [version mid-run]: node A rolled at %d ms, both completed at %d ms; %s%n",
                           millis(rolled - started), millis(completed - started), summary);
+    }
+
+    /**
+     * The rolling-deploy path forced: while the version 2 node is down, the version 1-only node is the only consumer
+     * of {@code wf:ReconciliationImport}, takes the version 2 instance's messages, appends nothing and hands each back
+     * for redelivery; once the version 1-only node is stopped and the version 2 node is back, the instance completes.
+     * <p>
+     * No {@code DurableQueues} API pauses one consumer and resumes it ({@code DurableQueueConsumer.stop()} shuts its
+     * worker pool down for good), so the version 2 node's consumer is "paused" by closing that node and "resumed" by
+     * starting it again under the same name - the restart a rolling deploy does anyway. No test seam is needed.
+     */
+    @Test
+    void a_version_1_only_node_hands_a_version_2_message_back_for_redelivery_and_the_version_2_node_completes_it() throws Exception {
+        long started = System.nanoTime();
+        var nodeA = nodes.getFirst();
+        var nodeB = restart(1, POOL_SIZE, WITH_V2, e -> {});
+        var v2Id  = nodeB.importFile(file(2028, BREAK_RATIO));
+        awaitInstanceView(nodeB, v2Id, 2);
+        awaitWaitingForApproval(nodeB, v2Id);
+
+        // pause the version 2 node: approve (the transition and every one after it are version 2 messages), then close
+        // B, so A - registering only version 1 - is the only consumer of the workflow queue
+        nodeB.approve(v2Id, "ops");
+        nodeB.close();
+        long paused = System.nanoTime();
+        int historyAtPause = history(nodeA, v2Id).size();
+
+        // A takes the version 2 messages: each delivery throws "runs version 2, which is not registered", which the
+        // queue records on the message and redelivers. Hold the pause until one message has been delivered at least
+        // twice (taken, handed back, taken again), so the redelivery itself is observed, not just the first failure.
+        var refusedOnA = "FROM durable_queues WHERE queue_name = 'wf:ReconciliationImport' " +
+                         "AND last_delivery_error LIKE '%" + v2Id + "%runs version 2, which is not registered%'";
+        await().atMost(Duration.ofSeconds(30))
+               .pollInterval(Duration.ofMillis(50))
+               .until(() -> count(nodeA, "SELECT coalesce(max(redelivery_attempts), 0) " + refusedOnA), n -> n >= 2);
+        long refusals = count(nodeA, "SELECT coalesce(sum(redelivery_attempts), 0) " + refusedOnA);
+        assertThat(history(nodeA, v2Id)).as("history of the version 2 instance while only the version 1-only node consumes").hasSize(historyAtPause);
+
+        // stop the version 1-only node, then resume the version 2 node: the rolling deploy's next step. Margin: A is the
+        // only consumer from B's close to A's close - the await above (a message's second delivery: one 100 ms backoff
+        // plus polling) and the 50 ms poll that saw it - so a message gets a handful of deliveries out of its budget of
+        // 51 (fixedBackoff(100 ms, 50): at least 5 s). The assertion just before the close holds that margin with room
+        // to spare, and with A closed before B starts, no later delivery can reach a version 1-only node.
+        long mostRedeliveries = count(nodeA, "SELECT coalesce(max(redelivery_attempts), 0) " + refusedOnA);
+        assertThat(mostRedeliveries).as("redeliveries of one version 2 message on the version 1-only node").isLessThan(25);
+        nodeA.close();
+        nodeB = node(nodeB.nodeName(), POOL_SIZE, WITH_V2, e -> {});
+        nodes.set(1, nodeB);
+        long resumed = System.nanoTime();
+
+        awaitCompleted(nodeB, v2Id);
+        assertThat(nodeB.status(v2Id).orElseThrow().type()).isEqualTo(ReconciliationImportV2.VERSION_2);
+        assertThat(stepIds(nodeB, v2Id)).contains(ReconciliationImportV2.MATCH).doesNotContain("match");
+        var summary = assertImportedExactlyOnce(nodeB, v2Id);
+        System.out.printf("Upgrade gate [v1-only node takes v2 messages]: %d refused deliveries on node A (at most %d of one message) over %d ms, resumed on B at %d ms; %s%n",
+                          refusals, mostRedeliveries, millis(resumed - paused), millis(resumed - started), summary);
     }
 
     @Test
