@@ -102,7 +102,7 @@ class DependencyRulesTest {
 
     @Test
     void spring_is_confined_to_the_spring_classes() {
-        noClasses().that().haveNameNotMatching(".*\\.(SpringPageTransactions|EventLogCommits|UnitOfWorkPageTransactions)(\\$.*)?")
+        noClasses().that().haveNameNotMatching(".*\\.(SpringPageTransactions|SpringCommitSynchronization|UnitOfWorkPageTransactions)(\\$.*)?")
                    .should().dependOnClassesThat().resideInAnyPackage("org.springframework..")
                    .check(moduleClasses);
     }
