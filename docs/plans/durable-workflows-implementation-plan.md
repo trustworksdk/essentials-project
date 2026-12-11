@@ -1,0 +1,258 @@
+# Durable Workflows: implementation plan
+
+**Status:** plan, 2026-12-11. Nothing is built. Design: [`../design/durable-workflows.md`](../design/durable-workflows.md)
+(decisions D1-D5 there are taken as given). Branch `design/durable-workflows`, rebased onto `main` after the event log
+merged (#69, preview in 0.62.0).
+
+This plan replaces the nine-step sketch at the end of the design document. It keeps the sketch's intent (examples first,
+then the engine, the performance gate last) and fixes the ordering problems found when it was checked against the code
+(see *What changed from the design's sketch*).
+
+## Ground rules for every phase
+
+- **Green on `scripts/fast-verify.sh`** before a phase is called done, and a `docs/releases/NEXT_VERSION_RELEASE.md`
+  entry for anything a user would notice. The module ships as **preview**, like the event log.
+- **No change to an existing module's behaviour.** The design builds on `postgresql-event-log`,
+  `postgresql-event-log-processor`, `foundation` and `eventsourced-aggregates` and changes none of them. A gap found in
+  one of them is its own small, additive change with its own review, not part of a workflow phase.
+- **Unit tests before integration tests.** Everything that is pure (definitions, the transition loop, the DSL, the
+  shadow runner, upgrade mapping) is tested without Docker. An integration test is added only for what needs
+  PostgreSQL: appends, queues, leases, crash points.
+- **Schema only through contributors** (`DurableWorkflowsSchemaContributor`, `SchemaChange`s that are safe against an
+  existing object). The `EssentialsSchemaRules` guard must stay green.
+- **Every persisted engine record is part of the JSON contract** from the phase that first writes it. Each gets a
+  golden document in the module's tests when it is introduced. Golden documents are never regenerated, the same rule
+  as the existing wire-format tests.
+- **ESS trap entries** are added in the phase that creates the trap, not saved up for the documentation phase.
+
+## Phase overview
+
+| Phase | Builds | Needs Docker | Closes gate |
+|---|---|---|---|
+| 0 | API sketch and the three examples as code | no | - |
+| 1 | Core types, in-memory transition loop, basic shadow runner | no | E1, E2 definitions run as shadow runs with stubs |
+| 2 | Step DSL, determinism guards | no | E1, E2 written in the DSL, run as shadow runs |
+| 3 | Persistence: streams, transitions, queue, transactional activities, timers, start/signal/cancel | yes | crash-point consistency test |
+| 4 | External activities: claim/run/complete, leases, heartbeats, checkpoints, async completion, retries | yes | - |
+| 5 | Compensation, cancellation, fan-out in chunks, rollback-only activities, payload limits | yes | **E1 runs end to end on one instance** |
+| 6 | Instances view (`wf_instances`) and meters | yes | - |
+| 7 | Versioning, upgrades, divergence | yes | **E1 survives every listed fault on two instances** |
+| 8 | History length: snapshots, `maxHistoryEvents`, `continueAsNew`; shadow run from a live instance | yes | - |
+| 9 | Admin API (three places), admin UI | yes | - |
+| 10 | Spring Boot starter, `LLM/` docs, traps, plugin support | yes | E1 runs under the starter |
+| 11 | Performance gate | yes | **E2 meets the performance gate** |
+| - | E3 (webshop) | - | After phase 10 and a separate webshop port (decision P1) |
+
+Phases 1 and 2 are pure Java and can be reviewed together. From phase 3 on, each phase depends on the one before.
+
+## Phase 0: API sketch and the examples as code
+
+**Goal:** find API defects before there is an engine to change.
+
+- Create `components/durable-workflows` with the public API only: `WorkflowDefinition`, `WorkflowType`, `WorkflowId`,
+  `StepId`, `TimerId`, the sealed `Fact` and `Effect` hierarchies, `ActivityOptions`, `RetrySchedule`, `Activity`,
+  `@WorkflowActivity`, `ActivityContext`, `StepWorkflow`, `StepContext`, `WorkflowUpgrade`, `StepIdMap`,
+  `DurableWorkflows`, `ShadowRun`/`ShadowRunResult`. The method bodies throw `UnsupportedOperationException`.
+- Write E1 (trade reconciliation import) and E2 (trading order and settlement lifecycle, plus the withdrawal flow) as
+  definitions and activity signatures, with their shadow-run tests written and `@Disabled` until phase 1 or 2 enables
+  them. E3 waits for the webshop port (decision P1).
+- Settle the design gaps below in the design document before phase 1 starts. Each one changes a public type.
+
+**Design gaps to settle in phase 0** (found while writing this plan):
+
+1. **`ActivityStarted` is missing from the list of history events** under *Storage*, but the claim step appends it.
+   Add it, and decide whether `Terminated` (the admin "terminate" operation) is its own event or a `WorkflowFailed`
+   with a reason.
+2. **`ActivityResult.pending()` does not fit `Activity<REQ, RES>.execute` returning `RES`.** Either `execute` returns
+   `ActivityResult<RES>`, or asynchronous activities implement a second interface. Pick one.
+3. **`continueAsNew` needs "a new stream generation" for the same `WorkflowId`.** An event-log stream is keyed by
+   aggregate id only. Decide how a generation is represented, for example aggregate id `<workflowId>` for generation 0
+   and `<workflowId>~<n>` after that, with the instances view tracking the current generation. This also decides how
+   `start(...)`'s "no stream" check behaves after a `continueAsNew`.
+4. **`ScheduleActivity` equality.** "Equal request" for the no-op rule (re-issued effect) must be defined: equality of
+   the serialized JSON, not `equals()`, so a record with a non-value field cannot make a replay diverge.
+5. **Where the activity type lives in the history.** `ActivityScheduled` records the activity type name, resolved from
+   the request type at the transition. Confirm that a request type whose activity is later removed is a divergence
+   (and not a startup failure), so an old instance can still be upgraded away from it.
+6. **Open question 1 (inline or queued signals).** Phase 3 builds `signal`. Decide now. Proposal: inline only in
+   phase 3, with a queued variant added in phase 11 only if the performance gate shows the need.
+
+**Done when:** the module compiles, the examples compile against the API, and the six gaps are answered in the design
+document.
+
+## Phase 1: core types and the in-memory transition loop
+
+- Implement the facts and effects as records, `WorkflowDefinition`, and an in-memory `TransitionLoop`:
+  fold the history with `evolve`, append a fact, run `decide`, drop re-issued effects (same step id, equal request),
+  turn a conflicting one into `WorkflowDiverged`, and record the effects. The same loop is used later by the
+  persistent engine (phase 3) and the shadow runner, so it takes a `HistoryStore` interface with an in-memory
+  implementation.
+- Terminal states: after `Complete` or `Fail` every further fact is recorded as ignored.
+- The basic shadow runner: stubs by request type, `strict()` and `lenient()`, scripted signals, a virtual clock that
+  jumps to the next due timer or signal, and `trace()`, `unstubbed()`, `finalState()`, `outcome()`.
+- Registration-time checks (enforcement layer 1): final instance fields only, allowed value types only, constructors
+  taking only such values. One activity per request type; one class per (type, version).
+
+**Tests:** given-facts-expect-effects tests for the loop; E1 and E2 shadow-run tests enabled where they use only the
+Decider form.
+
+## Phase 2: the step DSL and the determinism guards
+
+- `StepWorkflow`, `StepContext`: `step`, `awaitSignal`, `sleep`, `async`/`all`/`any`, `now`, `random`, `uuid`,
+  `failAndCompensate` (the compensation bookkeeping; the compensation effects are executed by phase 5).
+- The suspension `Error` and the runner's detection of a swallowed suspension (`catch (Throwable)`), failing the
+  transition with the step id in the message. ESS trap entry.
+- The double run (enforcement layer 3): on in tests and shadow runs, off by default in production, behind a per-type
+  setting.
+- `DurableWorkflowRules` (enforcement layer 2), an ArchUnit rule set in `foundation-test` next to
+  `EssentialsSchemaRules`. This is an additive change to `foundation-test`.
+- `forEachChunk(id, totalItems, chunkSize, maxParallel, chunk -> request)`: chunk step ids, at most `maxParallel` in
+  flight, the next chunk scheduled as one completes.
+
+**Tests:** E1 and E2 rewritten in the DSL and run as shadow runs; a test per guard showing it catches its case
+(`Instant.now()` in `run` caught by the double run, `catch (Throwable)` caught by the runner, a non-final field refused
+at registration).
+
+## Phase 3: persistence
+
+- One event-log aggregate type `wf_<name>` per workflow type (name validated with
+  `PostgresqlUtil.checkIsValidTableOrColumnName`), registered through the event log so its tables come from
+  `EventLogSchemaContributor`. Event payloads through `EssentialsObjectMappers`, with golden documents.
+- The persistent `HistoryStore` over `EventLogEventStore`, and the optimistic transition: load, fold, append with the
+  expected event order, retry a bounded number of times on `OptimisticAppendToStreamException`, then leave it to queue
+  redelivery.
+- One durable queue `wf:<name>` per type, `OrderedMessage`s keyed by workflow id; `RunActivity`, `FireTimer`, `Resume`.
+  Enqueue and acknowledgement in the transition's unit of work. Tested on both `PostgresqlDurableQueues` and the
+  shard-owned engine.
+- **Transactional activities only** in this phase: they run inside the transition's transaction, so the full chain
+  works before leases exist.
+- Timers: `FireTimer` with a delivery delay; a fired timer that the history shows cancelled is ignored.
+- `start` (idempotent by id and input), `signal`, `cancel` as transitions that join the caller's unit of work.
+  `CausationContext` bound around every transition.
+- **The decisive test:** kill the transition between every pair of statements and check that history, queue and a
+  transactional activity's write stay consistent: all three committed or none.
+
+## Phase 4: external activities
+
+- The claim, run and complete transactions: `ActivityStarted(step, attempt, worker, leaseUntil)` plus the
+  heartbeat-deadline `FireTimer` in the claim; the activity executor (bounded virtual-thread pool, `maxConcurrent` per
+  activity type); completion as a normal transition with the attempt number as the fencing token.
+- The `wf_activity_leases` table (through `DurableWorkflowsSchemaContributor`), `ctx.heartbeat(details)` with
+  throttling, `ctx.lastCheckpoint()`, `ActivityLeaseLostException`.
+- The heartbeat-deadline transition: re-arm when the lease was renewed, `ActivityAttemptFailed(timeout)` when it ran
+  out.
+- Retries owned by the workflow: `RetrySchedule`, `ActivityAttemptFailed` per attempt, the next `RunActivity` with the
+  backoff as delivery delay, `ActivityFailed` after the last attempt. The queue's built-in permanent-error list must
+  not see an activity's own exceptions (test with an `IllegalArgumentException` thrown by an activity).
+- Asynchronous completion: `pending()` and `DurableWorkflows.completeActivity(...)`, fenced the same way.
+- `ctx.idempotencyKey()`.
+
+**Tests:** a zombie attempt's late result is ignored; a killed worker's attempt times out and retries; a parse
+resumes from its checkpoint; no pooled connection is held while an activity runs (assert on the pool's active count
+during a long activity).
+
+## Phase 5: compensation, cancellation, fan-out, the domain dry-run
+
+- Compensation execution: `<step>#compensate` steps in reverse completion order, each with retries, then `Fail`.
+  `CancelRequested` and an exhausted step with no handler trigger it. The `CANCELLING` status starts here.
+- `maxScheduledPerTransition` and `maxPayloadBytes`, refused at the transition with a message that names the limit.
+- `@WorkflowActivity(transactional = true, rollbackOnly = true)`: a unit of work that is always rolled back, and the
+  event-store interceptor that refuses any append in it. This needs an interceptor hook on `EventLogEventStore` that
+  is reachable per unit of work; if it is not there, it is an additive change to `postgresql-event-log-processor`
+  first.
+- Build E1 in its `examples/` module: the `Account` aggregate, the file format and generator, the background load.
+  The new module is excluded from the release in all three places (root `pom.xml` `excludeArtifacts`, the release
+  workflow's `-pl` list, `skipPublishing`) in the commit that adds it.
+
+**Gate: E1 runs end to end on one instance**, including the assertion that the dry-run step leaves
+`oldest_candidate_age` at 0.
+
+## Phase 6: the instances view and meters
+
+- `wf_instances` maintained by a `CONTIGUOUS`, exactly-once `EventLogViewProcessor` over every `wf_*` type: id, type,
+  version, generation, status, current step, attempts, last error, next timer, timestamps, business key.
+- Meters: `essentials.workflow.transitions`, `.activity.attempts`, `.instances` (from the view),
+  `.transition.retries`.
+- This comes before versioning because the missing-version startup check and "count running instances per version"
+  both read this view.
+
+## Phase 7: versioning, upgrades, divergence
+
+- Side-by-side registration, routing by the version in `WorkflowStarted`, `start(...)` choosing the highest version
+  unless one is named.
+- The missing-version startup check against `wf_instances`, `allow-missing-versions`, `VERSION_MISSING`.
+- `WorkflowUpgrade` and `StepIdMap`: the upgrade transition, refusal while an attempt is running, carrying pending
+  timers and scheduled activities over under mapped ids, cancelling a dropped step's timer, mapping in-flight queue
+  messages, and the pre-commit replay through the new version (the shadow runner from phase 1 against the mapped
+  history).
+- Divergence: `WorkflowDiverged`, `DIVERGED`, and `Resume`.
+
+**Gate: E1 survives every listed fault on two instances:** an instance killed in steps 2, 4 and 7; a database restart
+in step 7; a new version deployed mid-run; a waiting instance upgraded across a renamed step id; the same file
+uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
+
+## Phase 8: history length and live shadow runs
+
+- Snapshots of the folded state (and the DSL journal) every N events through the event log's snapshot support,
+  `maxHistoryEvents`, and `continueAsNew` with the generation scheme from phase 0.
+- **Measure open question 2** (where the journal lives) with a 50+ step workflow: transition time with and without
+  snapshots. Record the numbers in the design document.
+- `workflows.shadow(workflowId)`: the live history loaded read-only, then continued in shadow.
+
+## Phase 9: admin API and admin UI
+
+- `DurableWorkflowsApi` SPI, its rows in `EssentialsAdminApiSpec`, a controller in `spring-boot-starter-admin-api`,
+  kept in step (the one-contract rule). Roles `WORKFLOW_READER`, `WORKFLOW_WRITER`.
+- Operations: list and filter, get with history, signal, cancel, terminate, retry a step now, resume, upgrade one or
+  every instance of a version, start a shadow run, count per version.
+- Admin UI *Workflows* page (Thymeleaf and vanilla JS, as the rest of the admin UI): the list and the per-instance
+  timeline.
+
+## Phase 10: starter, documentation, plugin
+
+- `spring-boot-starter-durable-workflows`: registers definitions by class (instantiated by the starter, never as beans
+  with dependencies), `@WorkflowActivity` beans, queue consumers, the instances view and the schema contributor with
+  `properties.getSchema().getMode().schemaOwnership()`; `essentials.workflows.*` properties. Check that
+  `spring-configuration-metadata.json` is generated (`-proc:full`).
+- Move E1 onto the starter.
+- `LLM/LLM-durable-workflows.md`, the remaining ESS trap entries (at least once for external activities, the hidden
+  side effect in `run`, swallowed suspension), the plugin's references regenerated, a new `plugin.json` version.
+- Plugin skill support: an automation slice can be a workflow.
+
+## Phase 11: performance gate
+
+- E2 in the trading demo on the `event-log` profile: one workflow per order at the order-flow generator's rate.
+- Compare transitions per second and step-to-step latency against a hand-written reactor-plus-queue process, with
+  equal burst counts (p99 is noisy, so compare like for like).
+- Hundreds of thousands of workflows waiting on T+2 timers; the demo's fault scripts with nothing left stuck.
+- **Measure open question 4** (timer lateness under load) and document the number.
+
+**Gate: E2 meets the performance gate.** The gate's numbers are set before the run, in this document, once phase 3's
+first measurements show the order of magnitude.
+
+## Decisions (2026-12-11)
+
+Decided with the maintainer on 2026-12-11.
+
+| # | Decision | Consequence for the plan |
+|---|---|---|
+| P1 | **E3 waits for a webshop port** (design open question 8). The webshop is ported to `main` and the event log as separate work; E3 is added after phase 10, as the Kotlin DSL's first user. | E3 is no gate of phases 0-11. Phase 0 writes only E1 and E2 |
+| P2 | **The `WorkflowId` is the business key** (design open question 3). `wf_instances.business_key` is an optional column for display, unindexed. | Phase 6's table shape; no lookup API by business key |
+| P3 | **No dry-run for eagerly appending handlers** (design open question 7). The rollback-only activity refuses the append with a clear exception; an in-memory Decider dry-run is not built. | Phase 5 builds the refusal only; revisit when a user asks |
+| P4 | **Durable workflows ship only after the event log leaves preview** (D3 as written). | Work may merge to `main`, but no release entry announces the module until the event log is out of preview; until then its `NEXT_VERSION_RELEASE.md` entries stay out of the published notes |
+
+## What changed from the design's sketch
+
+- **The DSL moved up, to phase 2.** It is pure, needs no database, and E1 is written in it. In the sketch it came after
+  the phase that was supposed to run E1 end to end.
+- **The E1 gate moved from phase 3 to phase 5.** E1 needs heartbeats and checkpoints, fan-out in chunks and the
+  rollback-only activity, which the sketch did not place in any phase. They are now in phases 4 and 5.
+- **The instances view moved before versioning.** The missing-version startup check reads it.
+- **The fault gate moved to the versioning phase.** Two of E1's faults (a new version deployed mid-run, an upgrade of a
+  waiting instance) need versioning.
+- **The basic shadow runner is in phase 1.** It is the in-memory transition loop plus stubs and a virtual clock, and
+  phases 0-2 test everything through it. Only the shadow run from a live instance waits for persistence (phase 8).
+- **Transactional activities come before external ones.** That gives a complete, testable chain in phase 3, before
+  leases and heartbeats add their moving parts.
+- **History length and the admin surface got phases of their own**, and the starter is the last functional phase,
+  because every earlier phase is testable without Spring.

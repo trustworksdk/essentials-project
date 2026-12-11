@@ -10,6 +10,7 @@ Last checked against the code: 2026-11-25 (`main` after 0.61.0, plus the 0.61.1 
 
 | Document | Area | What is open |
 |---|---|---|
+| [durable-workflows-implementation-plan.md](durable-workflows-implementation-plan.md) | New module `durable-workflows` | Everything: phases 0-11 for the design in [`../design/durable-workflows.md`](../design/durable-workflows.md), and six design gaps to settle in phase 0. E3 waits for a separate webshop port; the module ships only after the event log leaves preview. |
 | [ROADMAP-0.6x.md](ROADMAP-0.6x.md) | Whole framework | The open fixes and improvements for the 0.6x line, bucketed by the earliest release they may ship in. Items are deleted when shipped. |
 | [shard-owned-queue-polling-reduction.md](shard-owned-queue-polling-reduction.md) | Shard-owned engine | Item 1(b) cache the Micrometer queue-depth read - since 0.61.0 the interceptor is registered whenever a `MeterRegistry` bean exists, so this read now runs in every Actuator application; items 2 and 4 (their `wip/sq-item2` and `wip/sq-item4` branches no longer exist, so start over); item 5. Items 1(a) and 3 shipped in 0.61.0. |
 | [shard-owned-consumer-overhead-proposal.md](shard-owned-consumer-overhead-proposal.md) | Shard-owned engine | Candidate 1 shipped in 0.61.0. Candidate 2: the cost of the batched cursor read when units are split (profile first). |

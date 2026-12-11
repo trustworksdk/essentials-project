@@ -1,8 +1,9 @@
 # Durable Workflows
 
 **Status:** proposal, 2026-12-07, revised 2026-12-09 after review (step DSL explained, activities and step ids
-introduced before their code, strict versioning with an upgrade path). Nothing is built. Branch `design/durable-workflows`, cut from
-`feature/event-store-engine-phase9`, because the design builds on the event-log engine, which is not on `main` yet.
+introduced before their code, strict versioning with an upgrade path). Nothing is built. Branch `design/durable-workflows`,
+rebased onto `main` on 2026-12-11 after the event-log engine merged (preview in 0.62.0). The phased implementation plan
+is [`../plans/durable-workflows-implementation-plan.md`](../plans/durable-workflows-implementation-plan.md).
 
 Scoped to a new module, `components/durable-workflows`, plus its Spring Boot starter. It builds on
 `postgresql-event-log` (history), `foundation` (durable queues, unit of work, `@MessageHandler`, causation) and
@@ -839,6 +840,11 @@ Built on the same machinery, out of scope now:
 Instance migration was listed here originally. Under D4 it is in scope, as the upgrade path in *Versioning*.
 
 ## Implementation plan
+
+**Superseded** by [`../plans/durable-workflows-implementation-plan.md`](../plans/durable-workflows-implementation-plan.md),
+which reorders these phases (the step DSL before persistence, the E1 gate after fan-out and the rollback-only activity,
+the instances view before versioning) and lists the design gaps to settle first. The original sketch is kept below for
+reference.
 
 Each phase ends green on `scripts/fast-verify.sh` and adds its `NEXT_VERSION_RELEASE.md` entry. The module ships as
 **preview**, like the event log.
