@@ -42,6 +42,7 @@ public final class HistoryView {
     private String                                   stopReason;
     private int                                      size;
     private final Map<StepId, Integer>               failedAttempts = new HashMap<>();
+    private final Map<StepId, ActivityStarted>       started        = new HashMap<>();
     private Instant                                  startedAt;
     private Instant                                  lastAt;
 
@@ -69,6 +70,7 @@ public final class HistoryView {
         copy.stopReason = stopReason;
         copy.size = size;
         copy.failedAttempts.putAll(failedAttempts);
+        copy.started.putAll(started);
         copy.startedAt = startedAt;
         copy.lastAt = lastAt;
         return copy;
@@ -104,8 +106,7 @@ public final class HistoryView {
                 status = WorkflowInstanceStatus.DIVERGED;
                 stopReason = d.reason();
             }
-            case ActivityStarted ignored -> {
-            }
+            case ActivityStarted s -> started.put(s.step(), s);
             case ActivityAttemptFailed failed -> failedAttempts.merge(failed.step(), 1, Integer::sum);
             case WorkflowTerminated t -> {
                 status = WorkflowInstanceStatus.TERMINATED;
@@ -185,6 +186,22 @@ public final class HistoryView {
      */
     public int currentAttempt(StepId step) {
         return 1 + failedAttempts.getOrDefault(requireNonNull(step, "No step provided"), 0);
+    }
+
+    /**
+     * @return the step's latest {@link ActivityStarted}: the claim of its newest claimed attempt, which is the current
+     * attempt only when its {@code attempt} equals {@link #currentAttempt(StepId)}; empty when no attempt of the step
+     * was claimed (a transactional activity's never is)
+     */
+    public Optional<ActivityStarted> started(StepId step) {
+        return Optional.ofNullable(started.get(requireNonNull(step, "No step provided")));
+    }
+
+    /**
+     * @return true when any attempt of any step was claimed, i.e. the instance may own activity lease rows
+     */
+    public boolean hasClaimedAttempts() {
+        return !started.isEmpty();
     }
 
     /**

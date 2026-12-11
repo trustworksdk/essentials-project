@@ -188,16 +188,16 @@ class EventLogDurableWorkflowsIT extends AbstractWorkflowIT {
     }
 
     @Test
-    void an_external_activity_is_refused_until_phase_4() {
-        @WorkflowActivity("Test.External")
-        final class External implements Activity<String, String> {
+    void a_rollback_only_activity_is_refused_until_phase_5() {
+        @WorkflowActivity(value = "Test.DryRun", transactional = true, rollbackOnly = true)
+        final class DryRun implements Activity<String, String> {
             @Override
             public String execute(String request, ActivityContext ctx) {
                 return request;
             }
         }
-        var registry = TestFlow.registry().registerActivity(new External());
-        assertThatThrownBy(() -> startWorkflows(registry)).isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("phase 4");
+        var registry = TestFlow.registry().registerActivity(new DryRun());
+        assertThatThrownBy(() -> startWorkflows(registry)).isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("phase 5");
     }
 
     @Test

@@ -41,11 +41,15 @@ class EventLogDurableWorkflowsTest {
     }
 
     @Test
-    void the_schema_contributor_creates_the_heads_table_safely() {
+    void the_schema_contributor_creates_the_heads_and_leases_tables_safely() {
         var changes = new DurableWorkflowsSchemaContributor().contribute(dk.trustworks.essentials.components.foundation.schema.SchemaContext.empty());
-        assertThat(changes).singleElement().satisfies(c -> {
-            assertThat(c.objectName()).isEqualTo("wf_instance_heads");
-            assertThat(c.statements()).allSatisfy(s -> assertThat(s).contains("IF NOT EXISTS").contains("PRIMARY KEY (type_name, workflow_id)"));
-        });
+        assertThat(changes).hasSize(2);
+        assertThat(changes.get(0).objectName()).isEqualTo("wf_instance_heads");
+        assertThat(changes.get(0).statements()).allSatisfy(s -> assertThat(s).contains("IF NOT EXISTS").contains("PRIMARY KEY (type_name, workflow_id)"));
+        assertThat(changes.get(1).objectName()).isEqualTo("wf_activity_leases");
+        assertThat(changes.get(1).statements()).allSatisfy(s -> assertThat(s).contains("IF NOT EXISTS")
+                                                                             .contains("PRIMARY KEY (type_name, workflow_id, generation, step_id)")
+                                                                             .contains("lease_until TIMESTAMPTZ NULL")
+                                                                             .contains("checkpoint  JSONB"));
     }
 }

@@ -26,7 +26,7 @@ import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.operations.ConsumeFromQueue;
 import dk.trustworks.essentials.components.foundation.postgresql.PostgresqlCreateSchemaApplier;
 import dk.trustworks.essentials.components.foundation.schema.SchemaOwnership;
-import dk.trustworks.essentials.components.foundation.transaction.UnitOfWorkException;
+import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.components.foundation.types.EventId;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.activity.*;
@@ -70,10 +70,15 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * transactional activity appends, and the workflow's own entries, record it as their cause. {@code start},
  * {@code signal} and {@code cancel} keep the caller's context.
  * <p>
- * <b>Phase 3 limits.</b> Only transactional activities ({@code @WorkflowActivity(transactional = true)}) run; an
- * external or asynchronous activity, or a rollback-only one, is refused by {@link #start()}. Retries of a
- * transactional activity follow its {@code RetrySchedule} ({@code ActivityAttemptFailed}, the next attempt queued with
- * the backoff as delivery delay); the attempt timeout and leases come with external activities (phase 4).
+ * <b>External and asynchronous activities</b> (phase 4) run outside every transaction. A {@link RunActivity} of one
+ * is a claim (G35): it records {@code ActivityStarted}, writes the step's {@code wf_activity_leases} row and queues
+ * an {@link ActivityDeadline}; once the claim commits, the attempt runs on a virtual thread of the engine's executor
+ * (G36), bounded by a global and a per-activity-type permit count. A heartbeat renews the lease and stores a checkpoint
+ * (G38). The outcome is recorded by a transition of its own, fenced by attempt (G37): a result of an attempt that is no
+ * longer current is recorded as ignored. An attempt whose lease or start-to-close timeout runs out times out at its
+ * deadline (G39). An {@link AsyncActivity}'s attempt ends with {@link #completeActivity} or {@link #failActivity}.
+ * Every activity's failures follow its {@code RetrySchedule} ({@code ActivityAttemptFailed}, the next attempt queued
+ * with the backoff as delivery delay). A rollback-only activity is refused by {@link #start()} (phase 5).
  */
 public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecycle {
     private static final Logger log = LoggerFactory.getLogger(EventLogDurableWorkflows.class);
@@ -98,6 +103,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final int                                                    parallelConsumers;
     private final int                                                    maxTransitionAttempts;
     private final TransitionLoop                                         loop;
+    private final ActivityExecutor                                       executor;
+    private final String                                                 workerId;
+    private final Duration                                               backpressureDelay;
+    private final ClaimCallback                                          claimCallback = new ClaimCallback();
     private final Map<WorkflowName, DurableQueueConsumer>                consumers = new ConcurrentHashMap<>();
     private volatile TransitionSeams                                     seams     = TransitionSeams.NONE;
     private volatile boolean                                             started;
@@ -112,6 +121,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.redeliveryPolicy = requireNonNull(builder.redeliveryPolicy, "No redeliveryPolicy provided");
         this.parallelConsumers = builder.parallelConsumers;
         this.maxTransitionAttempts = builder.maxTransitionAttempts;
+        this.executor = new ActivityExecutor(builder.maxConcurrentActivities);
+        this.workerId = requireNonNull(builder.workerId, "No workerId provided");
+        this.backpressureDelay = requireNonNull(builder.backpressureDelay, "No backpressureDelay provided");
         this.loop = new TransitionLoop(historyStore, registry, RequestEquality.json(WorkflowJson.mapper()),
                                        requireNonNull(builder.determinism, "No determinism provided"));
         if (requireNonNull(builder.schemaOwnership, "No schemaOwnership provided") == SchemaOwnership.COMPONENT) {
@@ -142,10 +154,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     // ------------------------------------------------------------------------------------------------ lifecycle
 
     /**
-     * Refuses activities this phase cannot run, registers every registered workflow type's {@code wf_<name>}
-     * aggregate type and starts a consumer on its queue.
+     * Refuses activities this phase cannot run, starts the activity executor, registers every registered workflow
+     * type's {@code wf_<name>} aggregate type and starts a consumer on its queue.
      *
-     * @throws UnsupportedOperationException for an external, asynchronous or rollback-only activity
+     * @throws UnsupportedOperationException for a rollback-only activity (phase 5)
      */
     @Override
     public synchronized void start() {
@@ -153,6 +165,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             return;
         }
         registry.activities().forEach(EventLogDurableWorkflows::refuseUnsupported);
+        executor.start();
         for (var type : registry.types()) {
             if (consumers.containsKey(type.name())) {
                 continue;
@@ -175,6 +188,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     public synchronized void stop() {
         consumers.values().forEach(DurableQueueConsumer::cancel);
         consumers.clear();
+        executor.stop();
         started = false;
     }
 
@@ -184,13 +198,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     private static void refuseUnsupported(RegisteredActivity activity) {
-        var annotation = activity.annotation();
-        if (!annotation.transactional() || activity.activity() instanceof AsyncActivity<?>) {
-            throw new UnsupportedOperationException("Activity '" + activity.activityType() + "' (" + activity.activity().getClass().getName() +
-                                                    ") is an external or asynchronous activity, which the durable workflows engine runs from phase 4 on. " +
-                                                    "Only @WorkflowActivity(transactional = true) activities implementing Activity run in phase 3");
-        }
-        if (annotation.rollbackOnly()) {
+        if (activity.annotation().rollbackOnly()) {
             throw new UnsupportedOperationException("Activity '" + activity.activityType() + "' is rollbackOnly, which the durable workflows engine runs from phase 5 on");
         }
     }
@@ -264,6 +272,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             requireExisting(type, id, tx);
             loop.terminate(type, id, reason, tx.at, tx.history);
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+            if (tx.view.hasClaimedAttempts()) {
+                ActivityLeases.deleteInstance(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id);
+            }
             return null;
         }));
     }
@@ -292,14 +303,42 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         return status(typeOf(definition).name(), id);
     }
 
+    /**
+     * Records the result of attempt {@code attempt} of an asynchronous activity's step (G41), in the caller's unit of
+     * work or a new one, for the instance's current generation. A result for an attempt that is not the current,
+     * claimed one, or for a closed step or a stopped instance, is recorded as ignored.
+     *
+     * @throws IllegalStateException when the instance does not exist
+     */
     @Override
     public void completeActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Object result) {
-        throw new UnsupportedOperationException("Asynchronous activities arrive in phase 4");
+        settleFromOutside(type, id, step, attempt, view -> new Outcome(new Fact.ActivityCompleted(step, result), false));
     }
 
+    /**
+     * Records the failure of attempt {@code attempt} of an asynchronous activity's step (G41), fenced like
+     * {@link #completeActivity}. It follows the step's retry schedule; a failure whose exception type is one of the
+     * schedule's non-retryable types (or a loadable subclass of one) fails the step at once.
+     *
+     * @throws IllegalStateException when the instance does not exist
+     */
     @Override
     public void failActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Failure failure) {
-        throw new UnsupportedOperationException("Asynchronous activities arrive in phase 4");
+        requireNonNull(failure, "No failure provided");
+        settleFromOutside(type, id, step, attempt, view -> new Outcome(new Fact.ActivityFailed(step, failure),
+                                                                       view.scheduled(step).map(s -> ActivityAttempts.isNonRetryable(s.options().retry(), failure))
+                                                                           .orElse(false)));
+    }
+
+    private void settleFromOutside(WorkflowName type, WorkflowId id, StepId step, int attempt, Function<HistoryView, Outcome> outcome) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        requireNonNull(step, "No step provided");
+        inUnitOfWork(() -> transition(type, id, false, Optional.empty(), tx -> {
+            requireExisting(type, id, tx);
+            settle(type, id, tx, step, attempt, outcome.apply(tx.view), null);
+            return null;
+        }));
     }
 
     @Override
@@ -320,6 +359,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             switch (payload) {
                 case RunActivity run -> runActivity(name, run);
                 case FireTimer fire -> fireTimer(name, fire);
+                case ActivityDeadline deadline -> activityDeadline(name, deadline);
                 case Resume resume -> resume(name, resume);
                 default -> throw new IllegalStateException("Queue " + queueName(name) + " carries a message of type " +
                                                            payload.getClass().getName() + ", which is not a workflow message");
@@ -328,14 +368,22 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         });
     }
 
+    /**
+     * A transactional activity runs inside this transition; an external or asynchronous one is claimed (G35), and the
+     * claim hands the attempt to the executor once it has committed.
+     */
     private void runActivity(WorkflowName name, RunActivity run) {
-        transition(name, run.workflowId(), false, Optional.of(run.generation()), tx -> {
+        var claim = transition(name, run.workflowId(), false, Optional.of(run.generation()), tx -> {
             if (tx.ignored) {
                 return null;
             }
             var view = tx.view;
             if (view.isStopped() || !view.isOpen(run.stepId()) || view.currentAttempt(run.stepId()) != run.attempt()) {
                 log.debug("Ignoring {} of {}: the step is no longer open at this attempt", run, name);
+                return null;
+            }
+            if (view.started(run.stepId()).filter(s -> s.attempt() == run.attempt()).isPresent()) {
+                log.debug("Ignoring {} of {}: the attempt is already claimed", run, name);
                 return null;
             }
             var scheduled = view.scheduled(run.stepId()).orElseThrow();
@@ -345,44 +393,250 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                                                 "' needs activity type '" + scheduled.activityType() +
                                                                                 "', which is not registered in this deployment"));
             refuseUnsupported(activity);
-            var definition = definitionOf(name, run.workflowId(), view);
-            return CausationContext.where(tx.eventIdOf(scheduled)).call(() -> {
-                var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
-                Object result = null;
-                Exception failure = null;
-                handle.savepoint(ACTIVITY_SAVEPOINT);
+            if (!activity.annotation().transactional()) {
+                return claim(name, run, tx, scheduled, activity);
+            }
+            runTransactional(name, run, tx, scheduled, activity);
+            return null;
+        });
+        if (claim != null) {
+            unitOfWorkFactory.getRequiredUnitOfWork().registerLifecycleCallbackForResource(claim, claimCallback);
+        }
+    }
+
+    private void runTransactional(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity) {
+        var view = tx.view;
+        var definition = definitionOf(name, run.workflowId(), view);
+        CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
+            var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
+            Object result = null;
+            Exception failure = null;
+            handle.savepoint(ACTIVITY_SAVEPOINT);
+            try {
+                @SuppressWarnings("unchecked")
+                var executable = (Activity<Object, Object>) activity.activity();
+                result = executable.execute(scheduled.request(), new TransactionalActivityContext(view.type().orElseThrow(), run.workflowId(),
+                                                                                                   run.stepId(), run.attempt()));
+                handle.release(ACTIVITY_SAVEPOINT);
+            } catch (Exception e) {
+                // JDBI forgets a savepoint once rolled back to; PostgreSQL drops it at commit
+                handle.rollbackToSavepoint(ACTIVITY_SAVEPOINT);
+                failure = e;
+            }
+            seams.reached(TransitionSeams.Point.ACTIVITY_EXECUTED);
+            if (failure == null) {
+                tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), result), tx.at, tx.history));
+                return;
+            }
+            log.debug("Step '{}' of {}/{} failed at attempt {}: {}", run.stepId(), name, run.workflowId(), run.attempt(), failure.toString());
+            recordAttemptFailure(name, run.workflowId(), tx, definition, scheduled, run.attempt(), Failure.of(failure),
+                                 ActivityAttempts.isNonRetryable(scheduled.options().retry(), failure), null, null);
+        });
+    }
+
+    /**
+     * The claim (G35): take the executor's permits (none free: the same message is queued again after the
+     * backpressure delay and nothing is recorded), record {@code ActivityStarted}, write the lease row and queue the
+     * attempt's {@link ActivityDeadline}. The attempt runs only after the claim commits.
+     *
+     * @return the claim, or null when there were no permits
+     */
+    private Claim claim(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity) {
+        var permit = executor.tryAcquire(activity.activityType(), activity.annotation().maxConcurrent());
+        if (permit.isEmpty()) {
+            log.debug("No permit for {} of {} (activity type '{}'); queued again in {}", run, name, activity.activityType(), backpressureDelay);
+            enqueue(name, run.workflowId(), tx.history.size(), run, backpressureDelay);
+            return null;
+        }
+        try {
+            var options = scheduled.options();
+            var async = activity.activity() instanceof AsyncActivity<?>;
+            var leaseUntil = tx.at.plus(async ? options.startToCloseTimeout() : options.leaseDuration());
+            var started = new ActivityStarted(run.stepId(), run.attempt(), workerId, leaseUntil, tx.at);
+            CausationContext.where(tx.eventIdOf(scheduled)).run(() -> historyStore.append(name, run.workflowId(), tx.history.size(), List.of(started)));
+            seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+            var key = new ActivityLeases.Key(name, run.workflowId(), tx.generation, run.stepId());
+            var checkpoint = ActivityLeases.claim(unitOfWorkFactory.getRequiredUnitOfWork().handle(), key, run.attempt(), workerId, leaseUntil);
+            seams.reached(TransitionSeams.Point.LEASE_WRITTEN);
+            var deadline = ActivityAttempts.deadline(leaseUntil, tx.at, options.startToCloseTimeout());
+            enqueue(name, run.workflowId(), tx.history.size() + 1, new ActivityDeadline(run.workflowId(), tx.generation, run.stepId(), run.attempt()), delayUntil(deadline));
+            seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
+            return new Claim(permit.get(), key, tx.view.type().orElseThrow(), scheduled, activity, run.attempt(), checkpoint.orElse(null));
+        } catch (RuntimeException | Error e) {
+            permit.get().release();
+            throw e;
+        }
+    }
+
+    /**
+     * Runs a committed claim's attempt on an executor thread, with no unit of work: a heartbeat and the completion each
+     * take a connection of their own, only for as long as they need it.
+     */
+    private void execute(Claim claim) {
+        var key = claim.key();
+        var context = new ExternalActivityContext(claim.workflowType(), key.workflowId(), key.step(), claim.attempt(), claim.scheduled().options().leaseDuration(),
+                                                  clock,
+                                                  (attempt, leaseUntil, checkpoint) -> unitOfWorkFactory.withUnitOfWork(uow -> ActivityLeases.renew(uow.handle(), key, attempt,
+                                                                                                                                                       leaseUntil, checkpoint)),
+                                                  WorkflowJson.mapper(), claim.checkpoint());
+        var async = claim.activity().activity() instanceof AsyncActivity<?>;
+        Object result = null;
+        Exception failure = null;
+        try {
+            if (async) {
+                @SuppressWarnings("unchecked")
+                var executable = (AsyncActivity<Object>) claim.activity().activity();
+                executable.begin(claim.scheduled().request(), context);
+            } else {
+                @SuppressWarnings("unchecked")
+                var executable = (Activity<Object, Object>) claim.activity().activity();
+                result = executable.execute(claim.scheduled().request(), context);
+            }
+        } catch (Exception e) {
+            failure = e;
+        } finally {
+            claim.permit().release();
+        }
+        if (async && failure == null) {
+            // the result arrives through completeActivity / failActivity, or the start-to-close timeout runs out
+            return;
+        }
+        var retry = claim.scheduled().options().retry();
+        var outcome = failure == null
+                      ? new Outcome(new Fact.ActivityCompleted(key.step(), result), false)
+                      : new Outcome(new Fact.ActivityFailed(key.step(), Failure.of(failure)), ActivityAttempts.isNonRetryable(retry, failure));
+        if (failure != null) {
+            log.debug("Step '{}' of {}/{} failed at attempt {}: {}", key.step(), key.type(), key.workflowId(), claim.attempt(), failure.toString());
+        }
+        complete(claim, outcome, context.pendingCheckpoint());
+    }
+
+    /**
+     * Records an attempt's outcome in a unit of work of its own (G37), retried in-process after each of
+     * {@link ActivityAttempts#COMPLETION_RETRY_DELAYS} (G43), then left to the attempt's deadline: the attempt then
+     * times out and runs again, so an external activity runs at least once.
+     */
+    private void complete(Claim claim, Outcome outcome, String pendingCheckpoint) {
+        var key = claim.key();
+        for (int retry = 0; ; retry++) {
+            try {
+                unitOfWorkFactory.usingUnitOfWork(uow -> transition(key.type(), key.workflowId(), false, Optional.of(key.generation()), tx -> {
+                    if (!tx.ignored) {
+                        settle(key.type(), key.workflowId(), tx, key.step(), claim.attempt(), outcome, pendingCheckpoint);
+                    }
+                    return null;
+                }));
+                return;
+            } catch (RuntimeException e) {
+                if (retry >= ActivityAttempts.COMPLETION_RETRY_DELAYS.size() || !executor.isRunning()) {
+                    log.warn("Recording the outcome of attempt {} of step '{}' of {}/{} failed; left to the attempt's deadline", claim.attempt(), key.step(),
+                             key.type(), key.workflowId(), e);
+                    return;
+                }
+                log.debug("Recording the outcome of attempt {} of step '{}' of {}/{} failed (try {}); retrying: {}", claim.attempt(), key.step(), key.type(),
+                          key.workflowId(), retry + 1, e.toString());
                 try {
-                    @SuppressWarnings("unchecked")
-                    var executable = (Activity<Object, Object>) activity.activity();
-                    result = executable.execute(scheduled.request(), new TransactionalActivityContext(view.type().orElseThrow(), run.workflowId(),
-                                                                                                       run.stepId(), run.attempt()));
-                    handle.release(ACTIVITY_SAVEPOINT);
-                } catch (Exception e) {
-                    // JDBI forgets a savepoint once rolled back to; PostgreSQL drops it at commit
-                    handle.rollbackToSavepoint(ACTIVITY_SAVEPOINT);
-                    failure = e;
+                    Thread.sleep(ActivityAttempts.COMPLETION_RETRY_DELAYS.get(retry));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
                 }
-                seams.reached(TransitionSeams.Point.ACTIVITY_EXECUTED);
-                if (failure == null) {
-                    tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), result), tx.at, tx.history));
-                    return null;
-                }
-                var retry = scheduled.options().retry();
-                var failed = failure;
-                var nonRetryable = retry.nonRetryable().stream().anyMatch(t -> t.isInstance(failed));
-                if (nonRetryable || run.attempt() >= retry.maxAttempts()) {
-                    log.debug("Step '{}' of {}/{} failed at attempt {}: {}", run.stepId(), name, run.workflowId(), run.attempt(), failure.toString());
-                    tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityFailed(run.stepId(), Failure.of(failure)), tx.at, tx.history));
-                    return null;
-                }
-                var delay = backoff(retry, run.attempt());
-                var attemptFailed = new ActivityAttemptFailed(run.stepId(), run.attempt(), Failure.of(failure), tx.at.plus(delay), tx.at);
-                historyStore.append(name, run.workflowId(), tx.history.size(), List.of(attemptFailed));
-                seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
-                enqueue(name, run.workflowId(), tx.history.size(), new RunActivity(run.workflowId(), tx.generation, run.stepId(), run.attempt() + 1), delay);
-                seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
+            }
+        }
+    }
+
+    /**
+     * Records the outcome of {@code attempt} of {@code step}, fenced by attempt (G37): a result for an attempt that
+     * is not the current, claimed one is recorded as {@link FactIgnored}, and so is one for a closed step or a stopped
+     * instance (by the transition loop). A failure follows the step's retry schedule.
+     */
+    private void settle(WorkflowName name, WorkflowId id, Tx tx, StepId step, int attempt, Outcome outcome, String pendingCheckpoint) {
+        var view = tx.view;
+        var definition = definitionOf(name, id, view);
+        if (view.isStopped() || !view.isOpen(step)) {
+            tx.appended(loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
+            return;
+        }
+        var stale = ActivityAttempts.staleAttempt(view, step, attempt);
+        if (stale.isPresent()) {
+            log.debug("Ignoring the outcome of {}/{} step '{}': {}", name, id, step, stale.get());
+            historyStore.append(name, id, tx.history.size(), List.of(new FactIgnored(outcome.fact(), stale.get(), tx.at)));
+            seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+            return;
+        }
+        var scheduled = view.scheduled(step).orElseThrow();
+        CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
+            if (outcome.fact() instanceof Fact.ActivityFailed failed) {
+                recordAttemptFailure(name, id, tx, definition, scheduled, attempt, failed.failure(), outcome.nonRetryable(),
+                                     new ActivityLeases.Key(name, id, tx.generation, step), pendingCheckpoint);
+            } else {
+                tx.appended(loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
+            }
+        });
+    }
+
+    /**
+     * A failed attempt, shared by every kind of activity: the last attempt, or a non-retryable failure, fails the step
+     * ({@code ActivityFailed}, decided by the definition); otherwise {@code ActivityAttemptFailed} and the next attempt
+     * queued with the backoff as delivery delay. For a claimed attempt ({@code lease} given) the lease row is fenced,
+     * so the attempt's next heartbeat fails, and keeps {@code pendingCheckpoint}.
+     */
+    private void recordAttemptFailure(WorkflowName name, WorkflowId id, Tx tx, WorkflowDefinition<?, ?> definition, ActivityScheduled scheduled, int attempt,
+                                      Failure failure, boolean nonRetryable, ActivityLeases.Key lease, String pendingCheckpoint) {
+        var retry = scheduled.options().retry();
+        if (nonRetryable || attempt >= retry.maxAttempts()) {
+            // the lease row goes with the closed step, in transition()
+            tx.appended(loop.transition(definition, id, new Fact.ActivityFailed(scheduled.step(), failure), tx.at, tx.history));
+            return;
+        }
+        var delay = backoff(retry, attempt);
+        var attemptFailed = new ActivityAttemptFailed(scheduled.step(), attempt, failure, tx.at.plus(delay), tx.at);
+        historyStore.append(name, id, tx.history.size(), List.of(attemptFailed));
+        seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+        if (lease != null) {
+            ActivityLeases.fence(unitOfWorkFactory.getRequiredUnitOfWork().handle(), lease, attempt, pendingCheckpoint);
+        }
+        enqueue(name, id, tx.history.size() + 1, new RunActivity(id, tx.generation, scheduled.step(), attempt + 1), delay);
+        seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
+    }
+
+    /**
+     * The deadline check (G39): a current, claimed attempt whose lease and start-to-close timeout have not run out
+     * gets its deadline message queued again for the new deadline; one that has run out is fenced and recorded as a
+     * timeout, which follows the step's retry schedule.
+     */
+    private void activityDeadline(WorkflowName name, ActivityDeadline deadline) {
+        transition(name, deadline.workflowId(), false, Optional.of(deadline.generation()), tx -> {
+            if (tx.ignored) {
                 return null;
-            });
+            }
+            var view = tx.view;
+            var step = deadline.stepId();
+            if (view.isStopped() || !view.isOpen(step) || ActivityAttempts.staleAttempt(view, step, deadline.attempt()).isPresent()) {
+                log.debug("Ignoring {} of {}: the attempt is no longer current", deadline, name);
+                return null;
+            }
+            var scheduled = view.scheduled(step).orElseThrow();
+            var started = view.started(step).orElseThrow();
+            var key = new ActivityLeases.Key(name, deadline.workflowId(), tx.generation, step);
+            var lease = ActivityLeases.lock(unitOfWorkFactory.getRequiredUnitOfWork().handle(), key);
+            var startToClose = scheduled.options().startToCloseTimeout();
+            if (lease.isPresent() && lease.get().attempt() == deadline.attempt() && lease.get().leaseUntil() != null) {
+                var due = ActivityAttempts.deadline(lease.get().leaseUntil(), started.at(), startToClose);
+                if (tx.at.isBefore(due)) {
+                    enqueue(name, deadline.workflowId(), tx.history.size(), deadline, delayUntil(due));
+                    seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
+                    return null;
+                }
+            }
+            var reason = tx.at.isBefore(started.at().plus(startToClose))
+                         ? "attempt " + deadline.attempt() + " of step '" + step + "' timed out: its lease ran out with no heartbeat"
+                         : "attempt " + deadline.attempt() + " of step '" + step + "' timed out: its start-to-close timeout of " + startToClose + " ran out";
+            log.debug("{}/{}: {}", name, deadline.workflowId(), reason);
+            var definition = definitionOf(name, deadline.workflowId(), view);
+            CausationContext.where(tx.eventIdOf(scheduled)).run(
+                    () -> recordAttemptFailure(name, deadline.workflowId(), tx, definition, scheduled, deadline.attempt(), Failure.timeout(reason), false, key, null));
+            return null;
         });
     }
 
@@ -406,6 +660,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         });
     }
 
+    /**
+     * Queues the work an instance waits for: per open step its current attempt's {@link RunActivity}, or, when that
+     * attempt is already claimed, its {@link ActivityDeadline} (G40); per pending timer its {@link FireTimer}.
+     */
     private void resume(WorkflowName name, Resume resume) {
         transition(name, resume.workflowId(), false, Optional.of(resume.generation()), tx -> {
             if (tx.ignored || tx.view.isStopped()) {
@@ -413,7 +671,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             }
             var order = tx.history.size();
             for (var open : tx.view.openSteps()) {
-                enqueue(name, resume.workflowId(), order, new RunActivity(resume.workflowId(), tx.generation, open.step(), tx.view.currentAttempt(open.step())), Duration.ZERO);
+                var attempt = tx.view.currentAttempt(open.step());
+                var claimed = tx.view.started(open.step()).filter(s -> s.attempt() == attempt).isPresent();
+                enqueue(name, resume.workflowId(), order, claimed ? new ActivityDeadline(resume.workflowId(), tx.generation, open.step(), attempt)
+                                                                 : new RunActivity(resume.workflowId(), tx.generation, open.step(), attempt), Duration.ZERO);
             }
             tx.view.pendingTimers().forEach((timer, dueAt) -> enqueue(name, resume.workflowId(), order, new FireTimer(resume.workflowId(), tx.generation, timer, dueAt),
                                                                       delayUntil(dueAt)));
@@ -475,6 +736,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 var result = body.apply(tx);
                 if (tx.result != null) {
                     seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+                    dropLeases(type, id, tx);
                     enqueueEffects(type, id, tx);
                     seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
                 }
@@ -498,6 +760,31 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             handle.rollbackToSavepoint(TRANSITION_SAVEPOINT);
         } catch (RuntimeException e) {
             log.debug("Rolling back to savepoint {} failed: {}", TRANSITION_SAVEPOINT, e.toString());
+        }
+    }
+
+    /**
+     * Deletes the lease rows the transition made obsolete: a closed step's, or every row of an instance that stopped.
+     * Only for an instance with a claimed attempt, so a workflow of transactional activities issues no statement.
+     */
+    private void dropLeases(WorkflowName type, WorkflowId id, Tx tx) {
+        if (!tx.view.hasClaimedAttempts()) {
+            return;
+        }
+        var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
+        if (tx.result.view().isStopped()) {
+            ActivityLeases.deleteInstance(handle, type, id);
+            return;
+        }
+        for (var event : tx.result.appended()) {
+            var closed = switch (event) {
+                case HistoryEvent.ActivityCompleted c -> c.step();
+                case HistoryEvent.ActivityFailed f -> f.step();
+                default -> null;
+            };
+            if (closed != null && tx.view.started(closed).isPresent()) {
+                ActivityLeases.delete(handle, new ActivityLeases.Key(type, id, tx.generation, closed));
+            }
         }
     }
 
@@ -544,9 +831,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     static Duration backoff(RetrySchedule retry, int failedAttempt) {
-        var millis = retry.initialDelay().toMillis() * Math.pow(retry.multiplier(), failedAttempt - 1);
-        var max = retry.maxDelay().toMillis();
-        return Duration.ofMillis((long) Math.min(millis, max));
+        return ActivityAttempts.backoff(retry, failedAttempt);
     }
 
     private WorkflowDefinition<?, ?> definitionOf(WorkflowName type, WorkflowId id, HistoryView view) {
@@ -614,7 +899,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private record TransactionalActivityContext(WorkflowType workflowType, WorkflowId workflowId, StepId stepId, int attempt) implements ActivityContext {
         @Override
         public String idempotencyKey() {
-            return workflowId + ":" + stepId;
+            return ExternalActivityContext.idempotencyKey(workflowId, stepId);
         }
 
         @Override
@@ -625,6 +910,60 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         @Override
         public <T> Optional<T> lastCheckpoint(Class<T> checkpointType) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * A claimed attempt, handed to the executor once its claim commits.
+     *
+     * @param checkpoint the step's checkpoint as JSON when the attempt was claimed; null for none
+     */
+    private record Claim(ActivityExecutor.Permit permit, ActivityLeases.Key key, WorkflowType workflowType, ActivityScheduled scheduled,
+                         RegisteredActivity activity, int attempt, String checkpoint) {
+    }
+
+    /**
+     * An attempt's outcome: {@code Fact.ActivityCompleted} or {@code Fact.ActivityFailed}.
+     */
+    private record Outcome(Fact fact, boolean nonRetryable) {
+    }
+
+    /**
+     * Starts a claim's attempt after the claim has committed, and gives its permits back when it rolled back.
+     */
+    private final class ClaimCallback implements UnitOfWorkLifecycleCallback<Claim> {
+        @Override
+        public BeforeCommitProcessingStatus beforeCommit(UnitOfWork unitOfWork, List<Claim> claims) {
+            return BeforeCommitProcessingStatus.COMPLETED;
+        }
+
+        @Override
+        public void afterCommit(UnitOfWork unitOfWork, List<Claim> claims) {
+            for (var claim : claims) {
+                try {
+                    seams.reached(TransitionSeams.Point.CLAIM_COMMITTED);
+                    if (!executor.submit(claim.permit(), () -> execute(claim))) {
+                        log.debug("The activity executor is stopped; attempt {} of {} is left to its deadline", claim.attempt(), claim.key());
+                    }
+                } catch (RuntimeException | Error e) {
+                    claim.permit().release();
+                    log.warn("Attempt {} of {} was claimed but not started; left to its deadline: {}", claim.attempt(), claim.key(), e.toString());
+                }
+            }
+        }
+
+        @Override
+        public void beforeRollback(UnitOfWork unitOfWork, List<Claim> claims, Throwable causeOfTheRollback) {
+        }
+
+        @Override
+        public void afterRollback(UnitOfWork unitOfWork, List<Claim> claims, Throwable causeOfTheRollback) {
+            claims.forEach(claim -> claim.permit().release());
+        }
+
+        @Override
+        public boolean hasPendingChanges(Claim claim) {
+            return false;
         }
     }
 
@@ -644,6 +983,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private int                                                             maxTransitionAttempts = 3;
         private SchemaOwnership                                                 schemaOwnership       = SchemaOwnership.COMPONENT;
         private DeterminismVerification                                         determinism           = DeterminismVerification.off();
+        private int                                                             maxConcurrentActivities = 256;
+        private Duration                                                        backpressureDelay     = Duration.ofMillis(500);
+        private String                                                          workerId              = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
 
         public Builder setRegistry(WorkflowRegistry registry) {
             this.registry = registry;
@@ -713,6 +1055,37 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
         public Builder setDeterminismVerification(DeterminismVerification determinism) {
             this.determinism = determinism;
+            return this;
+        }
+
+        /**
+         * @param maxConcurrentActivities the most external and asynchronous attempts this application instance runs at
+         *                                once, over every activity type; 256 by default. A claim finding no permit
+         *                                queues its {@code RunActivity} again after the backpressure delay
+         */
+        public Builder setMaxConcurrentActivities(int maxConcurrentActivities) {
+            if (maxConcurrentActivities < 1) {
+                throw new IllegalArgumentException("maxConcurrentActivities must be 1 or higher");
+            }
+            this.maxConcurrentActivities = maxConcurrentActivities;
+            return this;
+        }
+
+        /**
+         * @param backpressureDelay how long a {@code RunActivity} that found no free permit waits before it is
+         *                          delivered again; 500 ms by default
+         */
+        public Builder setBackpressureDelay(Duration backpressureDelay) {
+            this.backpressureDelay = backpressureDelay;
+            return this;
+        }
+
+        /**
+         * @param workerId the worker recorded by {@code ActivityStarted} and in the lease row; the JVM's
+         *                 {@code pid@host} by default
+         */
+        public Builder setWorkerId(String workerId) {
+            this.workerId = workerId;
             return this;
         }
 

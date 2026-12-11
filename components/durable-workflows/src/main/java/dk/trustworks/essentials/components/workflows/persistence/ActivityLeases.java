@@ -1,0 +1,134 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.persistence;
+
+import dk.trustworks.essentials.components.workflows.*;
+import org.jdbi.v3.core.Handle;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.Optional;
+
+import static dk.trustworks.essentials.components.workflows.persistence.DurableWorkflowsSchemaContributor.ACTIVITY_LEASES_TABLE;
+
+/**
+ * The statements on {@value DurableWorkflowsSchemaContributor#ACTIVITY_LEASES_TABLE} (decision G34): one row per
+ * claimed step of an external or asynchronous activity, holding the current attempt, its worker, its lease and the
+ * step's latest checkpoint. Every statement runs on the caller's handle, so it commits with the transition or heartbeat
+ * that issued it.
+ */
+final class ActivityLeases {
+    /** The primary key of a lease row */
+    record Key(WorkflowName type, WorkflowId workflowId, int generation, StepId step) {
+    }
+
+    /**
+     * @param leaseUntil null when the attempt is fenced (timed out or failed)
+     */
+    record Lease(int attempt, Instant leaseUntil) {
+    }
+
+    private static final String WHERE_KEY = " WHERE type_name = :type AND workflow_id = :id AND generation = :generation AND step_id = :step";
+
+    private ActivityLeases() {
+    }
+
+    /**
+     * Claims the step for {@code attempt}: inserts the row, or takes over an existing one and keeps its checkpoint.
+     *
+     * @return the step's checkpoint as JSON; empty when no attempt stored one
+     */
+    static Optional<String> claim(Handle handle, Key key, int attempt, String worker, Instant leaseUntil) {
+        return handle.createQuery("INSERT INTO " + ACTIVITY_LEASES_TABLE + " (type_name, workflow_id, generation, step_id, attempt, worker, lease_until)" +
+                                          " VALUES (:type, :id, :generation, :step, :attempt, :worker, :leaseUntil)" +
+                                          " ON CONFLICT (type_name, workflow_id, generation, step_id) DO UPDATE" +
+                                          " SET attempt = EXCLUDED.attempt, worker = EXCLUDED.worker, lease_until = EXCLUDED.lease_until" +
+                                          " RETURNING checkpoint::text")
+                     .bind("type", key.type().toString())
+                     .bind("id", key.workflowId().toString())
+                     .bind("generation", key.generation())
+                     .bind("step", key.step().toString())
+                     .bind("attempt", attempt)
+                     .bind("worker", worker)
+                     .bind("leaseUntil", Timestamp.from(leaseUntil))
+                     .map((rs, ctx) -> Optional.ofNullable(rs.getString(1)))
+                     .one();
+    }
+
+    /**
+     * Moves the lease of {@code attempt} on to {@code leaseUntil} (never back) and stores {@code checkpointJson} unless
+     * it is null.
+     *
+     * @return false when the row belongs to another attempt, is fenced or is gone
+     */
+    static boolean renew(Handle handle, Key key, int attempt, Instant leaseUntil, String checkpointJson) {
+        return bindKey(handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE +
+                                                   " SET lease_until = GREATEST(lease_until, :leaseUntil), checkpoint = COALESCE(CAST(:checkpoint AS JSONB), checkpoint)" +
+                                                   WHERE_KEY + " AND attempt = :attempt AND lease_until IS NOT NULL"), key)
+                       .bind("attempt", attempt)
+                       .bind("leaseUntil", Timestamp.from(leaseUntil))
+                       .bind("checkpoint", checkpointJson)
+                       .execute() == 1;
+    }
+
+    /**
+     * Locks the step's row for a deadline check.
+     */
+    static Optional<Lease> lock(Handle handle, Key key) {
+        return bindKey(handle.createQuery("SELECT attempt, lease_until FROM " + ACTIVITY_LEASES_TABLE + WHERE_KEY + " FOR UPDATE"), key)
+                       .map((rs, ctx) -> {
+                           var leaseUntil = rs.getTimestamp("lease_until");
+                           return new Lease(rs.getInt("attempt"), leaseUntil == null ? null : leaseUntil.toInstant());
+                       })
+                       .findOne();
+    }
+
+    /**
+     * Fences {@code attempt}, so its next heartbeat fails, and stores {@code checkpointJson} unless it is null.
+     */
+    static void fence(Handle handle, Key key, int attempt, String checkpointJson) {
+        bindKey(handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE + " SET lease_until = NULL, checkpoint = COALESCE(CAST(:checkpoint AS JSONB), checkpoint)" +
+                                            WHERE_KEY + " AND attempt = :attempt"), key)
+                .bind("attempt", attempt)
+                .bind("checkpoint", checkpointJson)
+                .execute();
+    }
+
+    /**
+     * Deletes the row of a step that has closed.
+     */
+    static void delete(Handle handle, Key key) {
+        bindKey(handle.createUpdate("DELETE FROM " + ACTIVITY_LEASES_TABLE + WHERE_KEY), key).execute();
+    }
+
+    /**
+     * Deletes every row of an instance that has stopped.
+     */
+    static void deleteInstance(Handle handle, WorkflowName type, WorkflowId workflowId) {
+        handle.createUpdate("DELETE FROM " + ACTIVITY_LEASES_TABLE + " WHERE type_name = :type AND workflow_id = :id")
+              .bind("type", type.toString())
+              .bind("id", workflowId.toString())
+              .execute();
+    }
+
+    private static <S extends org.jdbi.v3.core.statement.SqlStatement<S>> S bindKey(S statement, Key key) {
+        return statement.bind("type", key.type().toString())
+                        .bind("id", key.workflowId().toString())
+                        .bind("generation", key.generation())
+                        .bind("step", key.step().toString());
+    }
+}

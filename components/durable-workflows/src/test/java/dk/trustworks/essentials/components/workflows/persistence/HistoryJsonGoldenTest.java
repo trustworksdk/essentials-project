@@ -96,6 +96,7 @@ class HistoryJsonGoldenTest {
         records.put("queue-RunActivity", new RunActivity(WorkflowId.of("o-1"), 0, STEP, 3));
         records.put("queue-FireTimer", new FireTimer(WorkflowId.of("o-1"), 0, TIMER, AT.plus(Duration.ofHours(8))));
         records.put("queue-Resume", new Resume(WorkflowId.of("o-1"), 0));
+        records.put("queue-ActivityDeadline", new ActivityDeadline(WorkflowId.of("o-1"), 0, STEP, 2));
         return records;
     }
 
@@ -138,6 +139,20 @@ class HistoryJsonGoldenTest {
             assertThat(mapper.readTree(mapper.writeValueAsString(entry.getValue()))).as("JSON of %s", entry.getKey()).isEqualTo(mapper.readTree(golden));
             assertThat(mapper.readValue(golden, entry.getValue().getClass())).isEqualTo(entry.getValue());
         })).toList();
+    }
+
+    /**
+     * Decision G42: the queues persist a message's payload type as its class name (no stable-name seam in the queue
+     * modules yet), so moving or renaming a queue message breaks every message still queued. This document pins each
+     * one's class name.
+     */
+    @Test
+    void queue_message_payload_types_match_their_golden_document() throws IOException {
+        var mapper = EssentialsObjectMappers.createJackson3ObjectMapper();
+        var types = mapper.createObjectNode();
+        queueMessages().values().stream().map(Object::getClass).distinct().forEach(c -> types.put(c.getSimpleName(), c.getName()));
+        var golden = golden("queue-payload-types", mapper.writerWithDefaultPrettyPrinter().writeValueAsString(types), types);
+        assertThat((Object) types).isEqualTo(mapper.readTree(golden));
     }
 
     /**

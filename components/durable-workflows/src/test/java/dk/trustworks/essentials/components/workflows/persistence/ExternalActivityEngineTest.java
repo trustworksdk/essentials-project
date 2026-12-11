@@ -1,0 +1,199 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.persistence;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.activity.ActivityLeaseLostException;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import org.junit.jupiter.api.Test;
+
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.*;
+
+/**
+ * Phase 4's pure parts: attempt rules (G37, G39, G43), the executor's permits (G36) and the heartbeat (G38).
+ */
+class ExternalActivityEngineTest {
+    static final Instant AT   = Instant.parse("2026-12-14T09:00:00Z");
+    static final StepId  STEP = StepId.of("charge");
+
+    static class Base extends RuntimeException {}
+
+    static class Sub extends Base {}
+
+    record Progress(int done) {}
+
+    @Test
+    void a_thrown_failure_is_non_retryable_by_instance() {
+        var retry = RetrySchedule.defaults();
+        var withBase = new RetrySchedule(Duration.ofSeconds(1), 2.0, Duration.ofMinutes(1), 5, Set.of(Base.class));
+        assertThat(ActivityAttempts.isNonRetryable(withBase, new Sub())).isTrue();
+        assertThat(ActivityAttempts.isNonRetryable(withBase, new IllegalArgumentException())).isFalse();
+        assertThat(ActivityAttempts.isNonRetryable(retry, new Sub())).isFalse();
+    }
+
+    @Test
+    void a_reported_failure_is_non_retryable_by_class_name_or_loadable_subclass() {
+        var withBase = new RetrySchedule(Duration.ofSeconds(1), 2.0, Duration.ofMinutes(1), 5, Set.of(Base.class));
+        assertThat(ActivityAttempts.isNonRetryable(withBase, Failure.of(new Base()))).isTrue();
+        assertThat(ActivityAttempts.isNonRetryable(withBase, Failure.of(new Sub()))).isTrue();
+        assertThat(ActivityAttempts.isNonRetryable(withBase, new Failure("com.example.Unknown", "x", false))).isFalse();
+        assertThat(ActivityAttempts.isNonRetryable(withBase, Failure.timeout("late"))).isFalse();
+        assertThat(ActivityAttempts.isNonRetryable(withBase, new Failure(null, "x", false))).isFalse();
+    }
+
+    @Test
+    void the_deadline_is_the_earlier_of_lease_and_start_to_close() {
+        assertThat(ActivityAttempts.deadline(AT.plusSeconds(60), AT, Duration.ofMinutes(10))).isEqualTo(AT.plusSeconds(60));
+        assertThat(ActivityAttempts.deadline(AT.plusSeconds(900), AT, Duration.ofMinutes(10))).isEqualTo(AT.plusSeconds(600));
+        assertThat(ActivityAttempts.deadline(null, AT, Duration.ofMinutes(10))).as("a fenced lease is due at once").isEqualTo(AT);
+    }
+
+    @Test
+    void completion_is_retried_three_times_with_growing_delays() {
+        assertThat(ActivityAttempts.COMPLETION_RETRY_DELAYS).containsExactly(Duration.ofMillis(100), Duration.ofMillis(400), Duration.ofMillis(1600));
+    }
+
+    @Test
+    void a_result_is_stale_unless_it_belongs_to_the_current_claimed_attempt() {
+        var started = new WorkflowStarted(WorkflowType.of("X", 1), "in", AT);
+        var scheduled = new ActivityScheduled(STEP, "Payments.Charge", "req", ActivityOptions.defaults(), AT);
+        var notClaimed = HistoryView.of(List.of(started, scheduled));
+        assertThat(ActivityAttempts.staleAttempt(notClaimed, STEP, 1)).hasValueSatisfying(r -> assertThat(r).contains("has not been started"));
+        assertThat(notClaimed.started(STEP)).isEmpty();
+        assertThat(notClaimed.hasClaimedAttempts()).isFalse();
+
+        var claimed1 = new ActivityStarted(STEP, 1, "node", AT.plusSeconds(60), AT);
+        var view = HistoryView.of(List.of(started, scheduled, claimed1));
+        assertThat(ActivityAttempts.staleAttempt(view, STEP, 1)).isEmpty();
+        assertThat(view.started(STEP)).contains(claimed1);
+        assertThat(view.hasClaimedAttempts()).isTrue();
+
+        var retried = HistoryView.of(List.of(started, scheduled, claimed1,
+                                             new ActivityAttemptFailed(STEP, 1, Failure.timeout("late"), AT.plusSeconds(61), AT.plusSeconds(60))));
+        assertThat(ActivityAttempts.staleAttempt(retried, STEP, 1)).hasValueSatisfying(r -> assertThat(r).contains("no longer current"));
+        assertThat(ActivityAttempts.staleAttempt(retried, STEP, 2)).hasValueSatisfying(r -> assertThat(r).contains("has not been started"));
+        assertThat(retried.started(STEP)).contains(claimed1);
+    }
+
+    @Test
+    void permits_are_bounded_globally_and_per_activity_type() throws Exception {
+        var executor = new ActivityExecutor(3);
+        var a1 = executor.tryAcquire("A", 2).orElseThrow();
+        var a2 = executor.tryAcquire("A", 2).orElseThrow();
+        assertThat(executor.tryAcquire("A", 2)).as("per type").isEmpty();
+        assertThat(executor.availablePermits()).as("a refused per-type permit gives the global one back").isEqualTo(1);
+        var b1 = executor.tryAcquire("B", 5).orElseThrow();
+        assertThat(executor.tryAcquire("B", 5)).as("global").isEmpty();
+        a1.release();
+        a1.release();
+        assertThat(executor.availablePermits()).as("release is idempotent").isEqualTo(1);
+        assertThat(executor.availablePermits("A")).isEqualTo(1);
+
+        assertThat(executor.submit(a2, () -> {})).as("not started").isFalse();
+        assertThat(executor.availablePermits("A")).isEqualTo(2);
+
+        executor.start();
+        var ran = new CountDownLatch(1);
+        var thread = new AtomicReference<Thread>();
+        assertThat(executor.submit(b1, () -> {
+            thread.set(Thread.currentThread());
+            ran.countDown();
+        })).isTrue();
+        assertThat(ran.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(thread.get().isVirtual()).isTrue();
+        await(() -> executor.availablePermits() == 3);
+        executor.stop();
+        assertThat(executor.isRunning()).isFalse();
+    }
+
+    @Test
+    void a_heartbeat_renews_throttled_and_keeps_the_latest_checkpoint() {
+        var clock = new MutableClock(AT);
+        var writes = new ArrayList<String>();
+        var ctx = context(clock, (attempt, leaseUntil, checkpoint) -> {
+            assertThat(attempt).isEqualTo(2);
+            assertThat(leaseUntil).isEqualTo(clock.instant().plusSeconds(30));
+            writes.add(String.valueOf(checkpoint));
+            return true;
+        }, "{\"done\":3}");
+        assertThat(ctx.lastCheckpoint(Progress.class)).as("the checkpoint the claim read").contains(new Progress(3));
+        assertThat(ctx.idempotencyKey()).isEqualTo("w-1:charge");
+
+        ctx.heartbeat(new Progress(5));
+        assertThat(writes).containsExactly("{\"done\":5}");
+        clock.now = AT.plusSeconds(5);
+        ctx.heartbeat(new Progress(6));
+        assertThat(writes).as("throttled to a third of the lease").hasSize(1);
+        assertThat(ctx.lastCheckpoint(Progress.class)).contains(new Progress(6));
+        assertThat(ctx.pendingCheckpoint()).isEqualTo("{\"done\":6}");
+        clock.now = AT.plusSeconds(10);
+        ctx.heartbeat(null);
+        assertThat(writes).containsExactly("{\"done\":5}", "{\"done\":6}");
+        assertThat(ctx.pendingCheckpoint()).isNull();
+    }
+
+    @Test
+    void a_lost_lease_fails_this_and_every_later_heartbeat() {
+        var clock = new MutableClock(AT);
+        var ctx = context(clock, (attempt, leaseUntil, checkpoint) -> false, null);
+        assertThat(ctx.lastCheckpoint(Progress.class)).isEmpty();
+        assertThatThrownBy(() -> ctx.heartbeat(null)).isInstanceOf(ActivityLeaseLostException.class).hasMessageContaining("Attempt 2");
+        assertThat(ctx.isLeaseLost()).isTrue();
+        assertThatThrownBy(() -> ctx.heartbeat(null)).isInstanceOf(ActivityLeaseLostException.class);
+    }
+
+    private static ExternalActivityContext context(Clock clock, ExternalActivityContext.LeaseRenewal renewal, String checkpoint) {
+        return new ExternalActivityContext(WorkflowType.of("X", 1), WorkflowId.of("w-1"), STEP, 2, Duration.ofSeconds(30), clock, renewal,
+                                           WorkflowJson.mapper(), checkpoint);
+    }
+
+    private static void await(java.util.function.BooleanSupplier condition) throws InterruptedException {
+        for (int i = 0; i < 500 && !condition.getAsBoolean(); i++) {
+            Thread.sleep(10);
+        }
+        assertThat(condition.getAsBoolean()).isTrue();
+    }
+
+    static final class MutableClock extends Clock {
+        volatile Instant now;
+
+        MutableClock(Instant now) {
+            this.now = now;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+}

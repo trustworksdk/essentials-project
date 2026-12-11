@@ -1,0 +1,110 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.persistence;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+
+import java.time.*;
+import java.util.*;
+
+/**
+ * The pure rules of an activity attempt, shared by the transactional and the external path: which failures are not
+ * retried, the backoff, an attempt's deadline and when a result belongs to an attempt that is no longer current.
+ */
+final class ActivityAttempts {
+    /**
+     * Decision G43: a completion transaction that fails is retried in-process after each of these delays, then left to
+     * the attempt's deadline.
+     */
+    static final List<Duration> COMPLETION_RETRY_DELAYS = List.of(Duration.ofMillis(100), Duration.ofMillis(400), Duration.ofMillis(1600));
+
+    private ActivityAttempts() {
+    }
+
+    /**
+     * @return true when {@code failure} is an instance of one of the schedule's non-retryable types
+     */
+    static boolean isNonRetryable(RetrySchedule retry, Throwable failure) {
+        return retry.nonRetryable().stream().anyMatch(t -> t.isInstance(failure));
+    }
+
+    /**
+     * For a {@link Failure} reported by {@code failActivity}, which carries only the exception's class name: true when
+     * the name is one of the schedule's non-retryable types, or names a subclass of one that is loadable. A timeout is
+     * always retryable.
+     */
+    static boolean isNonRetryable(RetrySchedule retry, Failure failure) {
+        var exceptionType = failure.exceptionType();
+        if (failure.timedOut() || exceptionType == null) {
+            return false;
+        }
+        for (var type : retry.nonRetryable()) {
+            if (type.getName().equals(exceptionType)) {
+                return true;
+            }
+            try {
+                if (type.isAssignableFrom(Class.forName(exceptionType, false, type.getClassLoader()))) {
+                    return true;
+                }
+            } catch (ClassNotFoundException | LinkageError e) {
+                // an exception type this application does not know cannot be one of its non-retryable types' subclasses
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return the delay before the attempt after {@code failedAttempt}: the initial delay grown by the multiplier per
+     * failed attempt, at most the schedule's max delay
+     */
+    static Duration backoff(RetrySchedule retry, int failedAttempt) {
+        var millis = retry.initialDelay().toMillis() * Math.pow(retry.multiplier(), failedAttempt - 1);
+        var max = retry.maxDelay().toMillis();
+        return Duration.ofMillis((long) Math.min(millis, max));
+    }
+
+    /**
+     * @param leaseUntil the attempt's lease; {@code null} for a fenced lease, which is due at once
+     * @param startedAt  when the attempt was claimed
+     * @return the earlier of the lease and the start-to-close timeout
+     */
+    static Instant deadline(Instant leaseUntil, Instant startedAt, Duration startToCloseTimeout) {
+        var startToClose = startedAt.plus(startToCloseTimeout);
+        if (leaseUntil == null) {
+            return startedAt;
+        }
+        return leaseUntil.isBefore(startToClose) ? leaseUntil : startToClose;
+    }
+
+    /**
+     * Fencing by attempt (decision G37) for an open step of a running instance.
+     *
+     * @return why a result of {@code attempt} is ignored: it is not the current attempt, or the current attempt has not
+     * been claimed; empty when the result belongs to the current, claimed attempt
+     */
+    static Optional<String> staleAttempt(HistoryView view, StepId step, int attempt) {
+        var current = view.currentAttempt(step);
+        if (current != attempt) {
+            return Optional.of("attempt " + attempt + " of step '" + step + "' is no longer current; the current attempt is " + current);
+        }
+        if (view.started(step).filter(s -> s.attempt() == attempt).isEmpty()) {
+            return Optional.of("attempt " + attempt + " of step '" + step + "' has not been started");
+        }
+        return Optional.empty();
+    }
+}

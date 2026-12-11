@@ -28,12 +28,18 @@ import java.util.List;
  *     <li>{@value #INSTANCE_HEADS_TABLE} (decision G3): one row per instance, primary key ({@code type_name},
  *     {@code workflow_id}), saying which generation of the instance is current. Inserted by {@code start} in the
  *     start's transaction, and locked ({@code FOR UPDATE}) by every transition of the instance.</li>
+ *     <li>{@value #ACTIVITY_LEASES_TABLE} (decision G34): one row per claimed step of an external or asynchronous
+ *     activity, primary key ({@code type_name}, {@code workflow_id}, {@code generation}, {@code step_id}), holding the
+ *     current attempt, its worker, its lease ({@code NULL} once fenced) and the step's latest checkpoint, which
+ *     survives the step's attempts. Written by the claim, a heartbeat and a deadline check; deleted when the step
+ *     closes or the instance stops.</li>
  * </ul>
  * Every statement is safe against an existing object.
  */
 public final class DurableWorkflowsSchemaContributor implements EssentialsSchemaContributor {
     public static final String MODULE_ID            = "durable-workflows";
     public static final String INSTANCE_HEADS_TABLE = "wf_instance_heads";
+    public static final String ACTIVITY_LEASES_TABLE = "wf_activity_leases";
 
     @Override
     public String moduleId() {
@@ -55,6 +61,20 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
                                                        "    generation  INT  NOT NULL,\n" +
                                                        "    PRIMARY KEY (type_name, workflow_id)\n" +
                                                        ")")
-                                   .describedAs("Durable workflows: the current generation of each workflow instance"));
+                                   .describedAs("Durable workflows: the current generation of each workflow instance"),
+                       SchemaChange.repeatable("activity-leases-table",
+                                               ACTIVITY_LEASES_TABLE,
+                                               "CREATE TABLE IF NOT EXISTS " + ACTIVITY_LEASES_TABLE + " (\n" +
+                                                       "    type_name   TEXT        NOT NULL,\n" +
+                                                       "    workflow_id TEXT        NOT NULL,\n" +
+                                                       "    generation  INT         NOT NULL,\n" +
+                                                       "    step_id     TEXT        NOT NULL,\n" +
+                                                       "    attempt     INT         NOT NULL,\n" +
+                                                       "    worker      TEXT        NOT NULL,\n" +
+                                                       "    lease_until TIMESTAMPTZ NULL,\n" +
+                                                       "    checkpoint  JSONB       NULL,\n" +
+                                                       "    PRIMARY KEY (type_name, workflow_id, generation, step_id)\n" +
+                                                       ")")
+                                   .describedAs("Durable workflows: the lease and checkpoint of each claimed external activity step"));
     }
 }

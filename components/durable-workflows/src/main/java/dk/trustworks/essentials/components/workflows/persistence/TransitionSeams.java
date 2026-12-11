@@ -34,8 +34,15 @@ interface TransitionSeams {
         ACTIVITY_EXECUTED,
         /** The transition's history entries are appended */
         HISTORY_APPENDED,
+        /** The claim of an external or asynchronous attempt has written its {@code wf_activity_leases} row */
+        LEASE_WRITTEN,
         /** The transition's queue messages are enqueued; next comes the queue acknowledgement and the commit */
-        MESSAGES_ENQUEUED
+        MESSAGES_ENQUEUED,
+        /**
+         * After the claim of an external or asynchronous attempt has committed, before the attempt is handed to the
+         * executor. Throwing here is a worker that dies after its claim: the attempt never runs and times out.
+         */
+        CLAIM_COMMITTED
     }
 
     void reached(Point point);
