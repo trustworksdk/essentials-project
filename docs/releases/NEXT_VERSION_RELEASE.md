@@ -46,6 +46,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#212-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
    - [2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#213-new-event-store-engine-messagehandlerinterceptors-run-in-every-processor-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
    - [2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#214-new-event-store-engine-messagehandlerunitofwork--in-reactors-and-view-processors-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
+   - [2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)](#215-new-event-store-engine-a-rolled-back-append-no-longer-stalls-contiguous-subscribers-for-up-to-100-ms-postgresql-event-log-postgresql-event-log-processor)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -626,6 +627,30 @@ handler that calls an external system `unitOfWork = UnitOfWorkMode.NONE`.
 `NONE` handler there cannot be honoured: `start()` now refuses it with an `IllegalStateException` naming
 `EventLogReactor` and `EventLogInboxProcessor` instead of running it inside the transaction without a word.
 `EventLogInboxProcessor` already honoured the attribute, and `EventLogPartitionedViewProcessor` already refused `NONE`.
+
+### 2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+An append whose transaction rolls back leaves a hole in its aggregate type's `global_order`, and every `CONTIGUOUS`
+subscriber of the type waits at that hole until a probe of the running transactions proves nothing can still commit
+into it. Those probes were spaced up to `essentials.event-log.hole-probe-wait-max` (100 ms) apart, so every rollback
+after an append paused the type's `CONTIGUOUS` subscribers for about 100 ms, although the process that rolled back
+knew the hole was dead.
+
+The engine is now told about rollbacks. New `EventLog.afterRollback(Collection<String> aggregateTypes)`, called by
+`EventLog.commitCallback()` after a unit of work rolls back (so by `EventLogEventStore` and every unit-of-work path) and
+by the Spring synchronization of `EventLogCommits.afterSpringCommit` on a rolled-back transaction, wakes the type's reader
+and runs its next two probes at once. Measured from the rollback to a `CONTIGUOUS` subscriber delivering a later commit
+above the hole: about 107-114 ms (p50) before, 5-9 ms after. A burst of rollbacks costs at most two extra probes per
+type, and a run without rollbacks is unchanged.
+
+It is a hint: a hole still retires only on a probe that proves no writer of it is left, so a call for a transaction
+that is still running delays nothing and loses nothing. Other JVMs are not notified and retire the hole on their own
+clock, within `hole-probe-wait-max`, as before.
+
+**What changes for you:** nothing with the starter, `EventLogEventStore` or `commitCallback()`. Code that appends on a
+connection it rolls back itself can call `eventLog.afterRollback(types)` after `rollback()` to get the same effect.
 
 ---
 

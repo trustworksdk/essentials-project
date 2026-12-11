@@ -148,6 +148,8 @@ final class ReaderLoop {
         private final Object                 signal = new Object();
         /** Set by a wake, taken by the loop before it reads; any thread */
         private final AtomicBoolean          wake   = new AtomicBoolean();
+        /** Set by a rollback wake, taken by the loop with the wake flag; any thread */
+        private final AtomicBoolean          rolledBack = new AtomicBoolean();
         /** {@link WatermarkMutant#BACKSTOP_REARMED_ON_LISTENER_RESTART} only; any thread */
         private final AtomicBoolean          rearm  = new AtomicBoolean();
         /** Bumped whenever the watermark may have changed; guarded by {@link #signal} */
@@ -170,6 +172,11 @@ final class ReaderLoop {
         private long                         lastReadNanos;
         /** A wake was taken and its read deferred by {@link EventLogSettings#wokenReadMin()}; the next read serves it */
         private boolean                      wakePending;
+        /**
+         * Running-set reads the probe clock lets through at once after a rollback wake ({@link #ROLLBACK_PROBES}): set,
+         * never added to, so a burst of rollbacks buys no more than one
+         */
+        private int                          rollbackProbes;
 
         private ActiveType(String aggregateType, EventLogStorage.TailStatements statements, TailReader.RowMapper mapper, TestSeams seams) {
             this.aggregateType = aggregateType;
@@ -329,6 +336,27 @@ final class ReaderLoop {
             wake(type);
         }
     }
+
+    /**
+     * A transaction that appended to {@code aggregateType} rolled back: {@link #wake(ActiveType)} it, and let its next
+     * {@link #ROLLBACK_PROBES} running-set reads through the probe clock at once instead of after
+     * {@link EventLogSettings#holeProbeWaitMax()}, so the dead hole retires in two probes. Only the probe clock changes:
+     * the hole still retires only on a running set that proves no writer of it is left. Nothing if the type is not
+     * active; never blocks; any thread
+     */
+    void rolledBack(String aggregateType) {
+        var type = active.get(aggregateType);
+        if (type != null) {
+            type.rolledBack.set(true);
+            wake(type);
+        }
+    }
+
+    /**
+     * A hole retires on two running sets: one that makes its candidate, one disjoint from it. So a rollback buys two
+     * probes at once, however many rollbacks came together
+     */
+    static final int ROLLBACK_PROBES = 2;
 
     /** Wake every active type once: the wake listener restarted and may have missed notifications; any thread */
     void wakeAll() {
@@ -626,6 +654,12 @@ final class ReaderLoop {
             if (type.rearm.getAndSet(false)) {
                 type.nextDueNanos = now + settings.backstopInterval().toNanos();
             }
+            if (type.rolledBack.getAndSet(false) && !type.startFailed) {
+                type.rollbackProbes = ROLLBACK_PROBES;
+                if (type.reader != null && type.seams.has(ROLLBACK_WAKE_RETIRES_HOLES)) {
+                    type.reader.takeCursorAsFinal();
+                }
+            }
             var woken = clearAfterRead ? type.wake.get() : type.wake.getAndSet(false);
             if (woken && type.startFailed) {
                 // A type whose reader failed to start retries on its own clock, once per backstop interval: a wake (every
@@ -836,6 +870,10 @@ final class ReaderLoop {
 
     private long probeDueNanos(ActiveType type) {
         var reader = type.reader;
+        if (type.rollbackProbes > 0) {
+            // A rollback wake: the probe is due now
+            return type.lastProbeNanos;
+        }
         return type.lastProbeNanos + probeWait(settings, type.wokenSinceProbe, type.lastProbeCostNanos, reader.lastBackends(), reader.holesWaiting(), type.seams).toNanos();
     }
 
@@ -877,6 +915,9 @@ final class ReaderLoop {
             type.lastProbeNanos = now;
             type.lastProbeCostNanos = probeCostAfter(type.lastProbeCostNanos, read, type.seams);
             type.wokenSinceProbe = false;
+            if (type.rollbackProbes > 0) {
+                type.rollbackProbes--;
+            }
         }
         if (read.rows().size() >= settings.tailPageSize()) {
             type.nextDueNanos = now;

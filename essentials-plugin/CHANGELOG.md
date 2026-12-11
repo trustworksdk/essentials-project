@@ -3,6 +3,13 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-2 — targets Essentials 0.61.1
+
+- **Event log: a rollback retires its hole at once** — the event-log reference says a same-JVM rollback, through
+  `commitCallback()` or the Spring synchronization, calls the new `EventLog.afterRollback(types)`, so the hole it leaves
+  retires on probes run at once instead of within `hole-probe-wait-max`, and that code which rolls back its own
+  connection calls it itself. No skill, rule or script changed.
+
 ## 0.61.1-1 — targets Essentials 0.61.1
 
 The event-log (new event store engine) reference work below was made on the engine's feature branch under the
