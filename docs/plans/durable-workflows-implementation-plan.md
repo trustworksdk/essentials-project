@@ -249,12 +249,24 @@ interrupt keeps its virtual thread until it returns (its result is still not rec
 **Gate: E1 runs end to end on one instance**, including the assertion that the dry-run step leaves
 `oldest_candidate_age` at 0.
 
-**Status (2026-12-11): part A done, part B next.** Part A built compensation, cancel with compensation (the
+**Status (2026-12-11): parts A and B1 done, B2 next.** Part A built compensation, cancel with compensation (the
 `CANCELLING` status), the two limits and rollback-only activities, settled as G46-G52 in the design document's
 "Settled in phase 5" table, with unit tests and the ITs `CompensationAndCancelIT`, `WorkflowLimitsIT` (also on the
 shard-owned queues) and `RollbackOnlyActivityIT`. The interceptor hook needed no other module: the engine registers an
-`EventStoreInterceptor` on the event store it is given. Part B is next: the E1 `examples/` module (three-place release
-exclusion) and the gate above.
+`EventStoreInterceptor` on the event store it is given.
+
+Part B1 is done: the module `examples/durable-workflows-reconciliation`, excluded from the release in all three
+places. It holds the `Account` aggregate and its CONTIGUOUS account view, the file format and its seeded generator, the
+line matcher (one command per account, so chunks never share an account), the seven activities, the schema contributor,
+and `ReconciliationApp`, which wires all of it without Spring. A malformed file fails the parse step permanently
+(`MalformedReconciliationFileException` is non-retryable). Unit tests cover the file format, the generator, the matcher,
+the step-5 checks and `DurableWorkflowRules`. `ReconciliationImportIT` runs a 2 500-line file against 1 500 accounts to
+`APPLIED` on one instance and asserts that the account events have no gap in their global order. E1 left
+`durable-workflows`' test tree; its shadow test moved with it.
+
+Part B2 is next and closes the gate: E1 at scale (a 500 000-line file), kills at the parse heartbeat, inside the preview
+and inside the apply, a second instance taking over, the background load that makes chunks drift, and the
+`oldest_candidate_age` assertion during the dry-run step.
 
 ## Phase 6: the instances view and meters
 

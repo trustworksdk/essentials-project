@@ -17,7 +17,6 @@
 package dk.trustworks.essentials.components.workflows;
 
 import dk.trustworks.essentials.components.workflows.activity.*;
-import dk.trustworks.essentials.components.workflows.examples.reconciliation.ReconciliationImport;
 import dk.trustworks.essentials.components.workflows.examples.trading.*;
 import org.junit.jupiter.api.Test;
 
@@ -167,9 +166,9 @@ class WorkflowRegistryTest {
 
     @Test
     void the_examples_register() {
-        registry.register(new OrderLifecycle()).register(new Withdrawal()).register(ReconciliationImport.class);
+        registry.register(new OrderLifecycle()).register(Withdrawal.class);
 
-        assertThat(registry.types()).extracting(t -> t.name().toString()).containsExactly("OrderLifecycle", "ReconciliationImport", "Withdrawal");
+        assertThat(registry.types()).extracting(t -> t.name().toString()).containsExactly("OrderLifecycle", "Withdrawal");
     }
 
     @Test

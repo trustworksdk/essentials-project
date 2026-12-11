@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package dk.trustworks.essentials.components.workflows.examples.reconciliation;
+package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.workflows.shadow.*;
 import org.junit.jupiter.api.*;
@@ -23,7 +23,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Map;
 
-import static dk.trustworks.essentials.components.workflows.examples.reconciliation.ReconciliationMessages.*;
+import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**

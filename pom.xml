@@ -231,6 +231,7 @@
         <module>components/spring-boot-starter-admin-ui</module>
         <module>examples/essentials-performance-lab</module>
         <module>examples/essentials-spring-examples</module>
+        <module>examples/durable-workflows-reconciliation</module>
     </modules>
 
 
@@ -913,6 +914,7 @@
                                 <artifact>postgresql-cqrs</artifact>
                                 <artifact>postgresql-inbox-outbox</artifact>
                                 <artifact>mongodb-inbox-outbox</artifact>
+                                <artifact>durable-workflows-reconciliation</artifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>

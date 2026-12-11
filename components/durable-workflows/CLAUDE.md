@@ -14,7 +14,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   timers, start/signal/cancel/terminate/status; compensation and cancel with compensation (status `CANCELLING`, G46-G47,
   G51-G52), the limits `maxScheduledPerTransition`/`maxPayloadBytes` (`engine.TransitionLimits`,
   `WorkflowLimitExceededException`, G49) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
-  Everything not built throws `UnsupportedOperationException` naming its phase. Phase 5 part B (the E1 module) is next.
+  Everything not built throws `UnsupportedOperationException` naming its phase. Phase 5 part B1 (the E1 module) is done; part B2 (E1 at scale, kills, background load) is next.
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).
@@ -38,9 +38,10 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   phase 5's are `CompensationAndCancelIT`, `WorkflowLimits*IT` and `RollbackOnlyActivityIT` (on `PhaseFiveFlow`, one
   step workflow whose input picks the scenario). E2 runs on both queue engines (`OrderLifecycleOn*IT`). The module has no Spring on its class path; the ITs prove `EventLogEventStore` works without
   it (fixed upstream in #84).
-- The verification examples E1 (reconciliation import) and E2 (trading order lifecycle, withdrawal) live in
-  `src/test/java/.../examples` as specifications. All their shadow tests run since phase 2; never delete them. E1 moves to its own `examples/` module in phase 5 (three-place release
-  exclusion), E2 into the trading demo in phase 11.
+- E1 (reconciliation import) lives in `examples/durable-workflows-reconciliation` since phase 5 B1, with its shadow
+  test, activities and ITs; that module depends on this one, never the reverse. E2 (trading order lifecycle,
+  withdrawal) lives in `src/test/java/.../examples` as a specification and moves into the trading demo in phase 11.
+  The shadow tests of both run since phase 2; never delete them.
 - Definitions are pure: no clock, no services, value-type fields only. Business-calendar dates go in the input.
 - Never change `postgresql-event-log`, `postgresql-event-log-processor`, `foundation` or `eventsourced-aggregates` as
   part of a workflow phase: a gap there is its own additive change.

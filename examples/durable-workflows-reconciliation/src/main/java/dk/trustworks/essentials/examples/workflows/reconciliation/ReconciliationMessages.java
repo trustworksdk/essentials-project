@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package dk.trustworks.essentials.components.workflows.examples.reconciliation;
+package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import java.math.BigDecimal;
 import java.util.*;

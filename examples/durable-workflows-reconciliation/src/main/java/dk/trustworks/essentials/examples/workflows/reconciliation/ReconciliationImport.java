@@ -14,16 +14,17 @@
  * limitations under the License.
  */
 
-package dk.trustworks.essentials.components.workflows.examples.reconciliation;
+package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.dsl.*;
+import dk.trustworks.essentials.examples.workflows.reconciliation.file.MalformedReconciliationFileException;
 
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.*;
 
-import static dk.trustworks.essentials.components.workflows.examples.reconciliation.ReconciliationMessages.*;
+import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 
 /**
  * E1, the trade reconciliation file import, written in the step DSL (design § Verification examples, E1).
@@ -36,6 +37,16 @@ public final class ReconciliationImport extends StepWorkflow<ImportFile, ImportR
     static final int  MAX_DRIFT_ROUNDS = 3;
     static final long MAX_BREAKS       = 50;
 
+    /**
+     * The default schedule, except that a malformed file fails the parse step at once: parsing the same bytes again
+     * fails the same way
+     */
+    static final RetrySchedule PARSE_RETRY = new RetrySchedule(RetrySchedule.defaults().initialDelay(),
+                                                               RetrySchedule.defaults().multiplier(),
+                                                               RetrySchedule.defaults().maxDelay(),
+                                                               RetrySchedule.defaults().maxAttempts(),
+                                                               Set.of(MalformedReconciliationFileException.class));
+
     @Override
     public WorkflowType type() {
         return WorkflowType.of("ReconciliationImport", 1);
@@ -45,7 +56,7 @@ public final class ReconciliationImport extends StepWorkflow<ImportFile, ImportR
     protected ImportReport run(ImportFile file, StepContext ctx) {
         // 2. Parse into staging, heartbeating with a line offset checkpoint
         var parsed = ctx.step("parse", new ParseFile(file.fileId(), file.sha256()), Parsed.class,
-                              ActivityOptions.defaults().withStartToCloseTimeout(Duration.ofHours(2)));
+                              ActivityOptions.defaults().withStartToCloseTimeout(Duration.ofHours(2)).withRetry(PARSE_RETRY));
 
         // 3. Match lines to accounts, build the commands; unmatched lines become breaks
         var matched = ctx.step("match", new MatchLines(parsed.lineCount()), Matched.class);
