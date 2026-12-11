@@ -222,7 +222,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
     @Override
     public WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input) {
-        var latest = registry.latest(typeOf(definition).name()).orElseThrow();
+        var latest = latestDefinition(definition);
         return startTransition(latest.type(), id, input);
     }
 
@@ -239,7 +239,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      */
     private WorkflowType startTransition(WorkflowType type, WorkflowId id, Object input) {
         requireNonNull(id, "No id provided");
-        var definition = registry.definition(type).orElseThrow();
+        var definition = registry.definition(type)
+                                 .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + type.name() + "' version " + type.version() +
+                                                                                 " is not registered"));
         return inUnitOfWork(() -> transition(type.name(), id, true, Optional.empty(), tx -> {
             if (!tx.inserted) {
                 var started = tx.view.size() == 0 ? null : (WorkflowStarted) tx.history.getFirst();
@@ -378,7 +380,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
     @Override
     public ShadowRun shadow(Class<? extends WorkflowDefinition<?, ?>> definition) {
-        return ShadowRun.of(registry.latest(typeOf(definition).name()).orElseThrow());
+        return ShadowRun.of(latestDefinition(definition));
     }
 
     @Override
@@ -421,7 +423,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 log.debug("Ignoring {} of {}: the attempt is already claimed", run, name);
                 return null;
             }
-            var scheduled = view.scheduled(run.stepId()).orElseThrow();
+            var scheduled = scheduledStep(view, name, run.workflowId(), run.stepId());
             // G5: an activity type that is not registered is an engine-level failure, left to the queue's RedeliveryPolicy
             var activity = registry.activity(scheduled.activityType())
                                    .orElseThrow(() -> new IllegalStateException("Workflow " + name + "/" + run.workflowId() + " step '" + run.stepId() +
@@ -453,7 +455,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             try {
                 @SuppressWarnings("unchecked")
                 var executable = (Activity<Object, Object>) activity.activity();
-                result = executable.execute(scheduled.request(), new TransactionalActivityContext(view.type().orElseThrow(), run.workflowId(),
+                result = executable.execute(scheduled.request(), new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(),
                                                                                                    run.stepId(), run.attempt()));
                 // G49: inside the savepoint, so an oversized result rolls the activity's writes back
                 limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), result);
@@ -481,7 +483,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private void runRollbackOnly(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity) {
         var view = tx.view;
         var definition = definitionOf(name, run.workflowId(), view);
-        var context = new TransactionalActivityContext(view.type().orElseThrow(), run.workflowId(), run.stepId(), run.attempt());
+        var context = new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(), run.stepId(), run.attempt());
         @SuppressWarnings("unchecked")
         var executable = (Activity<Object, Object>) activity.activity();
         var outcome = rollbackOnly.run(activity.activityType(), tx.eventIdOf(scheduled), () -> executable.execute(scheduled.request(), context));
@@ -533,7 +535,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             var deadline = ActivityAttempts.deadline(leaseUntil, tx.at, options.startToCloseTimeout());
             enqueue(name, run.workflowId(), tx.history.size() + 1, new ActivityDeadline(run.workflowId(), tx.generation, run.stepId(), run.attempt()), delayUntil(deadline));
             seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
-            return new Claim(permit.get(), key, tx.view.type().orElseThrow(), scheduled, activity, run.attempt(), checkpoint.orElse(null));
+            return new Claim(permit.get(), key, recordedType(tx.view, name, run.workflowId()), scheduled, activity, run.attempt(), checkpoint.orElse(null));
         } catch (RuntimeException | Error e) {
             permit.get().release();
             throw e;
@@ -643,7 +645,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
             return;
         }
-        var scheduled = view.scheduled(step).orElseThrow();
+        var scheduled = scheduledStep(view, name, id, step);
         CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
             if (outcome.fact() instanceof Fact.ActivityFailed failed) {
                 recordAttemptFailure(name, id, tx, definition, scheduled, attempt, failed.failure(), outcome.nonRetryable(),
@@ -695,8 +697,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 log.debug("Ignoring {} of {}: the attempt is no longer current", deadline, name);
                 return null;
             }
-            var scheduled = view.scheduled(step).orElseThrow();
-            var started = view.started(step).orElseThrow();
+            var scheduled = scheduledStep(view, name, deadline.workflowId(), step);
+            var started = view.started(step)
+                              .orElseThrow(() -> new IllegalArgumentException("Workflow '" + name + "/" + deadline.workflowId() +
+                                                                              "' has no ActivityStarted for step '" + step + "' in its history (deadline of attempt " +
+                                                                              deadline.attempt() + ")"));
             var key = new ActivityLeases.Key(name, deadline.workflowId(), tx.generation, step);
             var lease = ActivityLeases.lock(unitOfWorkFactory.getRequiredUnitOfWork().handle(), key);
             var startToClose = scheduled.options().startToCloseTimeout();
@@ -914,10 +919,36 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     private WorkflowDefinition<?, ?> definitionOf(WorkflowName type, WorkflowId id, HistoryView view) {
-        var recorded = view.type().orElseThrow(() -> new IllegalStateException("Workflow " + type + "/" + id + " has no WorkflowStarted"));
+        var recorded = recordedType(view, type, id);
         return registry.definition(recorded)
                        .orElseThrow(() -> new IllegalStateException("Workflow " + type + "/" + id + " runs version " + recorded.version() +
                                                                     ", which is not registered in this deployment"));
+    }
+
+    private WorkflowDefinition<?, ?> latestDefinition(Class<? extends WorkflowDefinition<?, ?>> definitionClass) {
+        var type = typeOf(definitionClass);
+        return registry.latest(type.name())
+                       .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + type.name() + "' (definition " + definitionClass.getName() +
+                                                                       ") has no registered version"));
+    }
+
+    /**
+     * The type and version recorded by the instance's {@code WorkflowStarted}. Its absence is a corrupt history, which no
+     * retry can repair, so it is an {@link IllegalArgumentException}: a queued transition is dead-lettered on its first
+     * delivery.
+     */
+    private static WorkflowType recordedType(HistoryView view, WorkflowName type, WorkflowId id) {
+        return view.type()
+                   .orElseThrow(() -> new IllegalArgumentException("Workflow '" + type + "/" + id + "' has no WorkflowStarted in its history"));
+    }
+
+    /**
+     * The {@code ActivityScheduled} of an open step. Its absence is a corrupt history, as in {@link #recordedType}.
+     */
+    private static HistoryEvent.ActivityScheduled scheduledStep(HistoryView view, WorkflowName type, WorkflowId id, StepId step) {
+        return view.scheduled(step)
+                   .orElseThrow(() -> new IllegalArgumentException("Workflow '" + type + "/" + id + "' has no ActivityScheduled for step '" + step +
+                                                                   "' in its history"));
     }
 
     private WorkflowType typeOf(Class<? extends WorkflowDefinition<?, ?>> definitionClass) {
