@@ -17,12 +17,8 @@
 package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.foundation.json.EssentialsObjectMappers;
-import dk.trustworks.essentials.components.workflows.Fact;
-import tools.jackson.core.JsonParser;
 import tools.jackson.databind.*;
-import tools.jackson.databind.deser.std.StdDeserializer;
 import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
-import tools.jackson.databind.module.SimpleModule;
 
 /**
  * The JSON mapper of a workflow's history: {@code EssentialsObjectMappers}' Jackson 3 mapper, plus a polymorphic type
@@ -32,11 +28,6 @@ import tools.jackson.databind.module.SimpleModule;
  * Only the {@code wf_<name>} aggregate types are serialized with it (their stream configuration is registered by
  * {@link EventLogDurableWorkflows}), so no other event type gains class-name typing. The JSON it reads comes from the
  * application's own database, as every event store payload does.
- * <p>
- * {@link Fact} gets a deserializer of its own that only hands over to the subtype named in the JSON. Without it,
- * Jackson builds a bean deserializer for the interface itself (the declared type of {@code FactIgnored.fact}), and
- * {@code EssentialsImmutableJacksonModule}, when on the class path, fails doing that (it asks Objenesis for an instance
- * of an interface).
  */
 public final class WorkflowJson {
     private static final ObjectMapper MAPPER = EssentialsObjectMappers.createJackson3ObjectMapper()
@@ -44,7 +35,6 @@ public final class WorkflowJson {
                                                                       .polymorphicTypeValidator(BasicPolymorphicTypeValidator.builder()
                                                                                                                              .allowIfBaseType(Object.class)
                                                                                                                              .build())
-                                                                      .addModule(new SimpleModule("durable-workflows-history").addDeserializer(Fact.class, new FactDeserializer()))
                                                                       .build();
 
     private WorkflowJson() {
@@ -65,17 +55,4 @@ public final class WorkflowJson {
         return new HistoryEventSerializer(MAPPER);
     }
 
-    /**
-     * Reads a {@link Fact} only through its type information (the subtype's name); see the class comment.
-     */
-    private static final class FactDeserializer extends StdDeserializer<Fact> {
-        FactDeserializer() {
-            super(Fact.class);
-        }
-
-        @Override
-        public Fact deserialize(JsonParser parser, DeserializationContext context) {
-            return context.reportInputMismatch(Fact.class, "A Fact is read only with its type name, e.g. {\"Started\": {...}}");
-        }
-    }
 }

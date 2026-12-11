@@ -111,13 +111,6 @@
             <artifactId>assertj-core</artifactId>
             <scope>test</scope>
         </dependency>
-        <!-- EventLogEventStore loads EventLogCommits, which needs spring-tx on the class path even with a JDBI unit of
-             work (reported as a gap of postgresql-event-log-processor; a non-Spring application needs it at run time) -->
-        <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-tx</artifactId>
-            <scope>test</scope>
-        </dependency>
         <dependency>
             <groupId>org.awaitility</groupId>
             <artifactId>awaitility</artifactId>

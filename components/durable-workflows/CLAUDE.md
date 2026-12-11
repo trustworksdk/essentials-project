@@ -36,8 +36,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   not `OrderedMessage`s (G26). The crash-point seams are `persistence.TransitionSeams` (package-private).
 - ITs (`*IT`, Docker): `TransitionCrashPointIT` is the phase-3 gate, `ExternalActivityIT` (on `ExternalFlow`) phase 4's;
   phase 5's are `CompensationAndCancelIT`, `WorkflowLimits*IT` and `RollbackOnlyActivityIT` (on `PhaseFiveFlow`, one
-  step workflow whose input picks the scenario). E2 runs on both queue engines (`OrderLifecycleOn*IT`). `EventLogEventStore` needs `spring-tx` at run time even without Spring (a test dependency
-  here; reported upstream as a gap).
+  step workflow whose input picks the scenario). E2 runs on both queue engines (`OrderLifecycleOn*IT`). The module has no Spring on its class path; the ITs prove `EventLogEventStore` works without
+  it (fixed upstream in #84).
 - The verification examples E1 (reconciliation import) and E2 (trading order lifecycle, withdrawal) live in
   `src/test/java/.../examples` as specifications. All their shadow tests run since phase 2; never delete them. E1 moves to its own `examples/` module in phase 5 (three-place release
   exclusion), E2 into the trading demo in phase 11.
