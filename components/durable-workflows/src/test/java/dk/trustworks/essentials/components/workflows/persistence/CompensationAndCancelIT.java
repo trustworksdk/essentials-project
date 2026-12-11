@@ -31,7 +31,7 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * Phase 5 on PostgreSQL: compensation after {@code failAndCompensate} and after an exhausted step (G10), and cancel
- * with compensation (G46, G47).
+ * with compensation (G46, G47); compensations run one at a time (G53).
  */
 class CompensationAndCancelIT extends AbstractWorkflowIT {
     private final List<String> keys = new ArrayList<>();
@@ -78,9 +78,9 @@ class CompensationAndCancelIT extends AbstractWorkflowIT {
 
         awaitStatus(NAME, id, WorkflowInstanceStatus.FAILED);
 
-        // scheduled in reverse completion order, in one transition; they then run concurrently, so they may complete in any order
+        // one at a time, in reverse completion order (G53): a#compensate is scheduled only once b#compensate completed
         assertThat(scheduledSteps(id)).containsExactly("a", "b", "b#compensate", "a#compensate");
-        assertThat(completedSteps(id)).containsExactlyInAnyOrder("a", "b", "b#compensate", "a#compensate");
+        assertThat(completedSteps(id)).containsExactly("a", "b", "b#compensate", "a#compensate");
         assertThat(effects(id)).containsExactlyInAnyOrder("a", "b", "a#compensate", "b#compensate");
         assertThat(stopReason(id)).isEqualTo("out of stock");
         assertThat(deadLetters(NAME)).isZero();

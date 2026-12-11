@@ -142,7 +142,7 @@ class StepWorkflowTest {
     // ------------------------------------------------------------------------------------------------ compensation
 
     @Test
-    void fail_and_compensate_schedules_the_compensations_in_reverse_completion_order_then_fails() {
+    void fail_and_compensate_schedules_the_compensations_one_at_a_time_in_reverse_completion_order_then_fails() {
         var result = shadow((in, ctx) -> {
             ctx.step("reserve", new Req("r"), String.class, r -> new Undo("release " + r));
             ctx.step("charge", new Req("c"), String.class, c -> new Undo("refund " + c));
@@ -151,10 +151,30 @@ class StepWorkflowTest {
         }).run();
 
         assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Failed("warehouse did not pack"));
-        assertThat(effectsOf(result, 3)).containsExactly(schedule("charge#compensate", new Undo("refund ok:c")),
-                                                         schedule("reserve#compensate", new Undo("release ok:r")));
-        assertThat(effectsOf(result, 4)).isEmpty();
+        // G53: reserve#compensate is scheduled only once charge#compensate has completed
+        assertThat(effectsOf(result, 3)).containsExactly(schedule("charge#compensate", new Undo("refund ok:c")));
+        assertThat(effectsOf(result, 4)).containsExactly(schedule("reserve#compensate", new Undo("release ok:r")));
         assertThat(effectsOf(result, 5)).containsExactly(new Effect.Fail("warehouse did not pack"));
+    }
+
+    @Test
+    void a_failed_compensation_does_not_stop_the_next_one() {
+        var result = shadow((in, ctx) -> {
+            ctx.step("reserve", new Req("r"), String.class, r -> new Undo("release " + r));
+            ctx.step("charge", new Req("c"), String.class, c -> new Undo("refund " + c));
+            throw ctx.failAndCompensate("stop");
+        }).stub(Undo.class, u -> {
+            if (u.value().startsWith("refund")) {
+                throw new IllegalStateException("card gone");
+            }
+            return "released";
+        }).run();
+
+        assertThat(effectsOf(result, 2)).containsExactly(schedule("charge#compensate", new Undo("refund ok:c")));
+        // charge#compensate failed, retries exhausted: reserve#compensate still runs
+        assertThat(effectsOf(result, 3)).containsExactly(schedule("reserve#compensate", new Undo("release ok:r")));
+        assertThat(effectsOf(result, 4)).containsExactly(new Effect.Fail("stop; compensations that failed: charge#compensate (card gone)"));
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Failed("stop; compensations that failed: charge#compensate (card gone)"));
     }
 
     @Test

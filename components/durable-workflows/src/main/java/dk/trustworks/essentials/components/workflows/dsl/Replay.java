@@ -82,12 +82,12 @@ final class Replay implements StepContext {
     }
 
     /**
-     * The registered compensations in reverse completion order, each as {@code <step>#compensate}; {@code Fail} once
-     * every one has completed or failed.
+     * The registered compensations in reverse completion order, each as {@code <step>#compensate}, one at a time
+     * (G53); {@code Fail} once every one has completed or failed.
      */
     List<Effect> compensateAndFail(String reason) {
         failureReason = reason;
-        return compensateAndFail(reason, Set.of());
+        return compensateAndFail(reason, Set.of(), Integer.MAX_VALUE);
     }
 
     /**
@@ -100,35 +100,65 @@ final class Replay implements StepContext {
 
     /**
      * After a cancel (G46): drops every effect the run collected, then compensates every step whose compensation the
-     * run registered, in reverse completion order; {@code Fail} once every compensation has closed and none of the
-     * {@code open} steps (scheduled before the cancel, not closed yet) is still running.
+     * run registered, one at a time in reverse completion order (G53); {@code Fail} once every compensation has closed
+     * and none of the {@code open} steps (scheduled before the cancel, not closed yet) is still running.
      */
     List<Effect> cancelAndFail(String reason, Set<StepId> open) {
         effects.clear();
-        return compensateAndFail(reason, open);
+        return compensateAndFail(reason, open, journal.cancelSeq());
     }
 
-    private List<Effect> compensateAndFail(String reason, Set<StepId> open) {
+    /**
+     * Schedules the one compensation that runs now, or {@code Fail} once none is left and no {@code open} step is
+     * still running.
+     * <p>
+     * The journal does not record which compensation was scheduled, so this derives it the same way on every
+     * transition, from the seq of the newest compensation result ({@code since}; {@code startSeq} when none closed
+     * yet, the point compensating began). A compensation starts only when the one before it closed: the one running
+     * now is the next in reverse completion order among the steps that had completed by {@code since}; when every one
+     * of those has closed, it is the first step that completed after {@code since} (a step that was running at the
+     * cancel, G46), and a later one waits for it.
+     *
+     * @param startSeq the position compensating began at: the cancel, or {@link Integer#MAX_VALUE} for a failure (every
+     *                 compensation was registered before it)
+     */
+    private List<Effect> compensateAndFail(String reason, Set<StepId> open, int startSeq) {
         var ordered = new ArrayList<>(compensations);
         ordered.sort(Comparator.comparingInt(Compensation::completedSeq).reversed());
         var failedCompensations = new ArrayList<String>();
-        boolean allClosed = open.isEmpty();
+        var pending = new ArrayList<Compensation>();
+        int since = -1;
         for (var compensation : ordered) {
-            var id = StepId.of(compensation.step() + "#compensate");
-            var closure = journal.closure(id);
+            var closure = journal.closure(compensateId(compensation));
             if (closure == null) {
-                effects.add(new Effect.ScheduleActivity(id, compensation.request(), ActivityOptions.defaults()));
-                allClosed = false;
-            } else if (closure.failed()) {
-                failedCompensations.add(id + " (" + closure.failure().message() + ")");
+                pending.add(compensation);
+            } else {
+                since = Math.max(since, closure.seq());
+                if (closure.failed()) {
+                    failedCompensations.add(compensateId(compensation) + " (" + closure.failure().message() + ")");
+                }
             }
         }
-        if (allClosed) {
+        if (since < 0) {
+            since = startSeq;
+        }
+        if (!pending.isEmpty()) {
+            int horizon = since;
+            var running = pending.stream()                                       // pending is in reverse completion order
+                                 .filter(c -> c.completedSeq() < horizon)
+                                 .findFirst()
+                                 .orElse(pending.getLast());                     // all completed after since: the earliest
+            effects.add(new Effect.ScheduleActivity(compensateId(running), running.request(), ActivityOptions.defaults()));
+        } else if (open.isEmpty()) {
             effects.add(new Effect.Fail(failedCompensations.isEmpty()
                                         ? reason
                                         : reason + "; compensations that failed: " + String.join(", ", failedCompensations)));
         }
         return effects();
+    }
+
+    private static StepId compensateId(Compensation compensation) {
+        return StepId.of(compensation.step() + "#compensate");
     }
 
     void checkNotSuspended(Throwable thrown) {

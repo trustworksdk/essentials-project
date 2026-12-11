@@ -32,10 +32,11 @@ import java.util.*;
  *     history)</li>
  *     <li>{@code run} returns: {@code Complete} with the returned value</li>
  *     <li>{@code throw ctx.failAndCompensate(reason)}, or a {@link StepFailedException} that {@code run} does not
- *     catch (G10): the registered compensations as {@code <step>#compensate} steps in reverse completion order, then
- *     {@code Fail} once every one of them has completed or failed</li>
+ *     catch (G10): the registered compensations as {@code <step>#compensate} steps, one at a time in reverse
+ *     completion order (G53: the next is scheduled once the one before it has completed or failed), then {@code Fail}
+ *     once every one of them has completed or failed</li>
  *     <li>a cancel was recorded ({@code CancelRequested}, G46): the run's other effects are dropped; every step
- *     whose compensation the run registered is compensated in reverse completion order, then {@code Fail}
+ *     whose compensation the run registered is compensated, one at a time in reverse completion order, then {@code Fail}
  *     "cancelled: &lt;reason&gt;" once every compensation has closed and no step that was running at the cancel is
  *     still open. Such a step that completes is compensated too; one that fails needs no compensation. A step the run
  *     reaches for the first time after the cancel is not scheduled. A cancel that arrives while the run is already

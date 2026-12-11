@@ -117,7 +117,7 @@ public interface StepContext {
     UUID uuid();
 
     /**
-     * Runs the registered compensations in reverse completion order as {@code <step>#compensate} steps, then fails
+     * Runs the registered compensations one at a time, in reverse completion order, as {@code <step>#compensate} steps, then fails
      * the workflow once every one has completed or failed. Use as
      * {@code throw ctx.failAndCompensate("...")}.
      */

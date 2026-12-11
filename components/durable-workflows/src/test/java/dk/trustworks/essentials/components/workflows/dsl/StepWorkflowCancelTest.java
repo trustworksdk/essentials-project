@@ -58,19 +58,19 @@ class StepWorkflowCancelTest {
     }
 
     @Test
-    void a_cancel_while_waiting_compensates_every_completed_step_in_reverse_order_then_fails() {
+    void a_cancel_while_waiting_compensates_every_completed_step_one_at_a_time_in_reverse_order_then_fails() {
         loop.start(flow, ID, "in", T0);
         completed("reserve", "ok:r");
         completed("charge", "ok:c");
 
         var cancelled = fact(new Fact.CancelRequested("customer"));
 
-        assertThat(cancelled.recorded()).containsExactly(schedule("charge#compensate", new Undo("refund ok:c")),
-                                                         schedule("reserve#compensate", new Undo("release ok:r")));
+        assertThat(cancelled.recorded()).containsExactly(schedule("charge#compensate", new Undo("refund ok:c")));
         assertThat(cancelled.view().status()).isEqualTo(WorkflowInstanceStatus.CANCELLING);
         assertThat(cancelled.view().isStopped()).isFalse();
 
-        assertThat(completed("charge#compensate", "refunded").recorded()).isEmpty();
+        assertThat(completed("charge#compensate", "refunded").recorded())
+                .containsExactly(schedule("reserve#compensate", new Undo("release ok:r")));     // G53
         var last = completed("reserve#compensate", "released");
         assertThat(last.recorded()).containsExactly(new Effect.Fail("cancelled: customer"));
         assertThat(last.view().status()).isEqualTo(WorkflowInstanceStatus.FAILED);
@@ -140,7 +140,8 @@ class StepWorkflowCancelTest {
         completed("reserve", "ok:r");
         completed("charge", "ok:c");
         fact(new Fact.CancelRequested("customer"));
-        completed("charge#compensate", "refunded");
+        assertThat(completed("charge#compensate", "refunded").recorded())
+                .containsExactly(schedule("reserve#compensate", new Undo("release ok:r")));
 
         var last = fact(new Fact.ActivityFailed(StepId.of("reserve#compensate"), Failure.of(new IllegalStateException("gone"))));
 
@@ -157,10 +158,24 @@ class StepWorkflowCancelTest {
         assertThat(second.ignored()).isFalse();
         assertThat(second.recorded()).isEmpty();                                 // reserve#compensate already scheduled
 
+        completed("reserve#compensate", "released");
         completed("charge", "ok:c");
-        completed("charge#compensate", "refunded");
-        var last = completed("reserve#compensate", "released");
+        var last = completed("charge#compensate", "refunded");
         assertThat(last.recorded()).containsExactly(new Effect.Fail("cancelled: first"));
+    }
+
+    @Test
+    void a_step_running_at_the_cancel_that_completes_while_a_compensation_runs_is_compensated_after_it() {
+        loop.start(flow, ID, "in", T0);
+        completed("reserve", "ok:r");                                            // charge is running
+        fact(new Fact.CancelRequested("customer"));                              // reserve#compensate is scheduled
+
+        var charged = completed("charge", "ok:c");
+        assertThat(charged.recorded()).isEmpty();                                // G53: waits for reserve#compensate
+
+        assertThat(completed("reserve#compensate", "released").recorded())
+                .containsExactly(schedule("charge#compensate", new Undo("refund ok:c")));
+        assertThat(completed("charge#compensate", "refunded").recorded()).containsExactly(new Effect.Fail("cancelled: customer"));
     }
 
     @Test
