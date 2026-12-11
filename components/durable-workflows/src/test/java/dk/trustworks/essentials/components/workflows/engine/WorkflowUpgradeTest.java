@@ -313,4 +313,28 @@ class WorkflowUpgradeTest {
         assertThatThrownBy(() -> registry.registerUpgrade(upgrade(V1, V3_NO_TIMER, RENAME))).isInstanceOf(WorkflowRegistrationException.class)
                                                                                          .hasMessageContaining("not registered");
     }
+
+    @Test
+    void a_renamed_step_keeps_its_original_id_for_the_idempotency_key_and_the_causation_lookup() {
+        started();
+        var scheduledAt = 1;   // WorkflowStarted, then the reserve step's ActivityScheduled
+        assertThat(history().get(scheduledAt)).isInstanceOf(ActivityScheduled.class);
+        // before any upgrade the current id is the original id
+        assertThat((Object) UpgradedHistory.originalStep(history(), StepId.of("reserve-stock"))).isEqualTo(StepId.of("reserve-stock"));
+        assertThat(UpgradedHistory.scheduledIndex(history(), StepId.of("reserve-stock"))).hasValue(scheduledAt);
+
+        loop.upgrade(V2, upgrade(V1, V2, RENAME), ID, T0.plusSeconds(10), history());
+        assertThat((Object) UpgradedHistory.originalStep(history(), StepId.of("reserve"))).isEqualTo(StepId.of("reserve-stock"));
+        assertThat(UpgradedHistory.scheduledIndex(history(), StepId.of("reserve"))).hasValue(scheduledAt);
+        // the old id no longer names a step of the instance
+        assertThat(UpgradedHistory.scheduledIndex(history(), StepId.of("reserve-stock"))).isEmpty();
+        // a step never scheduled keeps its own id
+        assertThat((Object) UpgradedHistory.originalStep(history(), StepId.of("ship"))).isEqualTo(StepId.of("ship"));
+
+        // a second rename maps back through both upgrades
+        var events = new ArrayList<>(history());
+        events.add(new WorkflowUpgraded(V2.type(), V3_NO_TIMER.type(), StepIdMap.builder().rename("reserve", "reserve-v3").build(), T0.plusSeconds(20)));
+        assertThat((Object) UpgradedHistory.originalStep(events, StepId.of("reserve-v3"))).isEqualTo(StepId.of("reserve-stock"));
+        assertThat(UpgradedHistory.scheduledIndex(events, StepId.of("reserve-v3"))).hasValue(scheduledAt);
+    }
 }

@@ -301,6 +301,15 @@ business key (`StartOptions`, recorded in `WorkflowStarted`), the `VERSION_MISSI
 
 ## Phase 7: versioning, upgrades, divergence
 
+**Status: parts A and B done 2026-12-11; part C (the gate) is next.** Part A built the engine: `WorkflowUpgraded` and
+`WorkflowResumed`, `UpgradedHistory` (the history read through the recorded maps), the pre-commit replay
+(`UpgradeReplay`), `upgrade`/`upgradeAll`, `Resume` of a diverged instance and the missing-version startup check. Part B
+added the ITs on PostgreSQL (`WorkflowUpgradeIT`: renamed timer pending, queued activity of a renamed and of a dropped
+step, refusal while an attempt runs, replay refusal, missing-version startup and the allow mode, divergence then
+`Resume`, upgrade of a diverged instance, `upgradeAll`), and fixed what they and the maintainer's review found: the
+idempotency key and the causation lookup of a renamed step use its original id, lease rows follow a renamed step, and
+the startup check also refuses orphaned types. Settled as G70-G80. Part C is the gate below: E1 on two instances.
+
 - Side-by-side registration, routing by the version in `WorkflowStarted`, `start(...)` choosing the highest version
   unless one is named.
 - The missing-version startup check against `wf_instances`, `allow-missing-versions`, `VERSION_MISSING`.

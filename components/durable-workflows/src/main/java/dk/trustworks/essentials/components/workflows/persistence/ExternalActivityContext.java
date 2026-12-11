@@ -55,6 +55,7 @@ final class ExternalActivityContext implements ActivityContext {
     private final Clock        clock;
     private final LeaseRenewal renewal;
     private final ObjectMapper mapper;
+    private final String       idempotencyKey;
 
     private String  latestCheckpoint;
     private String  pendingCheckpoint;
@@ -63,9 +64,11 @@ final class ExternalActivityContext implements ActivityContext {
 
     /**
      * @param claimedCheckpoint the checkpoint the lease row held when the attempt was claimed, as JSON; null for none
+     * @param idempotencyKey    the step's key, built from its original id (an upgrade may have renamed the step since)
      */
     ExternalActivityContext(WorkflowType workflowType, WorkflowId workflowId, StepId stepId, int attempt, Duration leaseDuration,
-                            Clock clock, LeaseRenewal renewal, ObjectMapper mapper, String claimedCheckpoint) {
+                            Clock clock, LeaseRenewal renewal, ObjectMapper mapper, String claimedCheckpoint, String idempotencyKey) {
+        this.idempotencyKey = requireNonNull(idempotencyKey, "No idempotencyKey provided");
         this.workflowType = requireNonNull(workflowType, "No workflowType provided");
         this.workflowId = requireNonNull(workflowId, "No workflowId provided");
         this.stepId = requireNonNull(stepId, "No stepId provided");
@@ -79,7 +82,8 @@ final class ExternalActivityContext implements ActivityContext {
     }
 
     /**
-     * {@code <workflowId>:<stepId>}, the same on every attempt of the step
+     * {@code <workflowId>:<stepId>} with the step's original id (the one it was scheduled under), the same on every
+     * attempt of the step, also across an upgrade that renames the step
      */
     static String idempotencyKey(WorkflowId workflowId, StepId stepId) {
         return workflowId + ":" + stepId;
@@ -107,7 +111,7 @@ final class ExternalActivityContext implements ActivityContext {
 
     @Override
     public String idempotencyKey() {
-        return idempotencyKey(workflowId, stepId);
+        return idempotencyKey;
     }
 
     @Override

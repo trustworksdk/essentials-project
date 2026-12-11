@@ -608,7 +608,9 @@ contract.
   version, never the newest one.
 - `start(...)` uses the highest registered version, unless the caller names one.
 - **A missing version fails at startup, not mid-flight.** The starter checks the instances view for running
-  instances of versions that are not registered and refuses to start, naming the type, version and count. Setting
+  instances of versions that are not registered and refuses to start, naming the type, version and count. This
+  includes a type of which no version is registered at all (G75). The engine runs the check in `start()`; the
+  builder's `setAllowMissingVersions(true)` (in the starter, `essentials.workflows.allow-missing-versions=true`) or setting
   `essentials.workflows.allow-missing-versions=true` turns this into a warning; the affected instances are then not
   transitioned (their queue messages wait for redelivery) and show as `VERSION_MISSING` in the admin view.
 - **Retiring a version.** The instances view counts running instances per version. Once the count is zero, the old
@@ -633,17 +635,23 @@ public final class OrderFulfilmentV1ToV2 implements WorkflowUpgrade {
 ```
 
 How an upgrade runs:
-- **Trigger.** It is started by an operator, through the admin API, for one instance or for every instance of a
-  version. Upgrades are never automatic on deploy.
-- **One transition.** It appends `WorkflowUpgraded(from, to, stepIdMap)`. From then on the instance is folded and
+- **Trigger.** It is started by an operator, for one instance (`DurableWorkflows.upgrade(type, id, toVersion)`) or
+  for every instance of a version (`upgradeAll(from, toVersion)`, which returns an `UpgradeSummary`); the admin API
+  exposes both in phase 9. Upgrades are never automatic on deploy. A refused upgrade throws
+  `WorkflowUpgradeRefusedException`, whose `retryLater()` is true only while an attempt runs.
+- **One transition.** It appends `WorkflowUpgraded(from, to, stepIds, at)`. From then on the instance is folded and
   decided with the new version. Events written before the upgrade are read through the recorded map, so the history is
   never rewritten.
 - **Only at a safe point.** An upgrade is refused while an activity attempt is running (claimed and not yet finished),
   and is retried later. Pending timers and scheduled-but-not-started activities are carried over under their mapped
   ids. A timer whose step was dropped is cancelled.
 - **In-flight queue messages.** A `RunActivity` or `FireTimer` message still carries the old step id when it arrives.
-  The transition maps it through the recorded `stepIdMap`. A message for a dropped step is acknowledged and recorded
-  as ignored.
+  The transition maps it through the maps of the upgrades recorded since the message was queued (its `historyOrder`
+  metadata). A message for a dropped step is acknowledged and counted as ignored; nothing is appended (G77).
+- **A step keeps its idempotency key.** `ActivityContext.idempotencyKey()` is built from the id the step was
+  scheduled under, mapped back through the recorded maps, so a retry after a rename carries the same key as the
+  attempts before it (G78). The causation id of a renamed step's events is found the same way, and the step's lease
+  row moves with it.
 - **Checked before it commits.** Inside the upgrade transition, the engine replays the mapped history through the new
   version, like a shadow run. If the new version would ask for anything that contradicts the history (a divergence,
   below), the upgrade is refused, nothing is appended, and the instance stays on its old version. A refused upgrade
@@ -656,7 +664,10 @@ first transition that notices appends `WorkflowDiverged` and stops the instance 
 - a step's result no longer deserialises
 
 The transition schedules nothing. The instance shows as `DIVERGED` in the admin view. An operator can resume it after
-a fix (`Resume`), fail it, or upgrade it to a version that matches its history.
+a fix (`Resume`), fail it, or upgrade it to a version that matches its history. A `Resume` of a diverged instance
+replays its history through the registered definition and runs `decide` again for the fact that diverged; when that
+no longer diverges it appends `WorkflowResumed(reason, at)` and the effects, otherwise it appends nothing and logs a
+WARN (G72). The re-decided effects use the diverging fact's recorded time (G79).
 
 The shadow run (below) is the tool for checking a new version or an upgrade before a deploy. Run it against a copy of
 a running instance's history and look for `WorkflowDiverged` (see *Later* for automating this).
@@ -948,6 +959,22 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G67 | How `VERSION_MISSING` is written | Never stored in `wf_instances`. `DurableWorkflowsQueries` overlays it at read time: a row whose `(type, version)` is not registered in this engine's `WorkflowRegistry` and has not stopped reports `VERSION_MISSING`, in results, filters and counts. `countRunningPerVersion` still counts those rows, which is what the phase 7 startup check reads. A direct update would have been overwritten by the view's next page for the instance (maintainer, 2026-12-11) |
 | G68 | `~` in a `WorkflowId` | Refused (`IllegalArgumentException`): the stream of a later generation is named `<id>~<n>` (G3), so an id containing `~` could be read as another instance's generation (maintainer, 2026-12-11) |
 | G69 | The meters | Installed only when `Builder.setMeterRegistry` is given one (`micrometer-core` is `provided`). `essentials.workflow.transitions` (tags `type`, `outcome` = applied, ignored, diverged, failed, limit; applied, ignored and diverged are counted after commit), `essentials.workflow.activity.attempts` (tags `type`, `activity`, `outcome` = completed, failed, retried, timed_out, lease_lost; counted after commit except lease_lost), `essentials.workflow.transition.retries` (tag `type`; each lost optimistic append that runs again) and the gauge `essentials.workflow.instances` (tags `type`, `version`, `status`, with the `VERSION_MISSING` overlay) refreshed from `countPerVersionAndStatus()` by a daemon thread every 30 seconds (`setInstancesGaugeRefreshInterval`), never by a scrape; a combination with no instances left is removed. Meters are built once and cached; a meter failure is logged and never fails a transition |
+
+## Settled in phase 7 (2026-12-11)
+
+| # | Question | Settled |
+|---|---|---|
+| G70 | Routing | A transition loads the definition of the version recorded in `WorkflowStarted` or the latest `WorkflowUpgraded`, through `HistoryView.type()`. `start(...)` takes the highest version unless one is named |
+| G71 | Steps and timers in a `StepIdMap` | One map names steps and timers alike: phase 2 made step and timer ids one shared namespace. A timer with the same name as a renamed or dropped step is renamed or dropped with it (maintainer, 2026-12-11) |
+| G72 | `Resume` and upgrade of a `DIVERGED` instance | `Resume` replays the history through the registered definition and re-runs `decide` for the fact that diverged; it appends `WorkflowResumed` plus the effects, or nothing and a WARN when it still diverges. An upgrade of a `DIVERGED` instance does the same under the new version, with the effects after `WorkflowUpgraded` |
+| G73 | The replay rule | Facts are replayed in order with their recorded times through an in-memory loop. A refusal is any of: an ignored fact, a divergence, a per-fact effect-set mismatch (scheduled steps by id and request, timers by id, `Complete` by result, `Fail` by kind). Engine records are not compared. A rename onto a step id the history already has is refused as a merge |
+| G74 | The instances gauge | Reports 0 for every status of each registered type and version, except `VERSION_MISSING`. Unregistered combinations with no rows disappear |
+| G75 | The startup check | Refuses running instances of any type and version this engine does not register, naming type, version and count. That includes an orphaned type, of which no version is registered at all, as *Versioning* point 2 says. Engines that share a database with other types' running instances set `setAllowMissingVersions(true)`, which turns the refusal into a WARN (maintainer, 2026-12-11, amending the first draft, which skipped orphaned types) |
+| G76 | No chaining | An upgrade goes directly from the current version to a registered target: v1 to v3 needs a registered 1->3 upgrade, or two upgrades in turn. `upgradeAll` reads the ids from `wf_instances` (not stopped; `DIVERGED` instances are left to the per-instance upgrade) and upgrades each in its own unit of work. A refusal while an attempt runs is listed in `refused` with its reason and also in `retryLater` |
+| G77 | A message for a dropped step or timer | Logged at DEBUG and counted as `ignored` by the transitions meter. Nothing is appended, as for other stale messages; no `FactIgnored` is written |
+| G78 | The idempotency key across a rename | `ActivityContext.idempotencyKey()` is `<workflowId>:<original step id>`: the id the step's `ActivityScheduled` was recorded under, found by mapping back through the recorded maps (`UpgradedHistory.originalStep`). An external system sees the same key on a retry after the rename, so it does not run the side effect twice. The causation lookup of a renamed step finds its `ActivityScheduled` the same way. A lease row under the old id (a failed attempt's fence and checkpoint) is moved to the new id by the upgrade, or deleted with a dropped step; no attempt runs then, because the upgrade is refused while one does (maintainer, 2026-12-11) |
+| G79 | The time a resumed or upgraded diverged instance decides at | The diverging fact's recorded time, not the time of the `Resume` or upgrade, so timers started by the re-decided effects count from then and may already be due. Accepted: it keeps `decide` deterministic, since a replay of the same history gives the same effects (maintainer, 2026-12-11) |
+| G80 | A queue message without `historyOrder` metadata | Read as queued at position 0, so its step or timer id is mapped through every recorded upgrade. Accepted: every message the engine queues carries `historyOrder`, so only a hand-queued message (an operator's `Resume`, which names no step) lacks it (maintainer, 2026-12-11) |
 
 ## Later
 

@@ -330,7 +330,8 @@ class WorkflowInstancesViewIT extends AbstractWorkflowIT {
         awaitRow(waiting, COMPLETED);
         await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
             assertThat(gauge.apply(COMPLETED)).isEqualTo(2.0);
-            assertThat(gauge.apply(WAITING_SIGNAL)).isNull();
+            // G74: a registered version reports 0 for a status with no instances, not a missing series
+            assertThat(gauge.apply(WAITING_SIGNAL)).isEqualTo(0.0);
         });
         var applied = meterRegistry.find(MicrometerWorkflowMeters.TRANSITIONS_METRIC)
                                    .tags(MicrometerWorkflowMeters.TYPE_TAG, "TestFlow", MicrometerWorkflowMeters.OUTCOME_TAG, MicrometerWorkflowMeters.TRANSITION_APPLIED)

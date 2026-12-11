@@ -22,6 +22,13 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `provided`: the engine must never touch a Micrometer class unless `setMeterRegistry` was called; keep Micrometer
   types out of `EventLogDurableWorkflows` except the builder's field and that one construction. Transition and attempt
   counts go through `Tx` and are recorded after commit (`MetersCallback`), never inside the savepoint that may retry.
+- Phase 7 parts A and B (done): versions side by side, `upgrade`/`upgradeAll` with `StepIdMap`, `Resume` of a diverged
+  instance, the missing-version startup check (also for orphaned types: an engine sharing a database with other
+  types' running instances needs `setAllowMissingVersions(true)`), G70-G80. The history is never rewritten: read it
+  through `engine.UpgradedHistory`; a view's events of a renamed step are new objects, so never look an entry up by
+  identity alone (`Tx.eventIdOf` falls back to `UpgradedHistory.scheduledIndex`). A step's idempotency key uses its
+  original id (`UpgradedHistory.originalStep`, G78). ITs: `WorkflowUpgradeIT` on `UpgradeFlow`. Part C (E1 on two
+  instances with faults) is next.
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).

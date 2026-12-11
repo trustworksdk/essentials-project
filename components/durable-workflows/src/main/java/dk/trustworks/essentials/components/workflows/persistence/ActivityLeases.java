@@ -18,6 +18,7 @@ package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.workflows.*;
 import org.jdbi.v3.core.Handle;
+import dk.trustworks.essentials.components.workflows.upgrade.StepIdMap;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -118,6 +119,22 @@ final class ActivityLeases {
     /**
      * Deletes every row of an instance that has stopped.
      */
+    /**
+     * Carries an instance's lease rows over an upgrade: a renamed step's row moves to the new id, a dropped step's row
+     * is deleted. Only called when no attempt of the instance runs, so the rows hold only a failed attempt's fence and
+     * checkpoint.
+     */
+    static void carryOver(Handle handle, WorkflowName type, WorkflowId workflowId, int generation, StepIdMap stepIds) {
+        for (var dropped : stepIds.dropped()) {
+            delete(handle, new Key(type, workflowId, generation, dropped));
+        }
+        for (var renamed : stepIds.renamed().entrySet()) {
+            bindKey(handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE + " SET step_id = :to" + WHERE_KEY), new Key(type, workflowId, generation, renamed.getKey()))
+                    .bind("to", renamed.getValue().toString())
+                    .execute();
+        }
+    }
+
     static void deleteInstance(Handle handle, WorkflowName type, WorkflowId workflowId) {
         handle.createUpdate("DELETE FROM " + ACTIVITY_LEASES_TABLE + " WHERE type_name = :type AND workflow_id = :id")
               .bind("type", type.toString())

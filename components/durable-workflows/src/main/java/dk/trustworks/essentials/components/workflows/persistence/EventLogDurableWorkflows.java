@@ -235,20 +235,15 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
-     * Stops the queue consumers, then gives running external and asynchronous attempts the shutdown grace period to
-     * finish and record their results (G45); attempts still running after it are interrupted, their results are not
-     * recorded, and each times out at its deadline.
-     */
-    /**
-     * The missing-version startup check (design *Versioning* point 2, G67): running instances of a version this engine
-     * has not registered are refused at startup, naming type, version and count, unless
-     * {@link Builder#setAllowMissingVersions(boolean)} turns that into a warning.
+     * The missing-version startup check (design *Versioning* point 2, G67, G75): running instances of a version this
+     * engine has not registered are refused at startup, naming type, version and count, unless
+     * {@link Builder#setAllowMissingVersions(boolean)} turns that into a warning. That includes a type no version of
+     * which is registered (an orphaned type).
      */
     private void checkMissingVersions() {
-        var registeredNames = registry.types().stream().map(WorkflowType::name).collect(java.util.stream.Collectors.toSet());
         var missing = new java.util.LinkedHashMap<WorkflowType, Long>();
         queries.countRunningPerVersion().forEach((type, count) -> {
-            if (registeredNames.contains(type.name()) && registry.definition(type).isEmpty() && count > 0) {
+            if (registry.definition(type).isEmpty() && count > 0) {
                 missing.put(type, count);
             }
         });
@@ -266,6 +261,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                  "again, and show as VERSION_MISSING", described);
     }
 
+    /**
+     * Stops the queue consumers, then gives running external and asynchronous attempts the shutdown grace period to
+     * finish and record their results (G45); attempts still running after it are interrupted, their results are not
+     * recorded, and each times out at its deadline.
+     */
     @Override
     public synchronized void stop() {
         metrics.stop();
@@ -391,6 +391,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                   .orElseThrow(() -> new WorkflowUpgradeRefusedException("Upgrade of workflow " + type + "/" + id + " refused: no upgrade from version " +
                                                                                          from.version() + " to " + toVersion + " is registered", false));
             tx.appended(loop.upgrade(to, upgrade, id, tx.at, tx.history));
+            // no attempt runs (the upgrade refuses then), so a lease row left by a failed attempt only carries its
+            // checkpoint: it follows a renamed step and goes with a dropped one
+            ActivityLeases.carryOver(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id, tx.generation, upgrade.stepIds());
             log.info("Upgraded workflow {}/{} from version {} to {}", type, id, from.version(), toVersion);
             return target;
         }));
@@ -617,7 +620,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 @SuppressWarnings("unchecked")
                 var executable = (Activity<Object, Object>) activity.activity();
                 result = executable.execute(scheduled.request(), new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(),
-                                                                                                   run.stepId(), run.attempt()));
+                                                                                                   run.stepId(), run.attempt(),
+                                                                                                   tx.idempotencyKey(run.workflowId(), run.stepId())));
                 // G49: inside the savepoint, so an oversized result rolls the activity's writes back
                 limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), result);
                 handle.release(ACTIVITY_SAVEPOINT);
@@ -645,7 +649,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private void runRollbackOnly(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity) {
         var view = tx.view;
         var definition = definitionOf(name, run.workflowId(), view);
-        var context = new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(), run.stepId(), run.attempt());
+        var context = new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(), run.stepId(), run.attempt(),
+                                                       tx.idempotencyKey(run.workflowId(), run.stepId()));
         @SuppressWarnings("unchecked")
         var executable = (Activity<Object, Object>) activity.activity();
         var outcome = rollbackOnly.run(activity.activityType(), tx.eventIdOf(scheduled), () -> executable.execute(scheduled.request(), context));
@@ -698,7 +703,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             var deadline = ActivityAttempts.deadline(leaseUntil, tx.at, options.startToCloseTimeout());
             enqueue(name, run.workflowId(), tx.history.size() + 1, new ActivityDeadline(run.workflowId(), tx.generation, run.stepId(), run.attempt()), delayUntil(deadline));
             seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
-            return new Claim(permit.get(), key, recordedType(tx.view, name, run.workflowId()), scheduled, activity, run.attempt(), checkpoint.orElse(null));
+            return new Claim(permit.get(), key, recordedType(tx.view, name, run.workflowId()), scheduled, activity, run.attempt(), checkpoint.orElse(null),
+                             tx.idempotencyKey(run.workflowId(), run.stepId()));
         } catch (RuntimeException | Error e) {
             permit.get().release();
             throw e;
@@ -715,7 +721,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                   clock,
                                                   (attempt, leaseUntil, checkpoint) -> unitOfWorkFactory.withUnitOfWork(uow -> ActivityLeases.renew(uow.handle(), key, attempt,
                                                                                                                                                        leaseUntil, checkpoint)),
-                                                  WorkflowJson.mapper(), claim.checkpoint());
+                                                  WorkflowJson.mapper(), claim.checkpoint(), claim.idempotencyKey());
         var async = claim.activity().activity() instanceof AsyncActivity<?>;
         Object result = null;
         Exception failure = null;
@@ -1223,7 +1229,18 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
 
         Optional<EventId> eventIdOf(HistoryEvent event) {
-            return entries.stream().filter(e -> e.event() == event).map(EventLogHistoryStore.Entry::eventId).findFirst();
+            var same = entries.stream().filter(e -> e.event() == event).map(EventLogHistoryStore.Entry::eventId).findFirst();
+            if (same.isPresent() || !(event instanceof ActivityScheduled scheduled)) {
+                return same;
+            }
+            // a step an upgrade renamed: the view holds a mapped copy, the stored record keeps the id it was scheduled under
+            var index = UpgradedHistory.scheduledIndex(history, scheduled.step());
+            return index.isPresent() ? Optional.of(entries.get(index.getAsInt()).eventId()) : Optional.empty();
+        }
+
+        /** The step's idempotency key, built from its original id so an upgrade that renames the step does not change it */
+        String idempotencyKey(WorkflowId workflowId, StepId step) {
+            return ExternalActivityContext.idempotencyKey(workflowId, UpgradedHistory.originalStep(history, step));
         }
 
         Optional<EventId> lastEntry(java.util.function.Predicate<HistoryEvent> match) {
@@ -1236,11 +1253,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
     }
 
-    private record TransactionalActivityContext(WorkflowType workflowType, WorkflowId workflowId, StepId stepId, int attempt) implements ActivityContext {
-        @Override
-        public String idempotencyKey() {
-            return ExternalActivityContext.idempotencyKey(workflowId, stepId);
-        }
+    private record TransactionalActivityContext(WorkflowType workflowType, WorkflowId workflowId, StepId stepId, int attempt, String idempotencyKey)
+            implements ActivityContext {
 
         @Override
         public void heartbeat(Object checkpoint) {
@@ -1259,7 +1273,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * @param checkpoint the step's checkpoint as JSON when the attempt was claimed; null for none
      */
     private record Claim(ActivityExecutor.Permit permit, ActivityLeases.Key key, WorkflowType workflowType, ActivityScheduled scheduled,
-                         RegisteredActivity activity, int attempt, String checkpoint) {
+                         RegisteredActivity activity, int attempt, String checkpoint, String idempotencyKey) {
     }
 
     /**

@@ -105,6 +105,42 @@ public final class UpgradedHistory {
         return current;
     }
 
+    /**
+     * The position of the stored {@link ActivityScheduled} that the mapped history reads as the latest scheduling of
+     * {@code step}: the record keeps the id the step was scheduled under, which an upgrade may since have renamed.
+     *
+     * @param step the step's current id, as the instance's current version names it
+     * @return the index in {@code history}; empty when the step was never scheduled (or an upgrade dropped it)
+     */
+    public static OptionalInt scheduledIndex(List<HistoryEvent> history, StepId step) {
+        requireNonNull(history, "No history provided");
+        requireNonNull(step, "No step provided");
+        var upgrades = hasUpgrades(history);
+        for (int i = history.size() - 1; i >= 0; i--) {
+            if (history.get(i) instanceof ActivityScheduled scheduled) {
+                var current = upgrades ? mapStep(history, i + 1, scheduled.step()) : Optional.of(scheduled.step());
+                if (current.isPresent() && current.get().equals(step)) {
+                    return OptionalInt.of(i);
+                }
+            }
+        }
+        return OptionalInt.empty();
+    }
+
+    /**
+     * The step's original id: the id its latest scheduling was recorded under, before any upgrade renamed it. The
+     * activity's idempotency key is built from it, so an external system sees the same key on every attempt of the
+     * step, also on a retry after an upgrade renamed the step.
+     *
+     * @param step the step's current id
+     * @return the id the stored {@link ActivityScheduled} carries; {@code step} itself when the step was never renamed
+     * or never scheduled
+     */
+    public static StepId originalStep(List<HistoryEvent> history, StepId step) {
+        var index = scheduledIndex(history, step);
+        return index.isPresent() ? ((ActivityScheduled) history.get(index.getAsInt())).step() : step;
+    }
+
     private static List<WorkflowUpgraded> upgradesFrom(List<HistoryEvent> history, long fromOrder) {
         requireNonNull(history, "No history provided");
         var upgrades = new ArrayList<WorkflowUpgraded>(1);
