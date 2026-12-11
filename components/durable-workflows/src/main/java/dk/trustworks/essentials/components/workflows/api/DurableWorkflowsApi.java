@@ -1,0 +1,82 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.api;
+
+import dk.trustworks.essentials.components.workflows.*;
+
+import java.util.*;
+
+/**
+ * The admin SPI of durable workflows (phase 9). Reads, a shadow run included, need
+ * {@link DurableWorkflowsRoles#WORKFLOW_READER}, every change {@link DurableWorkflowsRoles#WORKFLOW_WRITER}
+ * ({@code ESSENTIALS_ADMIN} may do both). A missing role is an {@code EssentialsSecurityException}; malformed input,
+ * an unknown payload type and a refused operation are {@link IllegalArgumentException}s; a refused upgrade is a
+ * {@code WorkflowUpgradeRefusedException}.
+ * <p>
+ * Payload types sent as JSON (signals, shadow inputs, stub results) are never loaded by name: only the types the
+ * registry knows are accepted ({@link WorkflowPayloadTypes}).
+ */
+public interface DurableWorkflowsApi {
+    /**
+     * Instances from the instances view, newest update first. The view follows the history asynchronously
+     *
+     * @param statuses empty for every status
+     * @param limit    at most {@link DefaultDurableWorkflowsApi#MAX_PAGE_SIZE}; a larger ask is clamped
+     */
+    ApiWorkflowInstancesPage getInstances(Object principal, Optional<WorkflowName> type, Optional<Integer> version, Set<WorkflowInstanceStatus> statuses,
+                                          long offset, int limit);
+
+    /** An instance read from its history, with its timeline and steps; empty when it does not exist */
+    Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id);
+
+    /** @return false when the instance does not exist */
+    boolean signal(Object principal, WorkflowName type, WorkflowId id, ApiSignalRequest signal);
+
+    /** @return false when the instance does not exist */
+    boolean cancel(Object principal, WorkflowName type, WorkflowId id, String reason);
+
+    /** @return false when the instance does not exist */
+    boolean terminate(Object principal, WorkflowName type, WorkflowId id, String reason);
+
+    /**
+     * Runs the instance's open steps now, a step waiting for its retry backoff included, and re-queues its pending
+     * timers (a queued {@code Resume}). Refused for a stopped or diverged instance
+     *
+     * @return false when the instance does not exist
+     */
+    boolean retryNow(Object principal, WorkflowName type, WorkflowId id);
+
+    /**
+     * Resumes a {@code DIVERGED} instance after a fix: its history is replayed and {@code decide} runs again for the
+     * fact that diverged (G72). Refused for an instance that has not diverged
+     *
+     * @return false when the instance does not exist
+     */
+    boolean resumeDiverged(Object principal, WorkflowName type, WorkflowId id);
+
+    /** Upgrades one instance; empty when it does not exist */
+    Optional<ApiUpgradeResult> upgrade(Object principal, WorkflowName type, WorkflowId id, int toVersion);
+
+    /** Upgrades every instance of {@code from} that has not stopped */
+    ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion);
+
+    /** Per type and version, the instances that have not stopped; optionally of one type */
+    List<ApiRunningVersionCount> countRunningPerVersion(Object principal, Optional<WorkflowName> type);
+
+    /** A read-only shadow run of {@code type}, see {@link ApiShadowRequest} */
+    ApiShadowResult shadow(Object principal, WorkflowName type, ApiShadowRequest request);
+}

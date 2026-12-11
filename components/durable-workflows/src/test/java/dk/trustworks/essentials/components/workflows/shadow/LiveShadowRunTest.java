@@ -235,6 +235,24 @@ class LiveShadowRunTest {
         });
     }
 
+    @Test
+    void a_failure_the_engine_wrote_itself_is_not_compared_with_decide_and_ends_the_shadow_as_failed() {
+        // phase 9: a WorkflowFailed the engine records (e.g. for a limit breach) right after a fact is an engine record,
+        // which the replay check skips; the shadow then stops where the history stops, with the recorded failure
+        var engineFailed = new ArrayList<>(history(waitingOrder()));
+        engineFailed.add(WorkflowFailed.byEngine("history limit reached", T0.plusSeconds(5)));
+
+        var result = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, engineFailed).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Failed("history limit reached"));
+        assertThat(result.replayed()).isEqualTo(2);
+
+        // the same record without the marker is a Fail that decide did not ask for: a divergence, as before
+        var decideFailed = new ArrayList<>(history(waitingOrder()));
+        decideFailed.add(new WorkflowFailed("history limit reached", T0.plusSeconds(5)));
+        assertThat(ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, decideFailed).run().outcome()).isInstanceOf(ShadowOutcome.Diverged.class);
+    }
+
     /** A request with no value-based equals: equal only by JSON, as the engine compares requests (G4) */
     public static final class Ping {
         public String target;

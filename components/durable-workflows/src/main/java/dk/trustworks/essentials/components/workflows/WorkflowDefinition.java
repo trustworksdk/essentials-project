@@ -72,4 +72,16 @@ public interface WorkflowDefinition<INPUT, STATE> {
     default boolean snapshotState() {
         return false;
     }
+
+    /**
+     * The signal types this definition handles (phase 9). Used only by the admin API, which reads a signal sent as JSON
+     * with a type name: it accepts only a type some registered version of the workflow type lists here (or one the
+     * application allows explicitly), so a caller can never make the server load an arbitrary class. The engine itself
+     * accepts any signal object. Empty by default: signals cannot then be sent through the admin API.
+     *
+     * @return the signal classes {@link #decide} handles
+     */
+    default java.util.Set<Class<?>> signalTypes() {
+        return java.util.Set.of();
+    }
 }

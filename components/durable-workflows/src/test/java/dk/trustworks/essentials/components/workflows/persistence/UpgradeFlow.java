@@ -124,6 +124,12 @@ public class UpgradeFlow implements WorkflowDefinition<UpgradeFlow.Input, Upgrad
         return WorkflowType.of(NAME.toString(), version);
     }
 
+    /** {@link Go} is the only signal; the admin API reads only listed signal types (phase 9) */
+    @Override
+    public Set<Class<?>> signalTypes() {
+        return Set.of(Go.class);
+    }
+
     @Override
     public Input initialState(Input input) {
         return input;

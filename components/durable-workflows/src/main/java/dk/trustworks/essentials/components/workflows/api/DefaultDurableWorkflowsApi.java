@@ -1,0 +1,434 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.api;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+import dk.trustworks.essentials.components.workflows.engine.UpgradeReplay;
+import dk.trustworks.essentials.components.workflows.persistence.*;
+import dk.trustworks.essentials.components.workflows.shadow.*;
+import dk.trustworks.essentials.shared.security.*;
+import tools.jackson.databind.JsonNode;
+
+import java.util.*;
+
+import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+
+/**
+ * {@link DurableWorkflowsApi} over {@link DurableWorkflows} (writes, the history, shadow runs) and
+ * {@link DurableWorkflowsQueries} (lists and counts from the instances view)
+ */
+public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
+    /** The largest page of instances served; a larger ask is clamped */
+    public static final int MAX_PAGE_SIZE = 1_000;
+
+    private final EssentialsSecurityProvider securityProvider;
+    private final DurableWorkflows           workflows;
+    private final DurableWorkflowsQueries    queries;
+    private final WorkflowRegistry           registry;
+    private final WorkflowPayloadTypes       payloadTypes;
+
+    public DefaultDurableWorkflowsApi(EssentialsSecurityProvider securityProvider, DurableWorkflows workflows, DurableWorkflowsQueries queries,
+                                      WorkflowRegistry registry) {
+        this(securityProvider, workflows, queries, registry, Set.of());
+    }
+
+    /**
+     * @param additionalPayloadTypes types the admin API may also read as a signal or a stub result, beyond what the
+     *                               registry declares ({@link WorkflowPayloadTypes})
+     */
+    public DefaultDurableWorkflowsApi(EssentialsSecurityProvider securityProvider, DurableWorkflows workflows, DurableWorkflowsQueries queries,
+                                      WorkflowRegistry registry, Set<Class<?>> additionalPayloadTypes) {
+        this.securityProvider = requireNonNull(securityProvider, "No securityProvider provided");
+        this.workflows = requireNonNull(workflows, "No workflows provided");
+        this.queries = requireNonNull(queries, "No queries provided");
+        this.registry = requireNonNull(registry, "No registry provided");
+        this.payloadTypes = new WorkflowPayloadTypes(registry, additionalPayloadTypes);
+    }
+
+    @Override
+    public ApiWorkflowInstancesPage getInstances(Object principal, Optional<WorkflowName> type, Optional<Integer> version, Set<WorkflowInstanceStatus> statuses,
+                                                 long offset, int limit) {
+        reader(principal);
+        requireNonNull(type, "No type provided");
+        requireNonNull(version, "No version provided");
+        requireNonNull(statuses, "No statuses provided");
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must be >= 0");
+        }
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1");
+        }
+        if (version.isPresent() && type.isEmpty()) {
+            throw new IllegalArgumentException("A version filter needs a type");
+        }
+        var filter = WorkflowInstanceFilter.all();
+        if (type.isPresent()) {
+            filter = version.isPresent() ? filter.withType(WorkflowType.of(type.get().toString(), version.get())) : filter.withType(type.get());
+        }
+        if (!statuses.isEmpty()) {
+            filter = filter.withStatuses(statuses);
+        }
+        var clamped = Math.min(limit, MAX_PAGE_SIZE);
+        var page = queries.list(filter.page(offset, clamped)).stream().map(ApiWorkflowInstance::from).toList();
+        return new ApiWorkflowInstancesPage(page, queries.count(filter), offset, clamped);
+    }
+
+    @Override
+    public Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id) {
+        reader(principal);
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        var status = workflows.status(type, id);
+        if (status.isEmpty()) {
+            return Optional.empty();
+        }
+        var history = workflows.history(type, id);
+        return Optional.of(new ApiWorkflowInstanceDetail(ApiWorkflowInstance.from(status.get()), timeline(history), steps(history)));
+    }
+
+    @Override
+    public boolean signal(Object principal, WorkflowName type, WorkflowId id, ApiSignalRequest signal) {
+        writer(principal);
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        requireNonNull(signal, "No signal provided");
+        var payload = read(signal.payload(), payloadTypes.signalType(type, signal.payloadType()), "signal");
+        if (workflows.status(type, id).isEmpty()) {
+            return false;
+        }
+        workflows.signal(type, id, payload);
+        return true;
+    }
+
+    @Override
+    public boolean cancel(Object principal, WorkflowName type, WorkflowId id, String reason) {
+        writer(principal);
+        if (workflows.status(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided")).isEmpty()) {
+            return false;
+        }
+        workflows.cancel(type, id, reason == null ? "cancelled through the admin API" : reason);
+        return true;
+    }
+
+    @Override
+    public boolean terminate(Object principal, WorkflowName type, WorkflowId id, String reason) {
+        writer(principal);
+        if (workflows.status(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided")).isEmpty()) {
+            return false;
+        }
+        workflows.terminate(type, id, reason == null ? "terminated through the admin API" : reason);
+        return true;
+    }
+
+    @Override
+    public boolean retryNow(Object principal, WorkflowName type, WorkflowId id) {
+        writer(principal);
+        var status = workflows.status(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided"));
+        if (status.isEmpty()) {
+            return false;
+        }
+        var current = status.get().status();
+        if (current == WorkflowInstanceStatus.DIVERGED) {
+            throw new IllegalArgumentException("Workflow " + type + "/" + id + " has diverged; resume it instead of retrying");
+        }
+        if (!DurableWorkflowsQueries.NOT_STOPPED.contains(current)) {
+            throw new IllegalArgumentException("Workflow " + type + "/" + id + " has stopped (" + current + "); there is nothing to retry");
+        }
+        return workflows.resume(type, id);
+    }
+
+    @Override
+    public boolean resumeDiverged(Object principal, WorkflowName type, WorkflowId id) {
+        writer(principal);
+        var status = workflows.status(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided"));
+        if (status.isEmpty()) {
+            return false;
+        }
+        if (status.get().status() != WorkflowInstanceStatus.DIVERGED) {
+            throw new IllegalArgumentException("Workflow " + type + "/" + id + " is " + status.get().status() + ", not DIVERGED; only a diverged instance is resumed");
+        }
+        return workflows.resume(type, id);
+    }
+
+    @Override
+    public Optional<ApiUpgradeResult> upgrade(Object principal, WorkflowName type, WorkflowId id, int toVersion) {
+        writer(principal);
+        if (workflows.status(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided")).isEmpty()) {
+            return Optional.empty();
+        }
+        var upgraded = workflows.upgrade(type, id, toVersion);
+        return Optional.of(new ApiUpgradeResult(upgraded.name().toString(), upgraded.version()));
+    }
+
+    @Override
+    public ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion) {
+        writer(principal);
+        requireNonNull(from, "No from provided");
+        var summary = workflows.upgradeAll(from, toVersion);
+        var refused = new LinkedHashMap<String, String>();
+        summary.refused().forEach((id, why) -> refused.put(id.toString(), why));
+        return new ApiUpgradeAllResult(from.name().toString(), from.version(), toVersion,
+                                       summary.upgraded().stream().map(Object::toString).toList(), refused,
+                                       summary.retryLater().stream().map(Object::toString).sorted().toList());
+    }
+
+    @Override
+    public List<ApiRunningVersionCount> countRunningPerVersion(Object principal, Optional<WorkflowName> type) {
+        reader(principal);
+        requireNonNull(type, "No type provided");
+        return queries.countRunningPerVersion().entrySet().stream()
+                      .filter(e -> type.map(t -> t.equals(e.getKey().name())).orElse(true))
+                      .map(e -> new ApiRunningVersionCount(e.getKey().name().toString(), e.getKey().version(), e.getValue()))
+                      .toList();
+    }
+
+    @Override
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public ApiShadowResult shadow(Object principal, WorkflowName type, ApiShadowRequest request) {
+        reader(principal);
+        requireNonNull(type, "No type provided");
+        requireNonNull(request, "No request provided");
+        var mode = request.mode() == null ? "STRICT" : request.mode().trim().toUpperCase(Locale.ROOT);
+        if (!mode.equals("STRICT") && !mode.equals("LENIENT")) {
+            throw new IllegalArgumentException("mode must be STRICT or LENIENT, was '" + request.mode() + "'");
+        }
+        if (request.definitionClass() != null && request.version() != null) {
+            throw new IllegalArgumentException("Give definitionClass or version, not both");
+        }
+        ShadowRun run;
+        if (request.workflowId() != null) {
+            if (request.input() != null && !request.input().isNull()) {
+                throw new IllegalArgumentException("A shadow of a live instance takes no input: it is recorded");
+            }
+            var id = WorkflowId.of(request.workflowId());
+            if (request.definitionClass() != null) {
+                run = workflows.shadow((Class) registeredDefinition(type, request.definitionClass()).getClass(), id);
+            } else if (request.version() != null) {
+                run = workflows.shadow(type, id, request.version());
+            } else {
+                run = workflows.shadow(type, id);
+            }
+        } else {
+            if (request.input() == null || request.input().isNull()) {
+                throw new IllegalArgumentException("A shadow without a workflowId needs an input");
+            }
+            if (request.startingAt() != null) {
+                throw new IllegalArgumentException("startingAt applies to a shadow of a live instance only");
+            }
+            WorkflowDefinition<?, ?> definition;
+            if (request.definitionClass() != null) {
+                definition = registeredDefinition(type, request.definitionClass());
+            } else if (request.version() != null) {
+                definition = registry.definition(WorkflowType.of(type.toString(), request.version()))
+                                     .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + type + "' version " + request.version() + " is not registered"));
+            } else {
+                definition = registry.latest(type).orElseThrow(() -> new IllegalArgumentException("Workflow type '" + type + "' is not registered"));
+            }
+            var inputType = WorkflowPayloadTypes.inputType(definition)
+                                                .orElseThrow(() -> new IllegalArgumentException("The input type of " + definition.getClass().getName() +
+                                                                                                " cannot be resolved from its class"));
+            run = ShadowRun.of(definition).input(read(request.input(), inputType, "input"));
+        }
+        for (var stub : Optional.ofNullable(request.stubs()).orElse(List.of())) {
+            requireNonNull(stub, "A stub is null");
+            Class requestType = payloadTypes.requestType(stub.requestType());
+            if (stub.failure() != null) {
+                var failure = stub.failure();
+                run.stub(requestType, r -> {
+                    throw new ShadowStubFailure(failure);
+                });
+            } else {
+                var result = read(stub.result(), payloadTypes.resultType(stub.resultType()), "stub result");
+                run.stub(requestType, r -> result);
+            }
+        }
+        for (var signal : Optional.ofNullable(request.signals()).orElse(List.of())) {
+            requireNonNull(signal, "A signal is null");
+            if (signal.after() == null || signal.after().isNegative()) {
+                throw new IllegalArgumentException("A scripted signal needs an 'after' of zero or more");
+            }
+            run.signal(signal.after(), read(signal.payload(), payloadTypes.signalType(type, signal.payloadType()), "signal"));
+        }
+        if (request.startingAt() != null) {
+            run.startingAt(request.startingAt());
+        }
+        run = mode.equals("STRICT") ? run.strict() : run.lenient();
+        return result(run.run());
+    }
+
+    /** The failure a stub with a {@code failure} message answers with; its class name is the recorded exception type */
+    public static final class ShadowStubFailure extends RuntimeException {
+        public ShadowStubFailure(String message) {
+            super(message);
+        }
+    }
+
+    static ApiShadowResult result(ShadowRunResult result) {
+        String outcome;
+        String reason = null;
+        JsonNode value = null;
+        switch (result.outcome()) {
+            case ShadowOutcome.Completed c -> {
+                outcome = "COMPLETED";
+                value = c.result() == null ? null : WorkflowJson.mapper().valueToTree(c.result());
+            }
+            case ShadowOutcome.Failed f -> {
+                outcome = "FAILED";
+                reason = f.reason();
+            }
+            case ShadowOutcome.Waiting w -> outcome = "WAITING";
+            case ShadowOutcome.Diverged d -> {
+                outcome = "DIVERGED";
+                reason = d.reason();
+            }
+            case ShadowOutcome.Terminated t -> {
+                outcome = "TERMINATED";
+                reason = t.reason();
+            }
+        }
+        var trace = result.trace().stream()
+                          .map(e -> new ApiShadowTraceEntry(e.at(), String.valueOf(e.fact()), e.effects().stream().map(String::valueOf).toList()))
+                          .toList();
+        return new ApiShadowResult(outcome, reason, value, trace, result.unstubbed().stream().map(Object::toString).toList(), result.replayed());
+    }
+
+    private WorkflowDefinition<?, ?> registeredDefinition(WorkflowName type, String definitionClass) {
+        return registry.types().stream().filter(t -> t.name().equals(type))
+                       .map(t -> registry.definition(t).orElse(null))
+                       .filter(d -> d != null && d.getClass().getName().equals(definitionClass))
+                       .findFirst()
+                       .orElseThrow(() -> new IllegalArgumentException("'" + definitionClass + "' is not a registered definition of workflow type '" + type + "'"));
+    }
+
+    private static Object read(JsonNode json, Class<?> type, String what) {
+        if (json == null || json.isNull()) {
+            throw new IllegalArgumentException("No " + what + " payload given");
+        }
+        try {
+            return WorkflowJson.mapper().treeToValue(json, type);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("The " + what + " payload cannot be read as " + type.getName() + ": " + e.getMessage(), e);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ the history, readable
+
+    static List<ApiTimelineEntry> timeline(List<HistoryEvent> history) {
+        var entries = new ArrayList<ApiTimelineEntry>(history.size());
+        for (int i = 0; i < history.size(); i++) {
+            var event = history.get(i);
+            var name = event.getClass().getSimpleName();
+            var summary = UpgradeReplay.describe(event);
+            ApiTimelineEntry entry = switch (event) {
+                case WorkflowStarted e -> entry(i, e.at(), "FACT", name, null, null, summary, e.input());
+                case ActivityCompleted e -> entry(i, e.at(), "FACT", name, e.step().toString(), null, summary, e.result());
+                case ActivityFailed e -> entry(i, e.at(), "FACT", name, e.step().toString(), null, summary + ": " + e.failure().message(), null);
+                case TimerFired e -> entry(i, e.at(), "FACT", name, e.timer().toString(), null, summary, null);
+                case SignalReceived e -> entry(i, e.at(), "FACT", name, null, null, summary, e.signal());
+                case CancelRequested e -> entry(i, e.at(), "FACT", name, null, null, summary + ": " + e.reason(), null);
+                case ActivityScheduled e -> entry(i, e.at(), "EFFECT", name, e.step().toString(), null, "schedule step '" + e.step() + "' (" + e.activityType() + ")", e.request());
+                case TimerStarted e -> entry(i, e.at(), "EFFECT", name, e.timer().toString(), null, "start timer '" + e.timer() + "' due " + e.dueAt(), null);
+                case TimerCancelled e -> entry(i, e.at(), "EFFECT", name, e.timer().toString(), null, summary, null);
+                case WorkflowCompleted e -> entry(i, e.at(), "EFFECT", name, null, null, "completed", e.result());
+                case WorkflowFailed e -> entry(i, e.at(), e.byEngine() ? "ENGINE" : "EFFECT", name, null, null, "failed: " + e.reason(), null);
+                case WorkflowContinuedAsNew e -> entry(i, e.at(), "EFFECT", name, null, null, "continued as generation " + e.nextGeneration(), e.input());
+                case ActivityStarted e -> entry(i, e.at(), "ENGINE", name, e.step().toString(), e.attempt(), "attempt " + e.attempt() + " claimed by " + e.worker(), null);
+                case ActivityAttemptFailed e -> entry(i, e.at(), "ENGINE", name, e.step().toString(), e.attempt(),
+                                                      "attempt " + e.attempt() + " failed: " + e.failure().message() + (e.nextAttempt() == null ? "" : "; next attempt " + e.nextAttempt()), null);
+                case WorkflowTerminated e -> entry(i, e.at(), "ENGINE", name, null, null, "terminated: " + e.reason(), null);
+                case WorkflowDiverged e -> entry(i, e.at(), "ENGINE", name, null, null, "diverged: " + e.reason(), null);
+                case WorkflowUpgraded e -> entry(i, e.at(), "ENGINE", name, null, null, "upgraded from version " + e.from().version() + " to " + e.to().version(), null);
+                case WorkflowResumed e -> entry(i, e.at(), "ENGINE", name, null, null, "resumed: " + e.reason(), null);
+                case FactIgnored e -> entry(i, e.at(), "ENGINE", name, null, null, "ignored " + e.fact() + ": " + e.reason(), null);
+            };
+            entries.add(entry);
+        }
+        return entries;
+    }
+
+    private static ApiTimelineEntry entry(int position, java.time.Instant at, String kind, String event, String step, Integer attempt, String summary, Object payload) {
+        return new ApiTimelineEntry(position, at, kind, event, step, attempt, summary, payload == null ? null : payload.getClass().getName(),
+                                    payload == null ? null : WorkflowJson.mapper().valueToTree(payload));
+    }
+
+    static List<ApiWorkflowStep> steps(List<HistoryEvent> history) {
+        record Step(String step, String activityType, String requestType, java.time.Instant scheduledAt, List<ApiStepAttempt> attempts, String[] state) {
+        }
+        var steps = new LinkedHashMap<String, Step>();
+        for (var event : history) {
+            switch (event) {
+                case ActivityScheduled e -> steps.put(e.step().toString(), new Step(e.step().toString(), e.activityType(),
+                                                                                    e.request() == null ? null : e.request().getClass().getName(), e.at(),
+                                                                                    new ArrayList<>(), new String[]{"OPEN"}));
+                case ActivityStarted e -> Optional.ofNullable(steps.get(e.step().toString()))
+                                                  .ifPresent(s -> attempt(s.attempts(), e.attempt(), new ApiStepAttempt(e.attempt(), e.at(), e.worker(), null, null, null)));
+                case ActivityAttemptFailed e -> Optional.ofNullable(steps.get(e.step().toString())).ifPresent(s -> {
+                    var started = find(s.attempts(), e.attempt());
+                    attempt(s.attempts(), e.attempt(), new ApiStepAttempt(e.attempt(), started == null ? null : started.startedAt(), started == null ? null : started.worker(),
+                                                                          "FAILED", e.failure().message(), e.nextAttempt()));
+                });
+                case ActivityCompleted e -> Optional.ofNullable(steps.get(e.step().toString())).ifPresent(s -> close(s.attempts(), "COMPLETED", null, s.state()));
+                case ActivityFailed e -> Optional.ofNullable(steps.get(e.step().toString())).ifPresent(s -> close(s.attempts(), "FAILED", e.failure().message(), s.state()));
+                default -> {
+                }
+            }
+        }
+        return steps.values().stream().map(s -> new ApiWorkflowStep(s.step(), s.activityType(), s.requestType(), s.state()[0], s.scheduledAt(), List.copyOf(s.attempts()))).toList();
+    }
+
+    private static ApiStepAttempt find(List<ApiStepAttempt> attempts, int attempt) {
+        return attempts.stream().filter(a -> a.attempt() == attempt).findFirst().orElse(null);
+    }
+
+    private static void attempt(List<ApiStepAttempt> attempts, int attempt, ApiStepAttempt value) {
+        attempts.removeIf(a -> a.attempt() == attempt);
+        attempts.add(value);
+        attempts.sort(Comparator.comparingInt(ApiStepAttempt::attempt));
+    }
+
+    /** The step's result closes its last open attempt, or one after the failed ones when no claim was recorded */
+    private static void close(List<ApiStepAttempt> attempts, String outcome, String error, String[] state) {
+        state[0] = outcome;
+        var last = attempts.isEmpty() ? null : attempts.getLast();
+        if (last != null && last.outcome() == null) {
+            attempts.set(attempts.size() - 1, new ApiStepAttempt(last.attempt(), last.startedAt(), last.worker(), outcome, error, null));
+        } else {
+            attempts.add(new ApiStepAttempt(last == null ? 1 : last.attempt() + 1, null, null, outcome, error, null));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ roles
+
+    private void reader(Object principal) {
+        requireRole(principal, DurableWorkflowsRoles.WORKFLOW_READER);
+    }
+
+    private void writer(Object principal) {
+        requireRole(principal, DurableWorkflowsRoles.WORKFLOW_WRITER);
+    }
+
+    private void requireRole(Object principal, String role) {
+        requireNonNull(principal, "The principal cannot be null");
+        var admin = EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName();
+        if (securityProvider.isAllowed(principal, role) || securityProvider.isAllowed(principal, admin)) {
+            return;
+        }
+        throw new EssentialsSecurityException("Unauthorized access required role is missing, expected '" + role + "," + admin + "'");
+    }
+}

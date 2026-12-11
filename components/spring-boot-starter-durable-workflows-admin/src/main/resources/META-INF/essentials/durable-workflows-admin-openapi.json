@@ -1,0 +1,1686 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Essentials Admin API: durable workflows (unreleased fragment)",
+    "version": "0",
+    "description": "Hand-written contract fragment for the durable workflows admin endpoints served by spring-boot-starter-durable-workflows-admin. Paths are relative to the admin API base path (essentials.admin-api.base-path), like the main Essentials admin API contract. Each operation lists the roles that satisfy it under x-required-roles; essentials_admin satisfies every operation. Folded into the generated contract (admin-api-spec) when durable workflows are released; see the module's CLAUDE.md."
+  },
+  "tags": [
+    {
+      "name": "durable-workflows",
+      "description": "Durable workflow instances: inspect, signal, cancel, terminate, retry, resume, upgrade and shadow-run."
+    }
+  ],
+  "paths": {
+    "/workflows/instances": {
+      "get": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "List workflow instances, newest first, optionally filtered by type, version and status.",
+        "operationId": "getWorkflowInstances",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only instances of this workflow type name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "description": "Only instances of this definition version. Needs type.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only instances in one of these statuses. Repeat the parameter for several.",
+            "required": false,
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "RUNNING",
+                  "WAITING_TIMER",
+                  "WAITING_SIGNAL",
+                  "CANCELLING",
+                  "COMPLETED",
+                  "FAILED",
+                  "TERMINATED",
+                  "DIVERGED"
+                ]
+              }
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Instances to skip.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Page size; clamped by the SPI.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 One page of instances and the total matching count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiWorkflowInstancesPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_reader",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/instances/{type}/{workflowId}": {
+      "get": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "One workflow instance with its history timeline and per-step attempts.",
+        "operationId": "getWorkflowInstance",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "description": "The workflow instance id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The instance, its timeline and its steps.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiWorkflowInstanceDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workflow instance with that type and id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_reader",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/instances/{type}/{workflowId}/signal": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Deliver a signal to a workflow instance. The payload type must be a signal type the workflow type declares.",
+        "operationId": "signalWorkflow",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "description": "The workflow instance id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiSignalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The instance existed and the action was handed to the engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DurableWorkflowsActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workflow instance with that type and id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_writer",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/instances/{type}/{workflowId}/cancel": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Request cancellation of a workflow instance: it runs its compensations, then fails.",
+        "operationId": "cancelWorkflow",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "description": "The workflow instance id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiReasonRequest"
+              }
+            }
+          },
+          "description": "Optional reason, recorded in the history."
+        },
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The instance existed and the action was handed to the engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DurableWorkflowsActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workflow instance with that type and id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_writer",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/instances/{type}/{workflowId}/terminate": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Stop a workflow instance at once, without compensation.",
+        "operationId": "terminateWorkflow",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "description": "The workflow instance id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiReasonRequest"
+              }
+            }
+          },
+          "description": "Optional reason, recorded in the history."
+        },
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The instance existed and the action was handed to the engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DurableWorkflowsActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workflow instance with that type and id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_writer",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/instances/{type}/{workflowId}/retry": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Run a not-stopped workflow instance's open steps and pending timers now, skipping any retry backoff. A DIVERGED or stopped instance answers 400.",
+        "operationId": "retryWorkflowNow",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "description": "The workflow instance id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The instance existed and the action was handed to the engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DurableWorkflowsActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workflow instance with that type and id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_writer",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/instances/{type}/{workflowId}/resume": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Resume a DIVERGED workflow instance: replay its history and run the decision that diverged again. Any other status answers 400.",
+        "operationId": "resumeDivergedWorkflow",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "description": "The workflow instance id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The instance existed and the action was handed to the engine.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DurableWorkflowsActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workflow instance with that type and id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_writer",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/instances/{type}/{workflowId}/upgrade": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Move one workflow instance to another definition version through its registered upgrade.",
+        "operationId": "upgradeWorkflow",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "workflowId",
+            "in": "path",
+            "description": "The workflow instance id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "toVersion",
+            "in": "query",
+            "description": "The definition version to move the instance to.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The instance's type and version after the upgrade.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiUpgradeResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No workflow instance with that type and id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The upgrade was refused: no upgrade path, the history does not replay on the target version, or an attempt is running (retry later).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_writer",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/types/{type}/versions/{version}/upgrade": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Move every running instance of one workflow type version to another version, each in its own transaction; each instance is upgraded, refused or left to retry later. Instances are read from the asynchronous instances view.",
+        "operationId": "upgradeAllWorkflows",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "The definition version to upgrade from.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "toVersion",
+            "in": "query",
+            "description": "The definition version to move the instances to.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 Which instances were upgraded, refused (with the reason) or must be retried later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiUpgradeAllResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_writer",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/running-per-version": {
+      "get": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Count the not-stopped instances per workflow type and version.",
+        "operationId": "countRunningWorkflowsPerVersion",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only this workflow type name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 One row per type and version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiRunningVersionCount"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_reader",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/{type}/shadow": {
+      "post": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Shadow-run a workflow definition in memory: from a live instance's history (workflowId) or from a fresh input, with stubbed activities and scheduled signals. Writes nothing.",
+        "operationId": "shadowWorkflow",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApiShadowRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "200 \u2014 The shadow run's outcome and trace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiShadowResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_reader",
+          "essentials_admin"
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "required": [
+          "error",
+          "status"
+        ],
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "integer",
+            "description": "The HTTP status code.",
+            "format": "int32"
+          },
+          "error": {
+            "type": "string",
+            "description": "Short, stable reason phrase for the status."
+          },
+          "message": {
+            "type": "string",
+            "description": "Human-readable detail. May be omitted where detail would leak internals.",
+            "nullable": true
+          }
+        },
+        "description": "Error response."
+      },
+      "ApiWorkflowInstance": {
+        "required": [
+          "type",
+          "version",
+          "workflowId",
+          "generation",
+          "status",
+          "attempt"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "workflowId": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "RUNNING",
+              "WAITING_TIMER",
+              "WAITING_SIGNAL",
+              "CANCELLING",
+              "COMPLETED",
+              "FAILED",
+              "TERMINATED",
+              "DIVERGED"
+            ]
+          },
+          "currentStep": {
+            "type": "string",
+            "nullable": true
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lastError": {
+            "type": "string",
+            "nullable": true
+          },
+          "nextTimer": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "businessKey": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "description": "One workflow instance's current status."
+      },
+      "ApiWorkflowInstancesPage": {
+        "required": [
+          "instances",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "type": "object",
+        "properties": {
+          "instances": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiWorkflowInstance"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "description": "One page of workflow instances."
+      },
+      "ApiTimelineEntry": {
+        "required": [
+          "position",
+          "kind",
+          "event"
+        ],
+        "type": "object",
+        "properties": {
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "kind": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string",
+            "nullable": true
+          },
+          "attempt": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true
+          },
+          "summary": {
+            "type": "string",
+            "nullable": true
+          },
+          "payloadType": {
+            "type": "string",
+            "nullable": true
+          },
+          "payload": {
+            "description": "Any JSON value.",
+            "nullable": true
+          }
+        },
+        "description": "One history event of a workflow instance."
+      },
+      "ApiStepAttempt": {
+        "required": [
+          "attempt"
+        ],
+        "type": "object",
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "worker": {
+            "type": "string",
+            "nullable": true
+          },
+          "outcome": {
+            "type": "string",
+            "nullable": true
+          },
+          "error": {
+            "type": "string",
+            "nullable": true
+          },
+          "nextAttempt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "description": "One attempt of a step."
+      },
+      "ApiWorkflowStep": {
+        "required": [
+          "step",
+          "state",
+          "attempts"
+        ],
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "activityType": {
+            "type": "string",
+            "nullable": true
+          },
+          "requestType": {
+            "type": "string",
+            "nullable": true
+          },
+          "state": {
+            "type": "string"
+          },
+          "scheduledAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiStepAttempt"
+            }
+          }
+        },
+        "description": "One step of a workflow instance and its attempts."
+      },
+      "ApiWorkflowInstanceDetail": {
+        "required": [
+          "instance",
+          "timeline",
+          "steps"
+        ],
+        "type": "object",
+        "properties": {
+          "instance": {
+            "$ref": "#/components/schemas/ApiWorkflowInstance"
+          },
+          "timeline": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiTimelineEntry"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiWorkflowStep"
+            }
+          }
+        },
+        "description": "A workflow instance with its timeline and steps."
+      },
+      "ApiSignalRequest": {
+        "required": [
+          "payloadType"
+        ],
+        "type": "object",
+        "properties": {
+          "payloadType": {
+            "type": "string",
+            "description": "Fully qualified class name of a signal type the workflow type declares."
+          },
+          "payload": {
+            "description": "Any JSON value."
+          }
+        },
+        "description": "A signal to deliver."
+      },
+      "ApiReasonRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "description": "An optional reason for cancel or terminate."
+      },
+      "DurableWorkflowsActionResult": {
+        "required": [
+          "accepted"
+        ],
+        "type": "object",
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          }
+        },
+        "description": "The instance existed and the action was handed to the engine."
+      },
+      "ApiUpgradeResult": {
+        "required": [
+          "type",
+          "version"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "description": "The instance's workflow type and version after an upgrade."
+      },
+      "ApiUpgradeAllResult": {
+        "required": [
+          "type",
+          "fromVersion",
+          "toVersion",
+          "upgraded",
+          "refused",
+          "retryLater"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "fromVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "toVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "upgraded": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refused": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Workflow id to the reason its upgrade was refused."
+          },
+          "retryLater": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "The outcome of upgrading every instance of one version."
+      },
+      "ApiRunningVersionCount": {
+        "required": [
+          "type",
+          "version",
+          "running"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "running": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "description": "Not-stopped instances of one workflow type version."
+      },
+      "ApiShadowStub": {
+        "required": [
+          "requestType"
+        ],
+        "type": "object",
+        "properties": {
+          "requestType": {
+            "type": "string",
+            "description": "Fully qualified class name of the activity request type to stub."
+          },
+          "resultType": {
+            "type": "string",
+            "nullable": true
+          },
+          "result": {
+            "description": "Any JSON value.",
+            "nullable": true
+          },
+          "failure": {
+            "type": "string",
+            "nullable": true,
+            "description": "When set, the stubbed activity fails with this message."
+          }
+        },
+        "description": "A stubbed activity answer for a shadow run."
+      },
+      "ApiShadowSignal": {
+        "required": [
+          "after",
+          "payloadType"
+        ],
+        "type": "object",
+        "properties": {
+          "after": {
+            "type": "string",
+            "description": "ISO-8601 duration after the shadow run's start, e.g. PT4H."
+          },
+          "payloadType": {
+            "type": "string"
+          },
+          "payload": {
+            "description": "Any JSON value."
+          }
+        },
+        "description": "A signal delivered during a shadow run."
+      },
+      "ApiShadowRequest": {
+        "type": "object",
+        "properties": {
+          "workflowId": {
+            "type": "string",
+            "nullable": true,
+            "description": "Shadow from this live instance's history. Omit to start from input."
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true,
+            "description": "Definition version to run. Not together with definitionClass."
+          },
+          "definitionClass": {
+            "type": "string",
+            "nullable": true,
+            "description": "Fully qualified class name of a registered definition. Not together with version."
+          },
+          "input": {
+            "description": "Any JSON value.",
+            "nullable": true
+          },
+          "stubs": {
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "$ref": "#/components/schemas/ApiShadowStub"
+            }
+          },
+          "signals": {
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "$ref": "#/components/schemas/ApiShadowSignal"
+            }
+          },
+          "mode": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "STRICT",
+              "LENIENT"
+            ],
+            "description": "Defaults to STRICT."
+          },
+          "startingAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        },
+        "description": "What to shadow-run and with which stubs and signals."
+      },
+      "ApiShadowTraceEntry": {
+        "required": [
+          "fact",
+          "effects"
+        ],
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "fact": {
+            "type": "string"
+          },
+          "effects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "One step of a shadow run's trace."
+      },
+      "ApiShadowResult": {
+        "required": [
+          "outcome",
+          "trace",
+          "unstubbed",
+          "replayed"
+        ],
+        "type": "object",
+        "properties": {
+          "outcome": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "result": {
+            "description": "Any JSON value.",
+            "nullable": true
+          },
+          "trace": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApiShadowTraceEntry"
+            }
+          },
+          "unstubbed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "replayed": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "description": "The outcome of a shadow run."
+      }
+    }
+  }
+}

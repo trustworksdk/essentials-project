@@ -472,6 +472,29 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         return status(typeOf(definition).name(), id);
     }
 
+    @Override
+    public boolean resume(WorkflowName type, WorkflowId id) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        return inUnitOfWork(() -> {
+            var generation = readGeneration(type, id, false);
+            if (generation.isEmpty()) {
+                return false;
+            }
+            enqueue(type, id, historyStore.generation(generation.get()).load(type, id).size(), new Resume(id, generation.get()), Duration.ZERO);
+            log.info("Queued a resume of workflow {}/{} (generation {})", type, id, generation.get());
+            return true;
+        });
+    }
+
+    @Override
+    public List<HistoryEvent> history(WorkflowName type, WorkflowId id) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        return inUnitOfWork(() -> readGeneration(type, id, false).map(generation -> historyStore.generation(generation).load(type, id))
+                                                                  .orElse(List.of()));
+    }
+
     /**
      * Records the result of the asynchronous activity attempt {@code token} names (G41, G105), in the caller's unit of
      * work or a new one. A result for an attempt that is not the current, claimed one, for a closed step or a stopped

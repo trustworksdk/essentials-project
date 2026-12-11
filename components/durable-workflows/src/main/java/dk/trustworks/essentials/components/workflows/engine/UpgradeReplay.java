@@ -37,7 +37,8 @@ import java.util.*;
  * </ul>
  * For a diverged instance the fact that diverged is the exception: the history recorded no effects for it, so the
  * target version's effects for it are not compared but returned, to be appended with the upgrade or resume.
- * Engine records (attempts, ignored facts, the divergence itself) are not compared.
+ * Engine records (attempts, ignored facts, the divergence itself, a {@link WorkflowFailed#byEngine} failure) are not
+ * compared.
  * <p>
  * A shadow run from a live instance (phase 8) runs the same check fact by fact through {@link #mismatch}, so its
  * pre-deploy divergence check and an upgrade agree on what contradicts a history.
@@ -138,7 +139,8 @@ public final class UpgradeReplay {
         var effects = new ArrayList<HistoryEvent>();
         for (int j = fact + 1; j < history.size() && !(history.get(j) instanceof FactEvent); j++) {
             var event = history.get(j);
-            if (isEffect(event)) {
+            // a record the engine wrote itself, not decide (phase 9: a WorkflowFailed for a limit breach), is not compared
+            if (isEffect(event) && !(event instanceof WorkflowFailed failed && failed.byEngine())) {
                 effects.add(event);
             }
         }

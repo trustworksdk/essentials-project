@@ -138,7 +138,19 @@ public sealed interface HistoryEvent {
     record WorkflowCompleted(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object result, Instant at) implements HistoryEvent {
     }
 
-    record WorkflowFailed(String reason, Instant at) implements HistoryEvent {
+    record WorkflowFailed(String reason, Instant at, @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean byEngine) implements HistoryEvent {
+        /** A failure {@code decide} asked for ({@code Effect.Fail}) */
+        public WorkflowFailed(String reason, Instant at) {
+            this(reason, at, false);
+        }
+
+        /**
+         * A failure the engine itself records, not asked for by {@code decide} (phase 9, e.g. for a limit breach). The
+         * replay checks of an upgrade and a shadow run skip it, as they skip the engine's other records
+         */
+        public static WorkflowFailed byEngine(String reason, Instant at) {
+            return new WorkflowFailed(reason, at, true);
+        }
     }
 
     /**

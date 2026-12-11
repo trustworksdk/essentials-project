@@ -17,9 +17,10 @@
 package dk.trustworks.essentials.components.workflows;
 
 import dk.trustworks.essentials.components.workflows.activity.ActivityToken;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.shadow.ShadowRun;
 
-import java.util.Optional;
+import java.util.*;
 
 /**
  * Starts, signals and cancels workflow instances. Each call is a transition and joins the caller's unit of work when
@@ -105,6 +106,26 @@ public interface DurableWorkflows {
     Optional<WorkflowStatus> status(WorkflowName type, WorkflowId id);
 
     Optional<WorkflowStatus> status(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id);
+
+    /**
+     * Queues a {@code Resume} of the instance's current generation (phase 9, the admin API's "retry now" and "resume";
+     * G30, G72). Served by the instance's queue consumer in a transition of its own: a {@code DIVERGED} instance replays
+     * its history and runs {@code decide} again for the fact that diverged; any other instance that has not stopped gets
+     * a {@code RunActivity} per open step at its current attempt (a step waiting for its retry backoff runs now) and a
+     * {@code FireTimer} per pending timer, each with no delay. A stopped instance ignores it. The message joins the
+     * caller's unit of work, or a new one.
+     *
+     * @return false when the instance does not exist (nothing is queued)
+     */
+    boolean resume(WorkflowName type, WorkflowId id);
+
+    /**
+     * Reads the history of the instance's current generation in the caller's unit of work (or a new one): the
+     * records as stored, without mapping step ids through recorded upgrades.
+     *
+     * @return the history; empty when the instance does not exist
+     */
+    List<HistoryEvent> history(WorkflowName type, WorkflowId id);
 
     /**
      * Delivers the result of an {@code AsyncActivity} attempt, named by the token its {@code ActivityContext.token()}

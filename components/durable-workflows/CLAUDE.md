@@ -92,3 +92,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
 - Definitions are pure: no clock, no services, value-type fields only. Business-calendar dates go in the input.
 - Never change `postgresql-event-log`, `postgresql-event-log-processor`, `foundation` or `eventsourced-aggregates` as
   part of a workflow phase: a gap there is its own additive change.
+- Phase 9A (done): the admin SPI in package `api` (`DurableWorkflowsApi`, `DefaultDurableWorkflowsApi`, `Api*` DTOs,
+  `DurableWorkflowsRoles`, `WorkflowPayloadTypes`), G115-G122. Unreleased like the rest of the module (QP-0ce9f12906):
+  the published admin modules do not know it; the REST side is `spring-boot-starter-durable-workflows-admin`. Payload
+  type names from callers go through `WorkflowPayloadTypes` only, never `Class.forName`. Engine additions:
+  `DurableWorkflows.resume`/`history`, `WorkflowDefinition.signalTypes()`, `WorkflowFailed.byEngine`.
