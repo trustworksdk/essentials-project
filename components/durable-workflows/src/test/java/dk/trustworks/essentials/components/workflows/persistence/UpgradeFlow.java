@@ -39,7 +39,7 @@ import static dk.trustworks.essentials.components.workflows.Effects.*;
  *     with {@code "timer:<timer id>"}; a failed step or a cancel fails.</li>
  * </ul>
  */
-public final class UpgradeFlow implements WorkflowDefinition<UpgradeFlow.Input, UpgradeFlow.Input> {
+public class UpgradeFlow implements WorkflowDefinition<UpgradeFlow.Input, UpgradeFlow.Input> {
     public static final WorkflowName NAME = WorkflowName.of("UpgradeFlow");
 
     /**
@@ -81,18 +81,19 @@ public final class UpgradeFlow implements WorkflowDefinition<UpgradeFlow.Input, 
     }
 
     /** Version 1: step {@code reserve-stock}, timer {@code deadline} */
-    static final UpgradeFlow V1          = new UpgradeFlow(1, "reserve-stock", "deadline", "reserve:", false, false, false);
+    // each version is its own (anonymous) class: the registry refuses one class registered for two versions (G87)
+    static final UpgradeFlow V1          = new UpgradeFlow(1, "reserve-stock", "deadline", "reserve:", false, false, false) {};
     /** Version 1 with a bug: the reserve result asks for the reserve step again with another request */
-    static final UpgradeFlow V1_BUGGY    = new UpgradeFlow(1, "reserve-stock", "deadline", "reserve:", true, false, false);
+    static final UpgradeFlow V1_BUGGY    = new UpgradeFlow(1, "reserve-stock", "deadline", "reserve:", true, false, false) {};
     /** Version 2: step {@code reserve}, timer {@code deadline-v2} ({@link #V1_TO_V2} renames both) */
-    static final UpgradeFlow V2          = new UpgradeFlow(2, "reserve", "deadline-v2", "reserve:", false, false, false);
+    static final UpgradeFlow V2          = new UpgradeFlow(2, "reserve", "deadline-v2", "reserve:", false, false, false) {};
     /** Version 2 with another reserve request: every instance that scheduled the reserve step refuses to replay */
-    static final UpgradeFlow V2_OTHER    = new UpgradeFlow(2, "reserve", "deadline-v2", "other:", false, false, false);
+    static final UpgradeFlow V2_OTHER    = new UpgradeFlow(2, "reserve", "deadline-v2", "other:", false, false, false) {};
     /** Version 3: no reserve step at all ({@link #V1_TO_V3} drops it) */
-    static final UpgradeFlow V3_NO_STOCK = new UpgradeFlow(3, "reserve-stock", "deadline", "reserve:", false, true, false);
+    static final UpgradeFlow V3_NO_STOCK = new UpgradeFlow(3, "reserve-stock", "deadline", "reserve:", false, true, false) {};
 
     /** Version 2 that asks instances named {@code legacy-...} for another reserve request: those refuse to replay */
-    static final UpgradeFlow V2_PICKY    = new UpgradeFlow(2, "reserve", "deadline-v2", "reserve:", false, false, true);
+    static final UpgradeFlow V2_PICKY    = new UpgradeFlow(2, "reserve", "deadline-v2", "reserve:", false, false, true) {};
 
     static final StepIdMap RENAME = StepIdMap.builder().rename("reserve-stock", "reserve").rename("deadline", "deadline-v2").build();
 

@@ -16,14 +16,10 @@
 
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
-import dk.trustworks.essentials.components.foundation.test.EssentialsTestContainers;
+import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
-import dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationApp.OpeningBalance;
-import dk.trustworks.essentials.examples.workflows.reconciliation.file.ReconciliationFileGenerator;
 import org.junit.jupiter.api.*;
-import org.testcontainers.junit.jupiter.*;
-import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.math.BigDecimal;
 import java.sql.*;
@@ -46,77 +42,43 @@ import static org.awaitility.Awaitility.await;
  *     <li>a node crashes in step 7 (apply) inside the transactional apply, before it commits: the chunk is applied once</li>
  *     <li>the database "restarts" in step 7: every session is ended and new connections are refused for a while</li>
  * </ul>
- * A crash is {@link ReconciliationApp#simulateCrash()}: the node's connection requests fail from then on, its server
+ * A crash is {@link #simulateCrash(ReconciliationApp)}: the node's connection requests fail from then on, its server
  * sessions are ended with {@code pg_terminate_backend}, then its pool is closed and its components are stopped only to
  * end their threads. A thread parked at the fault point stays parked until the test ends.
  * <p>
  * Every fault checks the same things: the workflow completes; no chunk is applied twice (account events = opening
  * events + applied commands); a chunk applies whole or not at all and the report lists the applied chunks; every
  * balance in the caught-up view is opening + applied file delta; and the {@code Accounts} event table has no
- * {@code global_order} hole. {@code -Dreconciliation.faults.lines=...} changes the file size (100 000 by default).
+ * {@code global_order} hole (all in {@link AbstractTwoNodeReconciliationIT#assertImportedExactlyOnce}).
  */
-@Testcontainers
-class ReconciliationFaultGateIT {
-    static final int        LINES         = Integer.getInteger("reconciliation.faults.lines", 100_000);
-    static final int        ACCOUNTS      = LINES / 10;
-    static final int        POOL_SIZE     = 16;
-    static final BigDecimal OPENING_CASH  = new BigDecimal("10000.00");
-    static final Duration   PARSE_LEASE   = Duration.ofSeconds(3);
-    static final Duration   QUEUE_TIMEOUT = Duration.ofSeconds(5);
+class ReconciliationFaultGateIT extends AbstractTwoNodeReconciliationIT {
     static final Duration   OUTAGE        = Duration.ofSeconds(2);
 
-    @Container
-    static final PostgreSQLContainer postgres = EssentialsTestContainers.postgres();
-
     final FaultPlan          plan  = new FaultPlan();
-    final List<ReconciliationApp> nodes = new ArrayList<>();
-    List<String>             refs;
+    final Map<String, AtomicBoolean> crashed = new ConcurrentHashMap<>();
 
-    @BeforeEach
-    void setUp() throws Exception {
-        try (var connection = adminConnection(); var statement = connection.createStatement()) {
-            statement.execute("DROP SCHEMA public CASCADE");
-            statement.execute("CREATE SCHEMA public");
-        }
-        nodes.add(node("recon-node-a"));
-        nodes.add(node("recon-node-b"));
-        refs = new ArrayList<>(ACCOUNTS);
-        var batch = new ArrayList<OpeningBalance>(1_000);
-        for (int i = 0; i < ACCOUNTS; i++) {
-            refs.add("REF-" + i);
-            batch.add(new OpeningBalance(accountId(i), "REF-" + i, OPENING_CASH));
-            if (batch.size() == 1_000) {
-                nodes.getFirst().openAccounts(batch);
-                batch.clear();
-            }
-        }
-        nodes.getFirst().openAccounts(batch);
+    @Override
+    protected ReconciliationApp.Builder customize(String name, ReconciliationApp.Builder builder) {
+        return builder.faults(plan.at(name))
+                      .dataSources(ds -> new CrashableDataSource(ds, crashed.computeIfAbsent(name, n -> new AtomicBoolean())));
     }
 
-    private ReconciliationApp node(String name) throws SQLException {
-        return ReconciliationApp.builder(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
-                                .nodeName(name)
-                                .maxPoolSize(POOL_SIZE)
-                                .faults(plan.at(name))
-                                .parseLeaseDuration(PARSE_LEASE)
-                                // a crashed node's claimed messages come back after this; a live node keeps its claims fresh
-                                .queues(q -> q.setMessageHandlingTimeout(QUEUE_TIMEOUT).setMaxClaimRefreshDuration(Duration.ofMinutes(2)))
-                                .engine(e -> e.setShutdownGracePeriod(Duration.ZERO))
-                                .start();
+    @Override
+    protected boolean mayFailToClose(ReconciliationApp node) {
+        return crashed.getOrDefault(node.nodeName(), new AtomicBoolean()).get();
     }
 
     @AfterEach
-    void tearDown() {
+    void releaseParkedThreads() {
+        // runs before the base class closes the nodes
         plan.released.countDown();
-        nodes.forEach(ReconciliationApp::close);
-        nodes.clear();
     }
 
     @Test
     void a_node_crashing_in_the_parse_step_is_taken_over_from_its_checkpoint() throws Exception {
         plan.arm(Point.PARSE_CHECKPOINT, 2L * ParseFileActivity.BATCH_SIZE);
         long started = System.nanoTime();
-        var id = nodes.getFirst().importFile(file());
+        var id = nodes.getFirst().importFile(file(2026, 0.0));
 
         var victim = crashAtTheFaultPoint();
         var survivor = survivor(victim);
@@ -131,7 +93,7 @@ class ReconciliationFaultGateIT {
         assertThat(checkpoint).as("checkpoint of the crashed attempt").isPositive().isLessThanOrEqualTo(plan.reachedAt.get());
         assertThat(plan.parseStarts).as("parse attempts (node, from line)")
                                     .containsExactly(new ParseStart(victim.nodeName(), 0), new ParseStart(survivor.nodeName(), checkpoint));
-        assertImportedExactlyOnce(survivor, id);
+        plan.summary = assertImportedExactlyOnce(survivor, id);
         report("parse", victim, started, crashed, completed, "checkpoint " + checkpoint + ", taken over at line " + List.copyOf(plan.parseStarts).getLast().fromLine());
     }
 
@@ -139,7 +101,7 @@ class ReconciliationFaultGateIT {
     void a_node_crashing_inside_a_rollback_only_preview_has_the_chunk_previewed_again() throws Exception {
         plan.arm(Point.PREVIEW, 0);
         long started = System.nanoTime();
-        var id = nodes.getFirst().importFile(file());
+        var id = nodes.getFirst().importFile(file(2026, 0.0));
 
         var victim = crashAtTheFaultPoint();
         var survivor = survivor(victim);
@@ -155,7 +117,7 @@ class ReconciliationFaultGateIT {
                                                          !c.step().toString().contains("drift"))
                                             .map(e -> ((HistoryEvent.ActivityCompleted) e).step().toString()).toList();
         assertThat(previews).isNotEmpty().doesNotHaveDuplicates();
-        assertImportedExactlyOnce(survivor, id);
+        plan.summary = assertImportedExactlyOnce(survivor, id);
         report("preview", victim, started, crashed, completed, "chunk " + chunk);
     }
 
@@ -163,7 +125,7 @@ class ReconciliationFaultGateIT {
     void a_node_crashing_inside_a_transactional_apply_before_it_commits_applies_the_chunk_once() throws Exception {
         plan.arm(Point.APPLY, 0);
         long started = System.nanoTime();
-        var id = nodes.getFirst().importFile(file());
+        var id = nodes.getFirst().importFile(file(2026, 0.0));
 
         var victim = crashAtTheFaultPoint();
         var survivor = survivor(victim);
@@ -173,7 +135,7 @@ class ReconciliationFaultGateIT {
         long completed = System.nanoTime();
         long chunk = plan.reachedAt.get();
         assertThat(plan.hits(survivor.nodeName(), Point.APPLY)).as("chunks the survivor applied").contains(chunk);
-        assertImportedExactlyOnce(survivor, id);
+        plan.summary = assertImportedExactlyOnce(survivor, id);
         report("apply", victim, started, crashed, completed, "chunk " + chunk);
     }
 
@@ -182,9 +144,11 @@ class ReconciliationFaultGateIT {
         plan.arm(Point.APPLY, 0);
         plan.crash = false;
         long started = System.nanoTime();
-        var id = nodes.getFirst().importFile(file());
+        var id = nodes.getFirst().importFile(file(2026, 0.0));
 
         assertThat(plan.reached.await(2, TimeUnit.MINUTES)).as("the fault point was reached").isTrue();
+        // every thread of both nodes is parked at a fault point or idle: no apply is inside its commit
+        awaitNoApplyCommitting(null);
         // A restart as the clients see it: every session ends (open transactions roll back) and no new session is
         // accepted until the server is back
         var database = postgres.getDatabaseName();
@@ -208,7 +172,7 @@ class ReconciliationFaultGateIT {
         var node = nodes.getFirst();
         awaitCompleted(node, id);
         long completed = System.nanoTime();
-        assertImportedExactlyOnce(node, id);
+        plan.summary = assertImportedExactlyOnce(node, id);
         System.out.printf("Fault gate [database restart in apply]: chunk %d parked on %s, %s, outage %d ms; restart at %d ms, completed at %d ms; %s%n",
                           plan.reachedAt.get(), plan.victim.get(), plan.note, OUTAGE.toMillis(),
                           Duration.ofNanos(restarted - started).toMillis(), Duration.ofNanos(completed - started).toMillis(), plan.summary);
@@ -216,112 +180,52 @@ class ReconciliationFaultGateIT {
 
     // ------------------------------------------------------------------------------------------------------------
 
-    private byte[] file() {
-        return new ReconciliationFileGenerator(2026).generate(LINES, refs, 0.0);
-    }
-
     private ReconciliationApp crashAtTheFaultPoint() throws InterruptedException {
         assertThat(plan.reached.await(2, TimeUnit.MINUTES)).as("the fault point was reached").isTrue();
         var victim = nodes.stream().filter(n -> n.nodeName().equals(plan.victim.get())).findFirst().orElseThrow();
-        victim.simulateCrash();
+        // no thread of the victim is inside an apply's commit, where ending its session could roll back drawn global_orders
+        awaitNoApplyCommitting(victim.nodeName());
+        simulateCrash(victim);
         return victim;
+    }
+
+    private void awaitNoApplyCommitting(String node) {
+        await().atMost(Duration.ofSeconds(30))
+               .pollInterval(Duration.ofMillis(10))
+               .until(() -> plan.committing(node), n -> n == 0);
+    }
+
+    /**
+     * A process crash, as close as one JVM gets to it (G82): the node's connection requests fail from now on, its
+     * server sessions (by {@code application_name}) are ended with {@code pg_terminate_backend}, so open transactions
+     * roll back and their locks go; then its pool is closed and its components stopped only to end their threads.
+     * Whatever they try to write fails. A thread parked at a fault point stays parked until the test ends.
+     */
+    private void simulateCrash(ReconciliationApp victim) {
+        crashed.get(victim.nodeName()).set(true);
+        try (var connection = adminConnection();
+             var statement = connection.prepareStatement("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = ? AND pid <> pg_backend_pid()")) {
+            statement.setString(1, victim.nodeName());
+            statement.executeQuery().close();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Could not end the sessions of " + victim.nodeName(), e);
+        }
+        victim.pool().close();
+        try {
+            victim.close();
+        } catch (RuntimeException expected) {
+            // the components' stops fail on the connections they no longer get
+        }
     }
 
     private ReconciliationApp survivor(ReconciliationApp victim) {
         return nodes.stream().filter(n -> n != victim).findFirst().orElseThrow();
     }
 
-    private static void awaitCompleted(ReconciliationApp node, WorkflowId id) {
-        await().atMost(Duration.ofMinutes(3))
-               .pollInterval(Duration.ofMillis(250))
-               .until(() -> node.status(id).map(WorkflowStatus::status).orElse(null),
-                      s -> s == WorkflowInstanceStatus.COMPLETED || s == WorkflowInstanceStatus.FAILED);
-        assertThat(node.status(id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
-    }
-
-    private static List<HistoryEvent> history(ReconciliationApp node, WorkflowId id) {
-        return node.unitOfWorkFactory().withUnitOfWork(uow -> node.workflows().historyStore().load(new ReconciliationImport().type().name(), id));
-    }
-
-    /**
-     * The checks every fault shares: exactly-once application, a correct report, no global_order hole, exact balances
-     */
-    private void assertImportedExactlyOnce(ReconciliationApp node, WorkflowId id) {
-        var wf = id.toString();
-        var reportId = node.jdbi().withHandle(h -> h.createQuery("SELECT report_id FROM recon_reports WHERE workflow_id = :wf")
-                                                    .bind("wf", wf).mapTo(String.class).one());
-        var report = node.report(reportId).orElseThrow();
-        long commandCount = count(node, "SELECT count(*) FROM recon_staging_commands WHERE workflow_id = '" + wf + "'");
-        long chunks       = (commandCount + ReconciliationImport.CHUNK_SIZE - 1) / ReconciliationImport.CHUNK_SIZE;
-        var appliedChunks = node.jdbi().withHandle(h -> h.createQuery("SELECT command_no / :size FROM recon_staging_commands WHERE workflow_id = :wf " +
-                                                                      "GROUP BY 1 HAVING bool_and(applied_event_order IS NOT NULL) ORDER BY 1")
-                                                         .bind("size", ReconciliationImport.CHUNK_SIZE)
-                                                         .bind("wf", wf)
-                                                         .mapTo(Long.class).list());
-        long partlyApplied = count(node, "SELECT count(*) FROM (SELECT command_no / " + ReconciliationImport.CHUNK_SIZE + " FROM recon_staging_commands " +
-                                         "WHERE workflow_id = '" + wf + "' GROUP BY 1 HAVING bool_or(applied_event_order IS NOT NULL) " +
-                                         "AND NOT bool_and(applied_event_order IS NOT NULL)) c");
-        assertThat(partlyApplied).as("a chunk applies whole or not at all").isZero();
-        assertThat(report.outcome()).isIn(Outcome.APPLIED, Outcome.PARTIALLY_APPLIED);
-        assertThat(report.chunksApplied()).as("chunks the report lists as applied").isEqualTo(appliedChunks.size());
-        if (report.outcome() == Outcome.APPLIED) {
-            assertThat((long) appliedChunks.size()).isEqualTo(chunks);
-        } else {
-            var notApplied = new ArrayList<String>();
-            for (long c = 0; c < chunks; c++) if (!appliedChunks.contains(c)) notApplied.add(Long.toString(c));
-            assertThat(report.chunksNotApplied()).contains(notApplied);
-        }
-
-        // no chunk applied twice: one account event per opening and per applied command, and nothing else
-        var eventTable = node.jdbi().withHandle(h -> h.createQuery("SELECT event_table FROM el_aggregate_types WHERE aggregate_type = 'Accounts'")
-                                                      .mapTo(String.class).one());
-        long appliedCommands = count(node, "SELECT count(*) FROM recon_staging_commands WHERE workflow_id = '" + wf + "' AND applied_event_order IS NOT NULL");
-        var orders = node.jdbi().withHandle(h -> h.createQuery("SELECT count(*), min(global_order), max(global_order) FROM " + eventTable)
-                                                  .map((rs, c) -> new long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)}).one());
-        assertThat(orders[0]).as("account events").isEqualTo(ACCOUNTS + appliedCommands);
-        long holes = orders[2] - orders[1] + 1 - orders[0];
-        assertThat(holes).as("global_order holes in the Accounts event table").isZero();
-
-        // exact balances in the caught-up view
-        await().atMost(Duration.ofMinutes(2))
-               .pollInterval(Duration.ofMillis(250))
-               .until(() -> count(node, "SELECT count(*) FROM (SELECT aggregate_id, max(event_order) AS last FROM " + eventTable + " GROUP BY aggregate_id) e " +
-                                        "LEFT JOIN recon_account_view v ON v.account_id = e.aggregate_id " +
-                                        "WHERE v.account_id IS NULL OR v.last_event_order <> e.last"), behind -> behind == 0);
-        var expected = new HashMap<String, BigDecimal>();
-        node.jdbi().useHandle(h -> h.createQuery("SELECT account_id, cash_delta FROM recon_staging_commands WHERE workflow_id = :wf AND applied_event_order IS NOT NULL")
-                                    .bind("wf", wf)
-                                    .map((rs, c) -> Map.entry(rs.getString(1), rs.getBigDecimal(2)))
-                                    .forEach(e -> expected.merge(e.getKey(), e.getValue(), BigDecimal::add)));
-        var wrong = new ArrayList<String>();
-        node.jdbi().useHandle(h -> h.createQuery("SELECT account_id, cash FROM recon_account_view")
-                                    .map((rs, c) -> Map.entry(rs.getString(1), rs.getBigDecimal(2)))
-                                    .forEach(e -> {
-                                        var want = OPENING_CASH.add(expected.getOrDefault(e.getKey(), BigDecimal.ZERO));
-                                        if (e.getValue().compareTo(want) != 0) wrong.add(e.getKey() + ": " + e.getValue() + " != " + want);
-                                    }));
-        assertThat(count(node, "SELECT count(*) FROM recon_account_view")).isEqualTo(ACCOUNTS);
-        assertThat(wrong).as("accounts whose balance does not add up").isEmpty();
-        assertThat(history(node, id)).noneMatch(e -> e instanceof HistoryEvent.WorkflowFailed);
-        plan.summary = String.format("outcome %s, %d/%d chunks applied, %d account events, %d holes", report.outcome(), appliedChunks.size(), chunks, orders[0], holes);
-    }
-
     private void report(String fault, ReconciliationApp victim, long started, long crashed, long completed, String detail) {
         System.out.printf("Fault gate [crash in %s]: %s crashed at %d ms (%s), survivor completed at %d ms (%d ms after the crash); %s%n",
                           fault, victim.nodeName(), Duration.ofNanos(crashed - started).toMillis(), detail,
                           Duration.ofNanos(completed - started).toMillis(), Duration.ofNanos(completed - crashed).toMillis(), plan.summary);
-    }
-
-    private static Connection adminConnection() throws SQLException {
-        return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
-    }
-
-    private static long count(ReconciliationApp node, String sql) {
-        return node.jdbi().withHandle(h -> h.createQuery(sql).mapTo(Long.class).one());
-    }
-
-    private static String accountId(int i) {
-        return "account-" + i;
     }
 
     enum Point {PARSE_CHECKPOINT, PREVIEW, APPLY}
@@ -348,6 +252,8 @@ class ReconciliationFaultGateIT {
         volatile boolean                       crash       = true;
         volatile String                        note        = "";
         volatile String                        summary     = "";
+        /** Applies past their fault point and not yet committed or rolled back, per node */
+        final Map<String, Integer>             committing  = new HashMap<>();
 
         void arm(Point point, long from) {
             this.from = from;
@@ -377,23 +283,80 @@ class ReconciliationFaultGateIT {
                 }
 
                 @Override
-                public void applied(WorkflowId workflowId, long chunk) {
-                    hit(node, Point.APPLY, chunk);
+                public void applied(WorkflowId workflowId, long chunk, UnitOfWork unitOfWork) {
+                    hit(node, Point.APPLY, chunk, unitOfWork);
                 }
             };
         }
 
         private void hit(String node, Point point, long at) {
-            if (crash && node.equals(victim.get())) {
-                park();
+            hit(node, point, at, null);
+        }
+
+        /**
+         * Decides under the plan's lock whether the thread parks or goes on. An apply that goes on is counted as
+         * committing until its unit of work commits or rolls back, so a crash or a restart, which first waits for that
+         * count to reach 0, never lands inside a commit: every thread of the node is then parked at a fault point (before
+         * anything is appended) or idle. A crash parks the victim's threads only; a restart parks every node's.
+         */
+        private void hit(String node, Point point, long at, UnitOfWork unitOfWork) {
+            boolean park;
+            synchronized (this) {
+                var stopped = victim.get();
+                if (stopped != null && released.getCount() > 0 && (!crash || node.equals(stopped))) {
+                    park = true;
+                } else if (point == armed && at >= from && victim.compareAndSet(null, node)) {
+                    reachedAt.set(at);
+                    reached.countDown();
+                    park = true;
+                } else {
+                    park = false;
+                    if (unitOfWork != null) {
+                        committing.merge(node, 1, Integer::sum);
+                        unitOfWork.registerLifecycleCallbackForResource(node, new CommitTracker());
+                    }
+                }
             }
-            if (point == armed && at >= from && victim.compareAndSet(null, node)) {
-                reachedAt.set(at);
-                reached.countDown();
+            if (park) {
                 park();
                 return;
             }
             hits.add(new Hit(node, point, at));
+        }
+
+        /** @return applies inside their commit on {@code node}, or on every node when {@code null} */
+        synchronized int committing(String node) {
+            return node == null ? committing.values().stream().mapToInt(Integer::intValue).sum() : committing.getOrDefault(node, 0);
+        }
+
+        private synchronized void ended(String node) {
+            committing.merge(node, -1, Integer::sum);
+        }
+
+        private final class CommitTracker implements UnitOfWorkLifecycleCallback<String> {
+            @Override
+            public BeforeCommitProcessingStatus beforeCommit(UnitOfWork unitOfWork, List<String> nodes) {
+                return BeforeCommitProcessingStatus.COMPLETED;
+            }
+
+            @Override
+            public void afterCommit(UnitOfWork unitOfWork, List<String> nodes) {
+                nodes.forEach(FaultPlan.this::ended);
+            }
+
+            @Override
+            public void beforeRollback(UnitOfWork unitOfWork, List<String> nodes, Throwable cause) {
+            }
+
+            @Override
+            public void afterRollback(UnitOfWork unitOfWork, List<String> nodes, Throwable cause) {
+                nodes.forEach(FaultPlan.this::ended);
+            }
+
+            @Override
+            public boolean hasPendingChanges(String node) {
+                return false;
+            }
         }
 
         private void park() {

@@ -36,7 +36,7 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  *     ({@code List.of}, {@code copyOf}, {@code Collections.unmodifiable*})</li>
  *     <li>every constructor takes only such values</li>
  *     <li>it is not a non-static inner class (which holds its outer instance)</li>
- *     <li>one definition per (type name, version)</li>
+ *     <li>one definition per (type name, version), and one (type name, version) per definition class</li>
  * </ul>
  * Static fields are not checked here; static access (a singleton, {@code Instant.now()}) is for the static rule
  * (layer 2, phase 2) and the double run (layer 3, phase 2).
@@ -98,6 +98,12 @@ public final class WorkflowRegistry implements ActivityTypeResolver {
             throw new WorkflowRegistrationException("Workflow type " + type.name() + " version " + type.version() + " is already registered by " +
                                                     existing.getClass().getName() + "; " + definitionClass.getName() +
                                                     " cannot register it again. Each version is its own class with its own version number");
+        }
+        var sameClass = definitions.entrySet().stream().filter(e -> e.getValue().getClass() == definitionClass).map(Map.Entry::getKey).findFirst();
+        if (sameClass.isPresent()) {
+            throw new WorkflowRegistrationException("Workflow definition " + definitionClass.getName() + " is already registered as " + sameClass.get().name() +
+                                                    " version " + sameClass.get().version() + "; it cannot also be " + type.name() + " version " + type.version() +
+                                                    ". Each version is its own class, so start(Class) and the upgrade checks can tell the versions apart");
         }
         definitions.put(type, definition);
         return this;

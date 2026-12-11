@@ -16,14 +16,16 @@
 
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
+import dk.trustworks.essentials.components.foundation.transaction.UnitOfWork;
 import dk.trustworks.essentials.components.workflows.WorkflowId;
 
 /**
- * Where the fault gate places a crash inside a step. The activities call these points as they run; the default does
- * nothing. A fault test passes its own implementation through {@link ReconciliationApp.Builder#faults(ReconciliationFaults)}
- * and blocks the calling thread at the point it wants a node to die at.
+ * A test seam, package-private on purpose: where the fault gate (test sources) places a crash inside a step. The
+ * activities call these points as they run; {@link #NONE}, what the application uses, does nothing. A fault test passes
+ * its own implementation through {@link ReconciliationApp.Builder#faults(ReconciliationFaults)} and blocks the calling
+ * thread at the point it wants a node to die at. An application has no use for it.
  */
-public interface ReconciliationFaults {
+interface ReconciliationFaults {
     ReconciliationFaults NONE = new ReconciliationFaults() {
     };
 
@@ -46,8 +48,10 @@ public interface ReconciliationFaults {
     }
 
     /**
-     * Step 7: a chunk's commands are applied and marked inside the transactional unit of work, before it commits
+     * Step 7: a chunk's commands are applied and marked inside the transactional unit of work, before it commits. The
+     * unit of work is passed so a fault test can follow it to its commit or rollback: the appends (and their
+     * {@code global_order}) happen at commit, so a crash must not land while one is under way
      */
-    default void applied(WorkflowId workflowId, long chunk) {
+    default void applied(WorkflowId workflowId, long chunk, UnitOfWork unitOfWork) {
     }
 }

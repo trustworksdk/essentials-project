@@ -27,8 +27,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   types' running instances needs `setAllowMissingVersions(true)`), G70-G80. The history is never rewritten: read it
   through `engine.UpgradedHistory`; a view's events of a renamed step are new objects, so never look an entry up by
   identity alone (`Tx.eventIdOf` falls back to `UpgradedHistory.scheduledIndex`). A step's idempotency key uses its
-  original id (`UpgradedHistory.originalStep`, G78). ITs: `WorkflowUpgradeIT` on `UpgradeFlow`. Part C (E1 on two
-  instances with faults) is next.
+  original id (`UpgradedHistory.originalStep`, G78). ITs: `WorkflowUpgradeIT` on `UpgradeFlow`. Part C (done): the E1 gate on two
+  instances with faults (`ReconciliationFaultGateIT`, `ReconciliationUpgradeGateIT`); the registry refuses one definition class registered for two versions (G87).
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).

@@ -47,7 +47,8 @@ public final class ParseFileActivity implements Activity<ParseFile, Parsed> {
         this(jdbi, ReconciliationFaults.NONE);
     }
 
-    public ParseFileActivity(Jdbi jdbi, ReconciliationFaults faults) {
+    /** For the fault gate (test sources), which places crashes through {@link ReconciliationFaults} */
+    ParseFileActivity(Jdbi jdbi, ReconciliationFaults faults) {
         this.jdbi = requireNonNull(jdbi, "No jdbi provided");
         this.faults = requireNonNull(faults, "No faults provided");
     }

@@ -242,6 +242,28 @@ class WorkflowRegistryTest {
         assertThat(registry.definition(WorkflowType.of("Same", 1))).get().isInstanceOf(VersionOne.class);
     }
 
+    static final class VersionPerInstance extends Base {
+        private final int version;
+
+        VersionPerInstance(int version) {
+            this.version = version;
+        }
+
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("PerInstance", version);
+        }
+    }
+
+    @Test
+    void the_same_class_registered_for_a_second_version_is_refused() {
+        registry.register(new VersionPerInstance(1));
+
+        assertRefused(new VersionPerInstance(2), VersionPerInstance.class.getName() + " is already registered as PerInstance version 1",
+                      "Each version is its own class");
+        assertThat(registry.types()).containsExactly(WorkflowType.of("PerInstance", 1));
+    }
+
     @Test
     void registering_by_class_checks_before_instantiating() {
         assertThatThrownBy(() -> registry.register(ServiceConstructor.class)).isInstanceOf(WorkflowRegistrationException.class)

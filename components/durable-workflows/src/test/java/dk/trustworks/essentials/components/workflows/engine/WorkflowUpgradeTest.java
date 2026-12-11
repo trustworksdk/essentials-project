@@ -39,7 +39,7 @@ class WorkflowUpgradeTest {
      * Started: schedules the reserve step (request "reserve:" + input) and starts timer "deadline" (unless timerless).
      * The reserve result schedules "ship"; the ship result completes; the timer firing fails.
      */
-    static final class Flow implements WorkflowDefinition<String, String> {
+    static class Flow implements WorkflowDefinition<String, String> {
         final int     version;
         final String  reserveStep;
         final String  reservePrefix;
@@ -82,13 +82,14 @@ class WorkflowUpgradeTest {
         }
     }
 
-    static final Flow V1          = new Flow(1, "reserve-stock", "reserve:", true, "ship");
-    static final Flow V2          = new Flow(2, "reserve", "reserve:", true, "ship");
-    static final Flow V2_OTHER    = new Flow(2, "reserve", "other:", true, "ship");
-    static final Flow V3_NO_TIMER = new Flow(3, "reserve-stock", "reserve:", false, "ship");
-    static final Flow V2_NO_TIMER = new Flow(2, "reserve", "reserve:", false, "ship");
+    // each version is its own (anonymous) class: the registry refuses one class registered for two versions (G87)
+    static final Flow V1          = new Flow(1, "reserve-stock", "reserve:", true, "ship") {};
+    static final Flow V2          = new Flow(2, "reserve", "reserve:", true, "ship") {};
+    static final Flow V2_OTHER    = new Flow(2, "reserve", "other:", true, "ship") {};
+    static final Flow V3_NO_TIMER = new Flow(3, "reserve-stock", "reserve:", false, "ship") {};
+    static final Flow V2_NO_TIMER = new Flow(2, "reserve", "reserve:", false, "ship") {};
     /** Version 1 with a bug: the reserve result asks for the reserve step again, with another request */
-    static final Flow V1_BUGGY    = new Flow(1, "reserve-stock", "reserve:", true, "reserve-stock");
+    static final Flow V1_BUGGY    = new Flow(1, "reserve-stock", "reserve:", true, "reserve-stock") {};
 
     static WorkflowUpgrade upgrade(Flow from, Flow to, StepIdMap map) {
         return new WorkflowUpgrade() {

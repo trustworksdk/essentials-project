@@ -3,7 +3,7 @@
 E1 of the durable workflows design: a trade reconciliation file import, built as a runnable example on
 `durable-workflows`. Not released: it is excluded in the root `pom.xml` `excludeArtifacts`, the release workflow's `-pl`
 list and its own `skipPublishing` (keep all three in step). Plan and phase status:
-`docs/plans/durable-workflows-implementation-plan.md`, Phase 5.
+`docs/plans/durable-workflows-implementation-plan.md`, Phases 5 and 7.
 
 - `ReconciliationImport` is the workflow (step DSL), steps 2-9 of the design's E1 table. Step 1 (store the file, start
   the workflow) is `ReconciliationApp.importFile`, in one unit of work; the file's sha256 is the workflow id's suffix.
@@ -41,13 +41,32 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   checkpoint (the other resumes at the checkpoint, asserted through the attempts' start lines), in step 4 inside a
   rollback-only preview, in step 7 inside the apply before its commit, and a database restart in step 7. Each checks
   completion, no chunk applied twice (account events = openings + applied commands), the report, exact balances in
-  the caught-up view, and no `global_order` hole. C2 (a version deployed mid-run, upgrading a waiting instance, the
-  same file on two nodes, the 1 M line run) is still to come.
-- Faults are placed through `ReconciliationFaults` (`ReconciliationApp.Builder.faults`), points the activities call;
-  `NONE` by default. A crash is `ReconciliationApp.simulateCrash()`: connection requests fail, the node's sessions are
-  ended by `application_name` with `pg_terminate_backend`, then the pool is closed and the components stopped. Never
-  replace it with `close()`: a clean stop is not a crash. The database restart is `ALLOW_CONNECTIONS false` plus
-  ending every session, run from the `postgres` database; a container restart would move the mapped port.
+  the caught-up view, and no `global_order` hole. A crash waits until no apply of the victim is inside its commit
+  (`FaultPlan.committing`), so ending its sessions cannot roll back drawn `global_order`s.
+- `ReconciliationUpgradeGateIT` is the gate's second half (C2; Docker): a version deployed mid-run, one node at a time
+  (the running instance stays on version 1, a new start gets version 2, a node with only version 1 is refused at
+  startup while a version 2 instance runs, and starts with `setAllowMissingVersions(true)`); upgrading an instance
+  waiting for approval (step 6) across two renamed step ids; the same file uploaded on both nodes at once; and
+  1 000 000 lines with `maxConcurrent` 4 on a pool of 12 per node (`@DisabledIfSystemProperty(loadtest.skip)`).
+  Both gate classes extend `AbstractTwoNodeReconciliationIT` (container, schema reset, two nodes, accounts, `restart`
+  for a rolling deploy) and end with its `assertImportedExactlyOnce(node, ids...)`: the account event count and the
+  balances are table-wide, so pass every import of the test; it also asserts no dead-lettered message.
+- Version 2 of the workflow is `ReconciliationImportV2` in the test sources: its own class (a copy of `run` with
+  `match` and `approval` renamed), registered with its `WorkflowUpgrade` through the public
+  `ReconciliationApp.Builder.registry(...)`, as a deployment ships a new version. `ReconciliationImport` stays `final`
+  with no hooks for later versions; the registry refuses one class registered for two versions.
+- A node that registers only version 1 throws `IllegalStateException` on a version 2 transition and the queue
+  redelivers it (`RedeliveryPolicy.fixedBackoff(100 ms, 50)`: at least 5 s of redeliveries). Keep a test's overlap of
+  version 1-only and version 2 nodes under that; the dead-letter probability for a longer overlap is in the javadoc of
+  `ReconciliationUpgradeGateIT.V1_ONLY_OVERLAP`.
+- Test seams stay out of the public API: `ReconciliationFaults` is a package-private interface, and the builder's
+  `faults(...)` and `dataSources(...)` are package-private. A crash is the test's `simulateCrash` (through
+  `CrashableDataSource` in the test sources): connection requests fail, the node's sessions are ended by
+  `application_name` with `pg_terminate_backend`, then the pool is closed and the components stopped. Never replace it
+  with `close()`: a clean stop is not a crash. The database restart is `ALLOW_CONNECTIONS false` plus ending every
+  session, run from the `postgres` database; a container restart would move the mapped port.
+- `ReconciliationApp.start()` stops whatever it started when a component fails to start (the missing-version check),
+  and `close()` tries every stop, throwing the first failure with the rest suppressed.
 - Fault-test timings come from the builder: `parseLeaseDuration` (3 s in the fault gate, the engine's 1 minute
   otherwise; every node sharing a database must use the same) and the queues' `setMessageHandlingTimeout` (5 s, with
   `setMaxClaimRefreshDuration` so a live node keeps its claims), which is how long a crashed node's claimed messages

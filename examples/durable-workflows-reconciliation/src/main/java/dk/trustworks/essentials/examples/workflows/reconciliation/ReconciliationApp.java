@@ -39,14 +39,11 @@ import org.jdbi.v3.core.Jdbi;
 import org.postgresql.ds.PGSimpleDataSource;
 
 import javax.sql.DataSource;
-import java.io.PrintWriter;
 import java.math.BigDecimal;
 import java.sql.*;
 import java.time.*;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Consumer;
-import java.util.logging.Logger;
+import java.util.function.*;
 
 import static dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateInstanceFactory.reflectionBasedAggregateRootFactory;
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
@@ -70,8 +67,6 @@ public final class ReconciliationApp implements AutoCloseable {
     private AccountView                                               accountView;
     private PostgresqlDurableQueues                                   durableQueues;
     private EventLogDurableWorkflows                                  workflows;
-    /** Set by {@link #simulateCrash()}: from then on every connection request of this instance fails */
-    private final AtomicBoolean                                       crashed = new AtomicBoolean();
 
     private ReconciliationApp(Builder settings) {
         this.settings = settings;
@@ -81,7 +76,24 @@ public final class ReconciliationApp implements AutoCloseable {
         return new Builder(jdbcUrl, username, password);
     }
 
+    /**
+     * Starts every component. When one fails to start (the engine's missing-version check, say), the components
+     * already started are stopped again before the failure is thrown, so a refused start leaves nothing running.
+     */
     public synchronized ReconciliationApp start() throws SQLException {
+        try {
+            return startComponents();
+        } catch (SQLException | RuntimeException e) {
+            try {
+                close();
+            } catch (RuntimeException stopFailure) {
+                e.addSuppressed(stopFailure);
+            }
+            throw e;
+        }
+    }
+
+    private ReconciliationApp startComponents() throws SQLException {
         var config = new HikariConfig();
         config.setJdbcUrl(settings.jdbcUrl);
         config.setUsername(settings.username);
@@ -89,7 +101,7 @@ public final class ReconciliationApp implements AutoCloseable {
         config.setMaximumPoolSize(settings.maxPoolSize);
         config.addDataSourceProperty("ApplicationName", settings.nodeName);
         pool = new HikariDataSource(config);
-        jdbi = Jdbi.create(new CrashableDataSource(pool, crashed));
+        jdbi = Jdbi.create(settings.dataSources.apply(pool));
         new EssentialsSchemaHarness(new PostgresqlCreateSchemaApplier(jdbi), SchemaContext.empty(), List.of(new ReconciliationSchema())).apply();
         unitOfWorkFactory = new EventStoreManagedUnitOfWorkFactory(jdbi);
 
@@ -99,7 +111,7 @@ public final class ReconciliationApp implements AutoCloseable {
         eventLogDataSource.setPassword(settings.password);
         eventLogDataSource.setApplicationName(settings.nodeName);
         var eventLogBuilder = EventLog.builder()
-                                      .setDataSource(new CrashableDataSource(eventLogDataSource, crashed))
+                                      .setDataSource(settings.dataSources.apply(eventLogDataSource))
                                       .setSettings(EventLogSettings.defaults());
         if (settings.observer != null) eventLogBuilder.setObserver(settings.observer);
         eventLog = eventLogBuilder.build();
@@ -126,6 +138,7 @@ public final class ReconciliationApp implements AutoCloseable {
                                              .registerActivity(new EscalateActivity(jdbi))
                                              .registerActivity(new AwaitAccountViewActivity(jdbi))
                                              .registerActivity(new WriteReportActivity(unitOfWorkFactory));
+        settings.registryCustomizer.accept(registry);
         var engine = EventLogDurableWorkflows.builder()
                                              .setRegistry(registry)
                                              .setEventStore(eventStore)
@@ -241,60 +254,42 @@ public final class ReconciliationApp implements AutoCloseable {
     }
 
     /**
-     * The fault gate's stand-in for a process crash, as close as one JVM gets to it. In this order:
-     * <ol>
-     *     <li>every connection request of this instance fails from now on (pool and event log alike), so nothing below
-     *     can write a clean shutdown to the database</li>
-     *     <li>every server session of this instance (its {@code application_name}, the node name) is ended with
-     *     {@code pg_terminate_backend}: open transactions roll back and their row locks go, as when the process dies</li>
-     *     <li>the pool is closed, and the engine, the queues, the account view and the event log are stopped, only to
-     *     end their threads; whatever they try to write fails. A thread parked in a {@link ReconciliationFaults} point
-     *     stays parked until the test releases it, and then finds its connection gone</li>
-     * </ol>
-     * The other instances see what they would see after a crash: claimed queue messages come back after the queues'
-     * message handling timeout, a parse attempt's lease runs out, an exclusive subscription's lease runs out.
-     */
-    public synchronized void simulateCrash() {
-        crashed.set(true);
-        try (var connection = DriverManager.getConnection(settings.jdbcUrl, settings.username, settings.password);
-             var statement = connection.prepareStatement("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = ? AND pid <> pg_backend_pid()")) {
-            statement.setString(1, settings.nodeName);
-            statement.executeQuery().close();
-        } catch (SQLException e) {
-            throw new IllegalStateException("Could not end the sessions of " + settings.nodeName, e);
-        }
-        if (pool != null) pool.close();
-        pool = null;
-        close();
-    }
-
-    /**
      * @return the name this instance's sessions carry as {@code application_name}
      */
     public String nodeName() {
         return settings.nodeName;
     }
 
+    /**
+     * Stops the engine, the queues, the account view and the event log, then closes the pool. A component that fails
+     * to stop does not keep the ones after it running: every stop is tried, and the first failure is thrown afterwards
+     * with the others suppressed.
+     */
     @Override
     public synchronized void close() {
-        quietly(() -> { if (workflows != null) workflows.stop(); });
-        quietly(() -> { if (durableQueues != null) durableQueues.stop(); });
-        quietly(() -> { if (accountView != null) accountView.stop(); });
-        quietly(() -> { if (eventLog != null) eventLog.stop(); });
-        if (pool != null) pool.close();
+        var failures = new ArrayList<RuntimeException>();
+        stop(failures, () -> { if (workflows != null) workflows.stop(); });
+        stop(failures, () -> { if (durableQueues != null) durableQueues.stop(); });
+        stop(failures, () -> { if (accountView != null) accountView.stop(); });
+        stop(failures, () -> { if (eventLog != null) eventLog.stop(); });
+        stop(failures, () -> { if (pool != null) pool.close(); });
         workflows = null;
         durableQueues = null;
         accountView = null;
         eventLog = null;
         pool = null;
+        if (!failures.isEmpty()) {
+            var first = failures.getFirst();
+            failures.stream().skip(1).forEach(first::addSuppressed);
+            throw first;
+        }
     }
 
-    /** After a crash the components' stops can fail on the connections they no longer get; the stop goes on */
-    private void quietly(Runnable stop) {
+    private static void stop(List<RuntimeException> failures, Runnable stop) {
         try {
             stop.run();
         } catch (RuntimeException e) {
-            if (!crashed.get()) throw e;
+            failures.add(e);
         }
     }
 
@@ -305,6 +300,9 @@ public final class ReconciliationApp implements AutoCloseable {
         private       int                                       maxPoolSize      = 16;
         private       String                                    nodeName         = "reconciliation";
         private       ReconciliationFaults                      faults           = ReconciliationFaults.NONE;
+        private       UnaryOperator<DataSource>                 dataSources      = UnaryOperator.identity();
+        private       Consumer<WorkflowRegistry>                registryCustomizer = r -> {
+        };
         private       Duration                                  parseLeaseDuration = ActivityOptions.defaults().leaseDuration();
         private       Consumer<dk.trustworks.essentials.components.queue.postgresql.PostgresqlDurableQueuesBuilder> queuesCustomizer = b -> {
         };
@@ -337,8 +335,8 @@ public final class ReconciliationApp implements AutoCloseable {
         }
 
         /**
-         * The instance's name, sent as every session's {@code application_name} ({@link #simulateCrash()} ends the
-         * sessions by it), so give each instance sharing a database its own
+         * The instance's name, sent as every session's {@code application_name}, so the database's views
+         * ({@code pg_stat_activity}) tell the instances sharing it apart; give each its own
          */
         public Builder nodeName(String nodeName) {
             this.nodeName = requireNonNull(nodeName, "No nodeName provided");
@@ -346,10 +344,30 @@ public final class ReconciliationApp implements AutoCloseable {
         }
 
         /**
-         * Where a fault test places a crash; {@link ReconciliationFaults#NONE} by default
+         * Test seam (package-private): where the fault gate places a crash; {@link ReconciliationFaults#NONE} by default
          */
-        public Builder faults(ReconciliationFaults faults) {
+        Builder faults(ReconciliationFaults faults) {
             this.faults = requireNonNull(faults, "No faults provided");
+            return this;
+        }
+
+        /**
+         * Test seam (package-private): wraps the data sources the instance takes connections from (the pool and the
+         * event log's), so the fault gate can make an instance's connection requests fail as after a crash. Unwrapped
+         * by default
+         */
+        Builder dataSources(UnaryOperator<DataSource> wrapper) {
+            this.dataSources = requireNonNull(wrapper, "No wrapper provided");
+            return this;
+        }
+
+        /**
+         * Applied to the workflow registry after the app's own registrations. A deployment that ships a newer version
+         * of {@link ReconciliationImport} registers it here, with the {@code WorkflowUpgrade} that moves running
+         * instances onto it; the engine starts new instances on the highest registered version
+         */
+        public Builder registry(Consumer<WorkflowRegistry> customizer) {
+            this.registryCustomizer = requireNonNull(customizer, "No customizer provided");
             return this;
         }
 
@@ -384,62 +402,6 @@ public final class ReconciliationApp implements AutoCloseable {
             return PersistableEvent.from(EventId.random(), configuration.aggregateType, aggregateId, EventTypeOrName.with(event.getClass()), event, eventOrder,
                                          EventRevision.of(1), new EventMetaData(), OffsetDateTime.now(), CausationContext.current().orElse(null),
                                          CorrelationId.random(), null);
-        }
-    }
-
-    /**
-     * A data source whose connection requests fail once its instance has crashed ({@link #simulateCrash()})
-     */
-    private record CrashableDataSource(DataSource delegate, AtomicBoolean crashed) implements DataSource {
-        private void check() throws SQLException {
-            if (crashed.get()) throw new SQLException("The instance has crashed");
-        }
-
-        @Override
-        public Connection getConnection() throws SQLException {
-            check();
-            return delegate.getConnection();
-        }
-
-        @Override
-        public Connection getConnection(String username, String password) throws SQLException {
-            check();
-            return delegate.getConnection(username, password);
-        }
-
-        @Override
-        public PrintWriter getLogWriter() throws SQLException {
-            return delegate.getLogWriter();
-        }
-
-        @Override
-        public void setLogWriter(PrintWriter out) throws SQLException {
-            delegate.setLogWriter(out);
-        }
-
-        @Override
-        public void setLoginTimeout(int seconds) throws SQLException {
-            delegate.setLoginTimeout(seconds);
-        }
-
-        @Override
-        public int getLoginTimeout() throws SQLException {
-            return delegate.getLoginTimeout();
-        }
-
-        @Override
-        public Logger getParentLogger() throws SQLFeatureNotSupportedException {
-            return delegate.getParentLogger();
-        }
-
-        @Override
-        public <T> T unwrap(Class<T> iface) throws SQLException {
-            return delegate.unwrap(iface);
-        }
-
-        @Override
-        public boolean isWrapperFor(Class<?> iface) throws SQLException {
-            return delegate.isWrapperFor(iface);
         }
     }
 }

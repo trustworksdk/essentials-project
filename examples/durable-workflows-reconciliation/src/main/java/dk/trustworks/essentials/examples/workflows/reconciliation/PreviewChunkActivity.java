@@ -43,9 +43,10 @@ public final class PreviewChunkActivity implements Activity<PreviewChunk, ChunkP
         this(accounts, unitOfWorkFactory, ReconciliationFaults.NONE);
     }
 
-    public PreviewChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
-                                EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
-                                ReconciliationFaults faults) {
+    /** For the fault gate (test sources), which places crashes through {@link ReconciliationFaults} */
+    PreviewChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
+                         EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
+                         ReconciliationFaults faults) {
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
         this.faults = requireNonNull(faults, "No faults provided");

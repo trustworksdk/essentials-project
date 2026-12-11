@@ -301,7 +301,7 @@ business key (`StartOptions`, recorded in `WorkflowStarted`), the `VERSION_MISSI
 
 ## Phase 7: versioning, upgrades, divergence
 
-**Status: parts A, B and C1 done 2026-12-11; C2 (the rest of the gate) is next.** Part A built the engine: `WorkflowUpgraded` and
+**Status: done 2026-12-11 (parts A, B, C1 and C2); the gate passes.** Part A built the engine: `WorkflowUpgraded` and
 `WorkflowResumed`, `UpgradedHistory` (the history read through the recorded maps), the pre-commit replay
 (`UpgradeReplay`), `upgrade`/`upgradeAll`, `Resume` of a diverged instance and the missing-version startup check. Part B
 added the ITs on PostgreSQL (`WorkflowUpgradeIT`: renamed timer pending, queued activity of a renamed and of a dropped
@@ -314,9 +314,16 @@ faults: a node crashed in step 2 after a checkpoint (the other node takes the at
 resumes at the checkpoint), in step 4 inside a rollback-only chunk, and in step 7 inside the transactional apply before
 it commits, and a database restart in step 7 (every session ended, connections refused for 2 s). Each completes
 `APPLIED` with no chunk applied twice, exact balances and no `global_order` hole. C1 also settled `upgradeAll`'s
-`retryLater` (G76) and fixed the lease re-keying of a swap rename (G81). Settled as G81-G84. C2 is left: a version
-deployed mid-run, a waiting instance upgraded across a renamed step, the same file uploaded on two nodes, and the
-1 M line run.
+`retryLater` (G76) and fixed the lease re-keying of a swap rename (G81). Settled as G81-G84. C2
+(`ReconciliationUpgradeGateIT`, about 100 s with the 1 M line run) passes the rest: a version deployed mid-run, one node
+at a time (the running instance stays on version 1, a new start gets version 2, a node with only version 1 is refused
+at startup while a version 2 instance runs and starts in the allow mode); an instance waiting for approval upgraded to
+version 2 across two renamed step ids (`match`, and `approval` with its timer); the same file uploaded on both nodes
+at once (one workflow, one report); and 1 000 000 lines on a pool of 12 per node with `maxConcurrent` 4 (about 56 s,
+peak 8 active connections per node). Every fault of both halves ends with the shared checks of
+`AbstractTwoNodeReconciliationIT`: completion, no chunk applied twice, exact balances, the report, no dead letter and
+no `global_order` hole (0 in every run). C2 moved E1's test seams out of its public API, made a crash wait for no
+apply to be committing, and made the registry refuse one class registered for two versions. Settled as G85-G89.
 
 - Side-by-side registration, routing by the version in `WorkflowStarted`, `start(...)` choosing the highest version
   unless one is named.

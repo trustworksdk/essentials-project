@@ -61,12 +61,12 @@ public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkAppli
     }
 
     /**
-     * @param faults where a fault test places a crash ({@link ReconciliationFaults#applied})
+     * For the fault gate (test sources), which places crashes through {@link ReconciliationFaults#applied}
      */
-    public ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
-                              EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
-                              String accountHeadTable,
-                              ReconciliationFaults faults) {
+    ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
+                       EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
+                       String accountHeadTable,
+                       ReconciliationFaults faults) {
         this.faults = requireNonNull(faults, "No faults provided");
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
@@ -101,7 +101,7 @@ public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkAppli
             account.adjust(command.cashDelta(), command.positionDeltas(), StagingCommands.reference(workflowId, command.commandNo()));
             StagingCommands.markApplied(handle, workflowId, command.commandNo(), account.eventOrderOfLastAppliedEvent().longValue());
         }
-        faults.applied(ctx.workflowId(), request.chunk());
+        faults.applied(ctx.workflowId(), request.chunk(), unitOfWorkFactory.getRequiredUnitOfWork());
         return new ChunkApplied(request.chunk(), false);
     }
 }
