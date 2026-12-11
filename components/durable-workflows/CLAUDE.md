@@ -52,6 +52,15 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   replays the mapped facts, checks each against the history with `UpgradeReplay.mismatch` (the upgrade's own check,
   keep the two on one rule) and reports `ShadowOutcome.Diverged` instead of throwing, then continues from the open
   steps. A live shadow must never write: `LiveShadowIT` fingerprints every table. Tests `LiveShadowRunTest`, `LiveShadowIT`.
+  Any existing instance can be shadowed (G110): one stopped by an engine record (terminate, diverged)
+  ends at its stop with `ShadowOutcome.Terminated`/`Diverged`, never continuing past it.
+- Signed activity tokens (G111-G113, optional): `activity.ActivityTokenKeys` (current + previous keys, key id, >= 32-byte
+  secret) and `activity.ActivityTokenSigner` (HMAC-SHA256, `MessageDigest.isEqual`). The engine holds one signer
+  (`none()` without keys) and hands it to both activity contexts, so `ctx.token()` is `wt2` when keys are set;
+  `completeActivity`/`failActivity` call `tokenSigner.verify` before anything else. Every refusal has the same message
+  (`ActivityTokenSigner.REFUSED`): never add the reason, the key id or any key material to it or to a log line.
+  `setAcceptUnsignedTokens` is the rollout's mixed mode. Phase 10's starter turns signing on by default from a property.
+  Tests `ActivityTokenSignerTest`, `ExternalActivityIT`.
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).
@@ -67,7 +76,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   event types). A new record gets a new document: run the test once with `-Dworkflow.golden.write=true`, which writes
   only missing documents.
 - `WorkflowJson.mapper()` serializes the history (class names for `Object` payloads, G28); the persistent engine compares
-  requests with `RequestEquality.json` (G4), shadow runs keep `typeNameAndEquals()`.
+  requests with `RequestEquality.json` (G4), and so does a live shadow (`fromHistory`, G114); only a shadow from an input
+  (`ShadowRun.of`) keeps `typeNameAndEquals()`.
 - Every persistent transition runs in a savepoint and locks its `wf_instance_heads` row first (G25). JDBI forgets a
   savepoint once rolled back to it: never `release` after `rollbackToSavepoint`. Queue messages are plain `Message`s,
   not `OrderedMessage`s (G26). The crash-point seams are `persistence.TransitionSeams` (package-private).

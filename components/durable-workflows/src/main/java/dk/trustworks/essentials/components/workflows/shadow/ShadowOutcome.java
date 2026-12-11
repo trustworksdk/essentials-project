@@ -30,4 +30,10 @@ public sealed interface ShadowOutcome {
     record Waiting() implements ShadowOutcome {}
 
     record Diverged(String reason) implements ShadowOutcome {}
+
+    /**
+     * A live shadow of an instance that was terminated (G110): the history replayed up to the termination, and the
+     * shadow stops there, as the instance did.
+     */
+    record Terminated(String reason) implements ShadowOutcome {}
 }

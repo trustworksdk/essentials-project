@@ -123,6 +123,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private volatile TransitionSeams                                     seams     = TransitionSeams.NONE;
     private volatile boolean                                             started;
     private final boolean                                                allowMissingVersions;
+    private final ActivityTokenSigner                                    tokenSigner;
 
     private EventLogDurableWorkflows(Builder builder) {
         this.registry = requireNonNull(builder.registry, "No registry provided");
@@ -137,6 +138,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.executor = new ActivityExecutor(builder.maxConcurrentActivities);
         this.workerId = requireNonNull(builder.workerId, "No workerId provided");
         this.allowMissingVersions = builder.allowMissingVersions;
+        this.tokenSigner = builder.activityTokenKeys == null ? ActivityTokenSigner.none()
+                                                             : ActivityTokenSigner.of(builder.activityTokenKeys, builder.acceptUnsignedTokens);
         this.backpressureDelay = requireNonNull(builder.backpressureDelay, "No backpressureDelay provided");
         this.shutdownGracePeriod = requireNonNull(builder.shutdownGracePeriod, "No shutdownGracePeriod provided");
         this.limits = TransitionLimits.of(builder.maxScheduledPerTransition, builder.maxPayloadBytes, builder.maxHistoryEvents, EventLogDurableWorkflows::jsonSize);
@@ -483,6 +486,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     @Override
     public void completeActivity(ActivityToken token, Object result) {
         requireNonNull(token, "No token provided");
+        tokenSigner.verify(token);
         limits.checkPayload("result of step '" + token.stepId() + "'", token.workflowType(), token.workflowId(), result);
         settleFromOutside(token, view -> new Outcome(new Fact.ActivityCompleted(token.stepId(), result), false));
     }
@@ -500,6 +504,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     public void failActivity(ActivityToken token, Failure failure) {
         requireNonNull(token, "No token provided");
         requireNonNull(failure, "No failure provided");
+        tokenSigner.verify(token);
         var step = token.stepId();
         settleFromOutside(token, view -> new Outcome(new Fact.ActivityFailed(step, failure),
                                                      view.scheduled(step).map(s -> ActivityAttempts.isNonRetryable(s.options().retry(), failure))
@@ -629,10 +634,6 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             throw new IllegalArgumentException(where + " has no history; there is nothing to shadow");
         }
         var view = HistoryView.of(loaded.history());
-        if (view.isStopped() && view.status() != WorkflowInstanceStatus.COMPLETED) {
-            throw new IllegalArgumentException(where + " is " + view.status() + (view.stopReason().map(r -> " (" + r + ")").orElse("")) +
-                                               "; only a running, waiting or completed instance can be shadowed");
-        }
         var definition = choose.apply(recordedType(view, type, id));
         if (!definition.type().name().equals(type)) {
             throw new IllegalArgumentException("Definition " + definition.getClass().getName() + " is of workflow type " + definition.type().name() +
@@ -743,7 +744,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 var executable = (Activity<Object, Object>) activity.activity();
                 result = executable.execute(scheduled.request(), new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(),
                                                                                                    tx.generation, run.stepId(), run.attempt(),
-                                                                                                   tx.idempotencyKey(run.workflowId(), run.stepId())));
+                                                                                                   tx.idempotencyKey(run.workflowId(), run.stepId()), tokenSigner));
                 // G49: inside the savepoint, so an oversized result rolls the activity's writes back
                 limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), result);
                 handle.release(ACTIVITY_SAVEPOINT);
@@ -772,7 +773,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var view = tx.view;
         var definition = definitionOf(name, run.workflowId(), view);
         var context = new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(), tx.generation, run.stepId(), run.attempt(),
-                                                       tx.idempotencyKey(run.workflowId(), run.stepId()));
+                                                       tx.idempotencyKey(run.workflowId(), run.stepId()), tokenSigner);
         @SuppressWarnings("unchecked")
         var executable = (Activity<Object, Object>) activity.activity();
         var outcome = rollbackOnly.run(activity.activityType(), tx.eventIdOf(scheduled), () -> executable.execute(scheduled.request(), context));
@@ -844,7 +845,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                   clock,
                                                   (attempt, leaseUntil, checkpoint) -> unitOfWorkFactory.withUnitOfWork(uow -> ActivityLeases.renew(uow.handle(), key, attempt,
                                                                                                                                                        leaseUntil, checkpoint)),
-                                                  WorkflowJson.mapper(), claim.checkpoint(), claim.idempotencyKey());
+                                                  WorkflowJson.mapper(), claim.checkpoint(), claim.idempotencyKey(), tokenSigner);
         var async = claim.activity().activity() instanceof AsyncActivity<?>;
         Object result = null;
         Exception failure = null;
@@ -1508,12 +1509,13 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
     }
 
-    private record TransactionalActivityContext(WorkflowType workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt, String idempotencyKey)
+    private record TransactionalActivityContext(WorkflowType workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt, String idempotencyKey,
+                                                ActivityTokenSigner tokenSigner)
             implements ActivityContext {
 
         @Override
         public ActivityToken token() {
-            return new ActivityToken(workflowType.name(), workflowId, generation, stepId, attempt);
+            return tokenSigner.sign(new ActivityToken(workflowType.name(), workflowId, generation, stepId, attempt));
         }
 
         @Override
@@ -1649,6 +1651,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private boolean                                                         allowMissingVersions;
         private dk.trustworks.essentials.components.eventlog.EventLog           eventLog;
         private io.micrometer.core.instrument.MeterRegistry                     meterRegistry;
+        private ActivityTokenKeys                                               activityTokenKeys;
+        private boolean                                                         acceptUnsignedTokens;
         private Duration                                                        instancesGaugeRefreshInterval = Duration.ofSeconds(30); // not MicrometerWorkflowMeters.DEFAULT_...: that would load Micrometer classes without a registry
 
         public Builder setRegistry(WorkflowRegistry registry) {
@@ -1871,6 +1875,32 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
          */
         public Builder setInstancesGaugeRefreshInterval(Duration instancesGaugeRefreshInterval) {
             this.instancesGaugeRefreshInterval = requireNonNull(instancesGaugeRefreshInterval, "No instancesGaugeRefreshInterval provided");
+            return this;
+        }
+
+        /**
+         * Decision G111: sign activity tokens. With keys, {@code ActivityContext.token()} returns a signed {@code wt2}
+         * token (HMAC-SHA256 under the current key) and {@code completeActivity}/{@code failActivity} accept only a
+         * token whose signature verifies under the current key or one of the previous keys; anything else is an
+         * {@code IllegalArgumentException} that says only that the token was refused, and nothing is recorded.
+         * {@code null} (default) signs nothing and accepts unsigned {@code wt1} tokens, as before. The Spring Boot
+         * starter turns signing on by default from a property.
+         *
+         * @param activityTokenKeys the current key and any previous keys still verifying tokens signed before a rotation
+         */
+        public Builder setActivityTokenKeys(ActivityTokenKeys activityTokenKeys) {
+            this.activityTokenKeys = activityTokenKeys;
+            return this;
+        }
+
+        /**
+         * Decision G112, mixed mode: with {@link #setActivityTokenKeys keys} configured, also accept unsigned
+         * ({@code wt1}) tokens, so signing can be rolled out while tokens handed out before it are still in flight; a
+         * signed token must still verify. New tokens are signed either way. Default false; without keys it has no
+         * effect (every token is accepted).
+         */
+        public Builder setAcceptUnsignedTokens(boolean acceptUnsignedTokens) {
+            this.acceptUnsignedTokens = acceptUnsignedTokens;
             return this;
         }
 

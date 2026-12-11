@@ -212,4 +212,83 @@ class LiveShadowRunTest {
         assertThatThrownBy(() -> ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, other)).isInstanceOf(IllegalArgumentException.class)
                                                                                             .hasMessageContaining("Other");
     }
+
+    @Test
+    void a_terminated_or_diverged_instance_replays_up_to_its_stop_and_goes_no_further() {
+        var waiting = history(waitingOrder());
+        var stopAt = T0.plusSeconds(5);
+        var cases = Map.<HistoryEvent, ShadowOutcome>of(new WorkflowTerminated("operator", stopAt), new ShadowOutcome.Terminated("operator"),
+                                                        new WorkflowDiverged("decide changed", stopAt), new ShadowOutcome.Diverged("decide changed"));
+        cases.forEach((stop, expected) -> {
+            var history = new ArrayList<>(waiting);
+            history.add(stop);
+
+            var result = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history)
+                                  .stub(SubmitToExchange.class, r -> {
+                                      throw new IllegalStateException("a stopped instance's open step must not be resolved");
+                                  })
+                                  .run();
+
+            assertThat(result.outcome()).as(stop.toString()).isEqualTo(expected);
+            assertThat(result.replayed()).isEqualTo(2).isEqualTo(result.trace().size());
+            assertThat(result.unstubbed()).isEmpty();
+        });
+    }
+
+    /** A request with no value-based equals: equal only by JSON, as the engine compares requests (G4) */
+    public static final class Ping {
+        public String target;
+
+        public Ping() {
+        }
+
+        Ping(String target) {
+            this.target = target;
+        }
+    }
+
+    /** Schedules 'ping' with a fresh {@link Ping} on start, and again (the same step id) on every signal */
+    static final class Pinger implements WorkflowDefinition<String, String> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("Pinger", 1);
+        }
+
+        @Override
+        public String initialState(String input) {
+            return input;
+        }
+
+        @Override
+        public String evolve(String state, Fact fact, Instant at) {
+            return state;
+        }
+
+        @Override
+        public List<Effect> decide(String state, Fact fact, Instant at) {
+            return switch (fact) {
+                case Fact.Started s -> List.of(new Effect.ScheduleActivity(StepId.of("ping"), new Ping(state), ActivityOptions.defaults()));
+                case Fact.SignalReceived s -> List.of(new Effect.ScheduleActivity(StepId.of("ping"), new Ping(state), ActivityOptions.defaults()));
+                case Fact.ActivityCompleted c -> List.of(new Effect.Complete("pinged " + state));
+                default -> List.of();
+            };
+        }
+    }
+
+    @Test
+    void requests_are_compared_with_the_engine_equality_not_equals() {
+        var pinger = new Pinger();
+        var id = WorkflowId.of("p-1");
+        var loop = new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(),
+                                      RequestEquality.json(dk.trustworks.essentials.components.workflows.persistence.WorkflowJson.mapper()));
+        loop.start(pinger, id, "host-a", T0);
+        loop.transition(pinger, id, new Fact.SignalReceived("again"), T0.plusSeconds(1));
+        var history = loop.store().load(WorkflowName.of("Pinger"), id);
+        assertThat(new Ping("host-a")).isNotEqualTo(new Ping("host-a"));
+
+        var result = ShadowRun.fromHistory(pinger, id, 0, history).stub(Ping.class, p -> "pong").run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("pinged host-a"));
+        assertThat(result.replayed()).isEqualTo(2);
+    }
 }

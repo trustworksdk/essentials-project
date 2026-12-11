@@ -19,7 +19,7 @@ package dk.trustworks.essentials.components.workflows.shadow;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
-import dk.trustworks.essentials.components.workflows.persistence.WorkflowSnapshots;
+import dk.trustworks.essentials.components.workflows.persistence.*;
 
 import java.time.*;
 import java.util.*;
@@ -48,6 +48,11 @@ final class DefaultShadowRun implements ShadowRun {
     private       boolean                                          startGiven;
     /** From a live instance: the generation's history as stored; null for a run from an input */
     private final List<HistoryEvent>                               seed;
+    /**
+     * Decision G114: the replay compares requests the way the persistent engine and an upgrade do ({@code RequestEquality.json}
+     * over the history mapper), so a shadow never reports a divergence an upgrade would not
+     */
+    private static final RequestEquality                           ENGINE_EQUALITY = RequestEquality.json(WorkflowJson.mapper());
     private final int                                              generation;
 
     DefaultShadowRun(WorkflowDefinition<?, ?> definition) {
@@ -158,7 +163,10 @@ final class DefaultShadowRun implements ShadowRun {
      * One run's mutable state, so a configured {@link ShadowRun} can be run more than once.
      */
     private final class Execution {
-        private       TransitionLoop             loop      = TransitionLoop.inMemory().generation(generation);
+        // a live shadow (G114) runs its loop, the double run included, with the engine's request equality
+        private       TransitionLoop             loop      = (seed == null ? TransitionLoop.inMemory()
+                                                                            : new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), ENGINE_EQUALITY,
+                                                                                                 DeterminismVerification.always())).generation(generation);
         private       HistorySnapshot            snapshot;
         private final List<TraceEntry>           trace     = new ArrayList<>();
         private final List<StepId>               unstubbed = new ArrayList<>();
@@ -176,6 +184,12 @@ final class DefaultShadowRun implements ShadowRun {
                 replay();
                 if (divergence != null || view.isStopped()) {
                     return result();
+                }
+                var recorded = HistoryView.of(seed);
+                if (recorded.isStopped()) {
+                    // G110: stopped by an engine record (terminate, a divergence), not by a
+                    // replayed fact; the shadow ends where the history ends and never continues past the stop
+                    return stoppedAsRecorded(recorded);
                 }
                 view.openSteps().forEach(toRun::add);
             } else {
@@ -261,7 +275,7 @@ final class DefaultShadowRun implements ShadowRun {
                     return;
                 }
                 replayed++;
-                divergence = UpgradeReplay.mismatch(mapped, i, result, RequestEquality.typeNameAndEquals(), version);
+                divergence = UpgradeReplay.mismatch(mapped, i, result, ENGINE_EQUALITY, version);
                 if (divergence == null && TransitionLoop.continuedAsNew(result).isPresent()) {
                     divergence = version + " continues as new after " + UpgradeReplay.describe(fact) + ", which the history does not";
                 }
@@ -309,6 +323,18 @@ final class DefaultShadowRun implements ShadowRun {
                   .filter(ActivityScheduled.class::isInstance)
                   .map(ActivityScheduled.class::cast)
                   .forEach(toRun::add);
+        }
+
+        private ShadowRunResult stoppedAsRecorded(HistoryView recorded) {
+            var reason = recorded.stopReason().orElse(null);
+            ShadowOutcome outcome = switch (recorded.status()) {
+                case COMPLETED -> new ShadowOutcome.Completed(recorded.result().orElse(null));
+                case FAILED -> new ShadowOutcome.Failed(reason);
+                case DIVERGED -> new ShadowOutcome.Diverged(reason);
+                case TERMINATED -> new ShadowOutcome.Terminated(reason);
+                default -> new ShadowOutcome.Waiting();
+            };
+            return new ShadowRunResult(outcome, trace, unstubbed, loop.state(definition, id).orElse(null), replayed);
         }
 
         private ShadowRunResult result() {

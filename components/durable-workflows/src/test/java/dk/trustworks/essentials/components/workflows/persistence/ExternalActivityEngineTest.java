@@ -243,7 +243,8 @@ class ExternalActivityEngineTest {
 
     private static ExternalActivityContext context(Clock clock, ExternalActivityContext.LeaseRenewal renewal, String checkpoint) {
         return new ExternalActivityContext(WorkflowType.of("X", 1), WorkflowId.of("w-1"), 3, STEP, 2, Duration.ofSeconds(30), clock, renewal,
-                                           WorkflowJson.mapper(), checkpoint, ExternalActivityContext.idempotencyKey(WorkflowId.of("w-1"), STEP));
+                                           WorkflowJson.mapper(), checkpoint, ExternalActivityContext.idempotencyKey(WorkflowId.of("w-1"), STEP),
+                                           dk.trustworks.essentials.components.workflows.activity.ActivityTokenSigner.none());
     }
 
     private static void await(java.util.function.BooleanSupplier condition) throws InterruptedException {

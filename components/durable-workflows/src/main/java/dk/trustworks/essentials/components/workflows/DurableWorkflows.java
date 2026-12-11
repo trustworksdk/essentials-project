@@ -128,10 +128,10 @@ public interface DurableWorkflows {
      * current generation is read once, read-only (no lock is taken, nothing is appended or enqueued, the unit of work
      * it reads in writes nothing), and replayed through its recorded upgrades, so completed steps replay their recorded
      * results; the run then continues in memory with the given stubs, signals and virtual time. Activities never run.
-     * A completed instance can be shadowed: it replays to its result.
+     * Any existing instance can be shadowed (G110): a completed one replays to its result; one that failed, was
+     * terminated or diverged replays up to its stop and ends there with the recorded outcome.
      *
-     * @throws IllegalArgumentException when the instance does not exist, has stopped other than by completing (failed,
-     *                                  terminated, diverged), or runs a version that is not registered here
+     * @throws IllegalArgumentException when the instance does not exist, or runs a version that is not registered here
      */
     ShadowRun shadow(WorkflowName type, WorkflowId id);
 

@@ -57,6 +57,7 @@ final class ExternalActivityContext implements ActivityContext {
     private final LeaseRenewal renewal;
     private final ObjectMapper mapper;
     private final String       idempotencyKey;
+    private final ActivityTokenSigner tokenSigner;
 
     private String  latestCheckpoint;
     private String  pendingCheckpoint;
@@ -68,7 +69,9 @@ final class ExternalActivityContext implements ActivityContext {
      * @param idempotencyKey    the step's key, built from its original id (an upgrade may have renamed the step since)
      */
     ExternalActivityContext(WorkflowType workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt, Duration leaseDuration,
-                            Clock clock, LeaseRenewal renewal, ObjectMapper mapper, String claimedCheckpoint, String idempotencyKey) {
+                            Clock clock, LeaseRenewal renewal, ObjectMapper mapper, String claimedCheckpoint, String idempotencyKey,
+                            ActivityTokenSigner tokenSigner) {
+        this.tokenSigner = requireNonNull(tokenSigner, "No tokenSigner provided");
         this.idempotencyKey = requireNonNull(idempotencyKey, "No idempotencyKey provided");
         this.workflowType = requireNonNull(workflowType, "No workflowType provided");
         this.workflowId = requireNonNull(workflowId, "No workflowId provided");
@@ -118,7 +121,7 @@ final class ExternalActivityContext implements ActivityContext {
 
     @Override
     public ActivityToken token() {
-        return new ActivityToken(workflowType.name(), workflowId, generation, stepId, attempt);
+        return tokenSigner.sign(new ActivityToken(workflowType.name(), workflowId, generation, stepId, attempt));
     }
 
     @Override

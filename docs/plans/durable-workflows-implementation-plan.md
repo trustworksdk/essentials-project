@@ -385,6 +385,10 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   with dependencies), `@WorkflowActivity` beans, queue consumers, the instances view and the schema contributor with
   `properties.getSchema().getMode().schemaOwnership()`; `essentials.workflows.*` properties. Check that
   `spring-configuration-metadata.json` is generated (`-proc:full`).
+- Activity token signing on by default (design G111): an `essentials.workflows.activity-tokens.*` property holds the
+  current key and the previous keys (base64 secrets, from a secret store, never logged); the starter calls
+  `setActivityTokenKeys` and refuses to start without a key unless signing is switched off explicitly; a property maps
+  onto `setAcceptUnsignedTokens` for the rollout.
 - Move E1 onto the starter.
 - `LLM/LLM-durable-workflows.md`, the remaining ESS trap entries (at least once for external activities, the hidden
   side effect in `run`, swallowed suspension), the plugin's references regenerated, a new `plugin.json` version.

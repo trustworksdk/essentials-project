@@ -35,21 +35,30 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * must not be taken by generation n+1. A token of an older generation is recorded as ignored in that generation's
  * history; a stale attempt follows the attempt fencing of G37.
  * <p>
- * The string form is {@code wt1.<type>.<workflowId>.<generation>.<stepId>.<attempt>}, with the type name, workflow id
- * and step id in unpadded URL-safe Base64 (RFC 4648 section 5) of their UTF-8 bytes, so it needs no escaping in a URL
- * path or query. Treat it as opaque: it is not signed, so a webhook that is reachable from outside must authenticate
- * its caller itself.
+ * Two string forms, both URL-safe (no escaping in a URL path or query), with the type name, workflow id and step id in
+ * unpadded URL-safe Base64 (RFC 4648 section 5) of their UTF-8 bytes:
+ * <ul>
+ *     <li>unsigned: {@code wt1.<type>.<workflowId>.<generation>.<stepId>.<attempt>}, when the engine has no
+ *     {@link ActivityTokenKeys};</li>
+ *     <li>signed (G111): {@code wt2.<keyId>.<type>.<workflowId>.<generation>.<stepId>.<attempt>.<mac>}, where
+ *     {@code mac} is the Base64url HMAC-SHA256 of everything before its dot, made by {@link ActivityTokenSigner} with
+ *     the key {@code keyId} names. An engine with keys accepts only a signed token whose MAC verifies.</li>
+ * </ul>
+ * Treat either as opaque. The ids are usually guessable business keys: an unsigned token can be forged by anyone who
+ * can reach the webhook, so a webhook that is reachable from outside should authenticate its caller in any case.
  *
  * @param workflowType the workflow's type name
  * @param workflowId   the instance's id
  * @param generation   the instance's generation the attempt belongs to, 0 for the instance's first
  * @param stepId       the step's id
  * @param attempt      the attempt number, starting at 1
+ * @param signature    the signature of a signed token; {@code null} for an unsigned one (see {@link #isSigned()})
  */
-public record ActivityToken(WorkflowName workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt) {
-    private static final String         PREFIX  = "wt1";
-    private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
-    private static final Base64.Decoder DECODER = Base64.getUrlDecoder();
+public record ActivityToken(WorkflowName workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt, Signature signature) {
+    static final         String         UNSIGNED_PREFIX = "wt1";
+    static final         String         SIGNED_PREFIX   = "wt2";
+    private static final Base64.Encoder ENCODER         = Base64.getUrlEncoder().withoutPadding();
+    private static final Base64.Decoder DECODER         = Base64.getUrlDecoder();
 
     public ActivityToken {
         requireNonNull(workflowType, "No workflowType provided");
@@ -64,31 +73,87 @@ public record ActivityToken(WorkflowName workflowType, WorkflowId workflowId, in
     }
 
     /**
-     * Reads a token from its {@link #toString()} form.
+     * An unsigned token.
+     */
+    public ActivityToken(WorkflowName workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt) {
+        this(workflowType, workflowId, generation, stepId, attempt, null);
+    }
+
+    /**
+     * The key id and MAC of a signed token. Neither is secret: both are part of the token's string form.
+     *
+     * @param keyId the id of the {@link ActivityTokenKeys.Key} the token was signed with
+     * @param mac   the HMAC-SHA256, unpadded URL-safe Base64
+     */
+    public record Signature(String keyId, String mac) {
+        public Signature {
+            requireNonNull(keyId, "No keyId provided");
+            requireNonNull(mac, "No mac provided");
+            if (keyId.isEmpty() || mac.isEmpty() || keyId.indexOf('.') >= 0 || mac.indexOf('.') >= 0) {
+                throw new IllegalArgumentException("A signature's key id and mac are non-empty and contain no '.'");
+            }
+        }
+    }
+
+    /**
+     * @return true when the token carries a signature ({@code wt2})
+     */
+    public boolean isSigned() {
+        return signature != null;
+    }
+
+    /**
+     * @return the same token without its signature
+     */
+    public ActivityToken unsigned() {
+        return signature == null ? this : new ActivityToken(workflowType, workflowId, generation, stepId, attempt);
+    }
+
+    /**
+     * Reads a token from its {@link #toString()} form, signed or not. It does not verify a signature: that is the
+     * engine's ({@link ActivityTokenSigner#verify}).
      *
      * @throws IllegalArgumentException when {@code token} is not one
      */
     public static ActivityToken parse(String token) {
         requireNonNull(token, "No token provided");
         var parts = token.split("\\.", -1);
-        if (parts.length != 6 || !PREFIX.equals(parts[0])) {
+        var signed = parts.length == 8 && SIGNED_PREFIX.equals(parts[0]);
+        if (!signed && !(parts.length == 6 && UNSIGNED_PREFIX.equals(parts[0]))) {
             throw new IllegalArgumentException("Not an activity token: '" + token + "'");
         }
+        var at = signed ? 2 : 1;
         try {
-            return new ActivityToken(WorkflowName.of(decode(parts[1])), WorkflowId.of(decode(parts[2])), Integer.parseInt(parts[3]),
-                                     StepId.of(decode(parts[4])), Integer.parseInt(parts[5]));
+            Signature signature = null;
+            if (signed) {
+                DECODER.decode(parts[7]); // well-formed Base64url
+                signature = new Signature(parts[1], parts[7]);
+            }
+            return new ActivityToken(WorkflowName.of(decode(parts[at])), WorkflowId.of(decode(parts[at + 1])), Integer.parseInt(parts[at + 2]),
+                                     StepId.of(decode(parts[at + 3])), Integer.parseInt(parts[at + 4]), signature);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Not an activity token: '" + token + "': " + e.getMessage(), e);
         }
     }
 
     /**
-     * @return the URL-safe string form that {@link #parse(String)} reads
+     * @return the URL-safe string form that {@link #parse(String)} reads: {@code wt2.<keyId>.<fields>.<mac>} when
+     * signed, {@code wt1.<fields>} otherwise
      */
     @Override
     public String toString() {
-        return PREFIX + "." + encode(workflowType.toString()) + "." + encode(workflowId.toString()) + "." + generation + "." +
-               encode(stepId.toString()) + "." + attempt;
+        return signature == null ? UNSIGNED_PREFIX + "." + fields() : signedContent(signature.keyId()) + "." + signature.mac();
+    }
+
+    /**
+     * @return what the MAC is computed over: {@code wt2.<keyId>.<fields>}
+     */
+    String signedContent(String keyId) {
+        return SIGNED_PREFIX + "." + keyId + "." + fields();
+    }
+
+    private String fields() {
+        return encode(workflowType.toString()) + "." + encode(workflowId.toString()) + "." + generation + "." + encode(stepId.toString()) + "." + attempt;
     }
 
     private static String encode(String value) {

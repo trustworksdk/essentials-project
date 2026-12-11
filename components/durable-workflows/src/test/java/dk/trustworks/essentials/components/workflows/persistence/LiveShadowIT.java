@@ -163,6 +163,20 @@ class LiveShadowIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void a_terminated_order_is_shadowed_read_only_up_to_its_termination() {
+        var id = waitingOrder();
+        workflows.terminate(ORDER_LIFECYCLE, id, "operator");
+        awaitStatus(ORDER_LIFECYCLE, id, WorkflowInstanceStatus.TERMINATED);
+        var before = settledDatabase();
+
+        var result = workflows.shadow(ORDER_LIFECYCLE, id).run();
+
+        assertThat(result.outcome()).isInstanceOf(ShadowOutcome.Terminated.class);
+        assertThat(result.replayed()).isEqualTo(result.trace().size());
+        assertThat(database()).isEqualTo(before);
+    }
+
+    @Test
     void an_unknown_instance_is_refused() {
         startWorkflows(TradingActivities.register(new WorkflowRegistry().register(new OrderLifecycle())));
 

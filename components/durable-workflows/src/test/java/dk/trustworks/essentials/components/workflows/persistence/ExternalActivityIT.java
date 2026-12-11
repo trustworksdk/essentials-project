@@ -333,6 +333,34 @@ class ExternalActivityIT extends AbstractWorkflowIT {
     // ------------------------------------------------------------------------------------------------ asynchronous
 
     @Test
+    void with_signing_keys_a_signed_token_completes_and_a_forged_unsigned_token_is_refused() throws Exception {
+        var secret = new byte[32];
+        new java.security.SecureRandom().nextBytes(secret);
+        var keys = dk.trustworks.essentials.components.workflows.activity.ActivityTokenKeys.of(
+                dk.trustworks.essentials.components.workflows.activity.ActivityTokenKeys.Key.of("k1", secret));
+        startWorkflows(ExternalFlow.registry(), b -> b.setActivityTokenKeys(keys));
+        var tokens = new LinkedBlockingQueue<String>();
+        var id = startAsync(new Input(newKey("signed"), true, 60_000, 60_000, 3), (request, ctx) -> tokens.add(ctx.token().toString()));
+        var handedOut = tokens.poll(WAIT.toSeconds(), TimeUnit.SECONDS);
+        assertThat(handedOut).startsWith("wt2.k1.");
+        awaitHistory(id, has(ActivityStarted.class, 1));
+        var size = history(NAME, id).size();
+
+        // the guessable fields, right: the business key, generation 0, the step and attempt 1, but no signature
+        var forged = ActivityToken.parse(new ActivityToken(NAME, id, 0, STEP, 1).toString());
+        assertThatThrownBy(() -> workflows.completeActivity(forged, "forged")).isInstanceOf(IllegalArgumentException.class)
+                                                                             .hasMessage(dk.trustworks.essentials.components.workflows.activity.ActivityTokenSigner.REFUSED);
+        assertThatThrownBy(() -> workflows.failActivity(forged, Failure.of(new IllegalStateException("forged"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(history(NAME, id)).hasSize(size);
+        assertThat(workflows.status(NAME, id).orElseThrow().status()).isNotEqualTo(WorkflowInstanceStatus.COMPLETED);
+
+        workflows.completeActivity(ActivityToken.parse(handedOut), "paid");
+        assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
+        assertThat(HistoryView.of(history(NAME, id)).result()).contains("paid");
+    }
+
+    @Test
     void an_async_activity_completes_from_outside_and_stale_or_late_results_are_ignored() throws Exception {
         startWorkflows(ExternalFlow.registry());
         var begun = new LinkedBlockingQueue<Integer>();
