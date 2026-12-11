@@ -117,7 +117,12 @@ public abstract class DurableQueuesLoadIT<DURABLE_QUEUES extends DurableQueues, 
         });
         System.out.println(msg("Queueing {} messages took {}", count, stopwatch.stop()));
 
-        assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isEqualTo(count);
+        // The consumer runs while the messages are queued, so it may already have handled (and deleted) some by the
+        // time we count. The handler counts before the message is acknowledged and deleted, so reading the handled
+        // count after the queued count bounds what can have been deleted in between
+        var queued  = durableQueues.getTotalMessagesQueuedFor(queueName);
+        var handled = msgHandler.messagesReceived.get();
+        assertThat(queued).isBetween(count - handled, (long) count);
         var nextMessages = durableQueues.queryForMessagesSoonReadyForDelivery(queueName,
                                                                               now,
                                                                               10);

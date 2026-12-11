@@ -79,10 +79,17 @@ class PostgresqlFencedLockSpreadingIT {
     @Test
     void without_spreading_the_instance_that_asks_first_takes_every_free_lock() {
         startManagers(false);
-        managers.forEach(this::acquireAllLocksAsync);
-
+        // node1 takes every lock before the others ask. Asking at the same moment is not "first": each manager's first
+        // acquire attempts run at once on its own pool, so node2's attempts race node1's for whichever locks node1 has not
+        // reached yet (seen on CI: 23/7)
+        acquireAllLocksAsync(managers.getFirst());
         Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> holders.size() == LOCKS);
-        assertThat(locksHeldBy()).as("locks held per instance").containsEntry("node1", LOCKS);
+        managers.subList(1, managers.size()).forEach(this::acquireAllLocksAsync);
+
+        // Without spreading a held lock is never handed over: node2 and node3 ask on every confirmation tick and get none
+        Awaitility.await().during(LOCK_CONFIRMATION_INTERVAL.multipliedBy(4)).atMost(Duration.ofSeconds(10))
+                  .until(() -> locksHeldBy().equals(Map.of("node1", LOCKS)));
+        assertThat(locksHeldBy()).as("locks held per instance").containsExactly(Map.entry("node1", LOCKS));
     }
 
     @Test

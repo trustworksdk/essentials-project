@@ -53,7 +53,7 @@ Cross-cutting infrastructure abstractions: transactions, distributed locking, du
 | `PatternMatchingMessageHandler` | Reflective message dispatch by payload type (used by Inbox/Outbox consumers) |
 | `MultiTableChangeListener` | Single poll thread for multiple PG LISTEN/NOTIFY channels; fan-out via `EventBus`. Built by `MultiTableChangeListenerBuilder` (`builder()`, 0.60.1 - home for every new option; 5-arg ctor kept, delegates to it). `ChannelDeduplicationPolicy` = which channels get de-duplicated |
 | `ListenNotify` | Low-level helper for wiring PG triggers + NOTIFY; installs trigger functions |
-| `PostgresqlNotificationDrain` | Takes LISTEN notifications off a dedicated pgjdbc connection without pgjdbc holding them back under a dense stream. `open(Connection)` = `PINNED_PEEK`, `openQueryPoll` = `QUERY_POLL`; `next(timeoutMillis)`; `close()` unpins. Used by the shard-owned `ShardWakeupListener` |
+| `PostgresqlNotificationDrain` | Takes LISTEN notifications off a dedicated pgjdbc connection without pgjdbc holding them back under a dense stream. `open(Connection)` = `PINNED_PEEK`, `openQueryPoll` = `QUERY_POLL`; `next(timeoutMillis)`; `close()` unpins. Used by the event-log `WakeListener` and the shard-owned `ShardWakeupListener` |
 | `TTLManager` | SPI for registering TTL delete jobs; backed by `EssentialsScheduler` |
 | `EssentialsScheduler` | Thin scheduler abstraction over `pg_cron` or `ScheduledExecutorService` |
 | `DefaultLifecycleManager` | Spring `SmartLifecycle` — discovers and starts/stops all `Lifecycle` beans |
