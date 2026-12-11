@@ -287,6 +287,18 @@ apply, and a second instance taking over. Rolled-back real applies can still lea
 - This comes before versioning because the missing-version startup check and "count running instances per version"
   both read this view.
 
+**Status: done 2026-12-11.** Part A built `wf_instances` and `WorkflowInstancesView` (a `ViewProjection` per `wf_<name>`
+type, not an `EventLogViewProcessor`), the shared status derivation, `DurableWorkflowsQueries` and
+`WorkflowInstanceFilter`, with `HistoryViewStatusTest` and `WorkflowInstancesViewIT`. Part B added the four meters
+(`MicrometerWorkflowMeters`, installed by `Builder.setMeterRegistry`; the instances gauge refreshed on a schedule), the
+business key (`StartOptions`, recorded in `WorkflowStarted`), the `VERSION_MISSING` read-time overlay and the `~` rule for
+`WorkflowId`. Settled as G59-G69 in the design document's "Settled in phase 6" table. Deferred:
+
+- `CANCELLING` is only unit-tested (`HistoryViewStatusTest`): `TestFlow` fails at once on a cancel, so no IT sees the
+  view row in that status.
+- The view reloads an instance's whole history (up to the delivered event order) for every page that touches it, which
+  is O(history) per page. Fine for histories bounded by phase 8; re-check it in the phase 11 performance gate.
+
 ## Phase 7: versioning, upgrades, divergence
 
 - Side-by-side registration, routing by the version in `WorkflowStarted`, `start(...)` choosing the highest version

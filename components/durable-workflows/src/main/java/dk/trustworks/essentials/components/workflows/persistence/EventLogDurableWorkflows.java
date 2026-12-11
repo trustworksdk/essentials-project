@@ -114,6 +114,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final WorkflowInstancesView                                  instancesView;
     private final DurableWorkflowsQueries                                queries;
     private final ClaimCallback                                          claimCallback = new ClaimCallback();
+    private final MetersCallback                                         metersCallback = new MetersCallback();
+    private final WorkflowMetrics                                        metrics;
     private final Map<WorkflowName, DurableQueueConsumer>                consumers = new ConcurrentHashMap<>();
     private volatile TransitionSeams                                     seams     = TransitionSeams.NONE;
     private volatile boolean                                             started;
@@ -140,7 +142,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         if (requireNonNull(builder.schemaOwnership, "No schemaOwnership provided") == SchemaOwnership.COMPONENT) {
             PostgresqlCreateSchemaApplier.applyOwnSchema(unitOfWorkFactory, new DurableWorkflowsSchemaContributor());
         }
-        this.queries = new DurableWorkflowsQueries(unitOfWorkFactory);
+        this.queries = new DurableWorkflowsQueries(unitOfWorkFactory, registry);
+        this.metrics = builder.meterRegistry == null
+                       ? WorkflowMetrics.NONE
+                       : new MicrometerWorkflowMeters(builder.meterRegistry, queries::countPerVersionAndStatus,
+                                                      requireNonNull(builder.instancesGaugeRefreshInterval, "No instancesGaugeRefreshInterval provided"));
         if (builder.instancesView) {
             var eventLog = builder.eventLog != null ? builder.eventLog
                                                     : builder.eventStore instanceof EventLogEventStore eventLogEventStore ? eventLogEventStore.eventLog() : null;
@@ -219,6 +225,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         if (instancesView != null) {
             instancesView.start(registry.types().stream().map(WorkflowType::name).distinct().toList());
         }
+        metrics.start();
         started = true;
         log.info("Started durable workflows for {}", consumers.keySet());
     }
@@ -230,6 +237,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      */
     @Override
     public synchronized void stop() {
+        metrics.stop();
         if (instancesView != null) {
             instancesView.stop();
         }
@@ -257,23 +265,25 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     // ------------------------------------------------------------------------------------------------ API
 
     @Override
-    public WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input) {
+    public WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input, StartOptions options) {
+        requireNonNull(options, "No options provided");
         var latest = latestDefinition(definition);
-        return startTransition(latest.type(), id, input);
+        return startTransition(latest.type(), id, input, options);
     }
 
     @Override
-    public WorkflowType start(WorkflowType type, WorkflowId id, Object input) {
+    public WorkflowType start(WorkflowType type, WorkflowId id, Object input, StartOptions options) {
         requireNonNull(type, "No type provided");
+        requireNonNull(options, "No options provided");
         registry.definition(type).orElseThrow(() -> new IllegalArgumentException("Workflow type " + type.name() + " version " + type.version() + " is not registered"));
-        return startTransition(type, id, input);
+        return startTransition(type, id, input, options);
     }
 
     /**
      * {@code start} is idempotent by id and input (decision G3): the head row is inserted, and when it already exists
-     * the recorded input is compared as JSON (G4) with the given one.
+     * the recorded input is compared as JSON (G4) with the given one, and a given business key with the recorded one.
      */
-    private WorkflowType startTransition(WorkflowType type, WorkflowId id, Object input) {
+    private WorkflowType startTransition(WorkflowType type, WorkflowId id, Object input, StartOptions options) {
         requireNonNull(id, "No id provided");
         var definition = registry.definition(type)
                                  .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + type.name() + "' version " + type.version() +
@@ -288,9 +298,13 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with a different input: " +
                                                     started.input() + ", not " + input);
                 }
+                if (options.businessKey() != null && !options.businessKey().equals(started.businessKey())) {
+                    throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with business key " +
+                                                    started.businessKey() + ", not " + options.businessKey());
+                }
                 return started.type();
             }
-            var result = loop.transition(definition, id, new Fact.Started(input), tx.at, tx.history);
+            var result = loop.transition(definition, id, new Fact.Started(input), tx.at, tx.history, options.businessKey());
             tx.appended(result);
             return type;
         }));
@@ -498,11 +512,12 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             seams.reached(TransitionSeams.Point.ACTIVITY_EXECUTED);
             if (failure == null) {
                 tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), result), tx.at, tx.history));
+                tx.attempt(name, scheduled, MicrometerWorkflowMeters.ATTEMPT_COMPLETED);
                 return;
             }
             log.debug("Step '{}' of {}/{} failed at attempt {}: {}", run.stepId(), name, run.workflowId(), run.attempt(), failure.toString());
             recordAttemptFailure(name, run.workflowId(), tx, definition, scheduled, run.attempt(), Failure.of(failure),
-                                 ActivityAttempts.isNonRetryable(scheduled.options().retry(), failure), null, null);
+                                 ActivityAttempts.isNonRetryable(scheduled.options().retry(), failure), null, null, false);
         });
     }
 
@@ -530,11 +545,12 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
             if (recordedFailure == null) {
                 tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), outcome.result()), tx.at, tx.history));
+                tx.attempt(name, scheduled, MicrometerWorkflowMeters.ATTEMPT_COMPLETED);
                 return;
             }
             log.debug("Rollback-only step '{}' of {}/{} failed at attempt {}: {}", run.stepId(), name, run.workflowId(), run.attempt(), recordedFailure.toString());
             recordAttemptFailure(name, run.workflowId(), tx, definition, scheduled, run.attempt(), Failure.of(recordedFailure),
-                                 ActivityAttempts.isNonRetryable(scheduled.options().retry(), recordedFailure), null, null);
+                                 ActivityAttempts.isNonRetryable(scheduled.options().retry(), recordedFailure), null, null, false);
         });
     }
 
@@ -617,6 +633,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                       : new Outcome(new Fact.ActivityFailed(key.step(), Failure.of(failure)), ActivityAttempts.isNonRetryable(retry, failure));
         if (failure != null) {
             log.debug("Step '{}' of {}/{} failed at attempt {}: {}", key.step(), key.type(), key.workflowId(), claim.attempt(), failure.toString());
+            if (failure instanceof dk.trustworks.essentials.components.workflows.activity.ActivityLeaseLostException) {
+                // the outcome is then recorded as ignored (the attempt is fenced), so this is the attempt's only count
+                metrics.activityAttempt(key.type(), String.valueOf(claim.scheduled().activityType()), MicrometerWorkflowMeters.ATTEMPT_LEASE_LOST);
+            }
         }
         complete(claim, outcome, context.pendingCheckpoint());
     }
@@ -673,15 +693,17 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             log.debug("Ignoring the outcome of {}/{} step '{}': {}", name, id, step, stale.get());
             historyStore.append(name, id, tx.history.size(), List.of(new FactIgnored(outcome.fact(), stale.get(), tx.at)));
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+            tx.outcome = MicrometerWorkflowMeters.TRANSITION_IGNORED;
             return;
         }
         var scheduled = scheduledStep(view, name, id, step);
         CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
             if (outcome.fact() instanceof Fact.ActivityFailed failed) {
                 recordAttemptFailure(name, id, tx, definition, scheduled, attempt, failed.failure(), outcome.nonRetryable(),
-                                     new ActivityLeases.Key(name, id, tx.generation, step), pendingCheckpoint);
+                                     new ActivityLeases.Key(name, id, tx.generation, step), pendingCheckpoint, false);
             } else {
                 tx.appended(loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
+                tx.attempt(name, scheduled, MicrometerWorkflowMeters.ATTEMPT_COMPLETED);
             }
         });
     }
@@ -693,17 +715,20 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * so the attempt's next heartbeat fails, and keeps {@code pendingCheckpoint}.
      */
     private void recordAttemptFailure(WorkflowName name, WorkflowId id, Tx tx, WorkflowDefinition<?, ?> definition, ActivityScheduled scheduled, int attempt,
-                                      Failure failure, boolean nonRetryable, ActivityLeases.Key lease, String pendingCheckpoint) {
+                                      Failure failure, boolean nonRetryable, ActivityLeases.Key lease, String pendingCheckpoint, boolean timedOut) {
         var retry = scheduled.options().retry();
         if (nonRetryable || attempt >= retry.maxAttempts()) {
             // the lease row goes with the closed step, in transition()
             tx.appended(loop.transition(definition, id, new Fact.ActivityFailed(scheduled.step(), failure), tx.at, tx.history));
+            tx.attempt(name, scheduled, timedOut ? MicrometerWorkflowMeters.ATTEMPT_TIMED_OUT : MicrometerWorkflowMeters.ATTEMPT_FAILED);
             return;
         }
         var delay = backoff(retry, attempt);
         var attemptFailed = new ActivityAttemptFailed(scheduled.step(), attempt, failure, tx.at.plus(delay), tx.at);
         historyStore.append(name, id, tx.history.size(), List.of(attemptFailed));
         seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+        tx.outcome = MicrometerWorkflowMeters.TRANSITION_APPLIED;
+        tx.attempt(name, scheduled, timedOut ? MicrometerWorkflowMeters.ATTEMPT_TIMED_OUT : MicrometerWorkflowMeters.ATTEMPT_RETRIED);
         if (lease != null) {
             ActivityLeases.fence(unitOfWorkFactory.getRequiredUnitOfWork().handle(), lease, attempt, pendingCheckpoint);
         }
@@ -749,7 +774,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             log.debug("{}/{}: {}", name, deadline.workflowId(), reason);
             var definition = definitionOf(name, deadline.workflowId(), view);
             CausationContext.where(tx.eventIdOf(scheduled)).run(
-                    () -> recordAttemptFailure(name, deadline.workflowId(), tx, definition, scheduled, deadline.attempt(), Failure.timeout(reason), false, key, null));
+                    () -> recordAttemptFailure(name, deadline.workflowId(), tx, definition, scheduled, deadline.attempt(), Failure.timeout(reason), false, key, null, true));
             return null;
         });
     }
@@ -855,18 +880,42 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
                 }
                 handle.release(TRANSITION_SAVEPOINT);
+                countAfterCommit(type, tx);
                 return result;
             } catch (ConcurrentHistoryAppendException e) {
                 rollBack(handle);
                 if (attempt >= maxTransitionAttempts) {
+                    metrics.transition(type, MicrometerWorkflowMeters.TRANSITION_FAILED);
                     throw e;
                 }
+                metrics.transitionRetry(type);
                 log.debug("Transition of {}/{} lost its optimistic append (attempt {} of {}); retrying", type, id, attempt, maxTransitionAttempts);
             } catch (RuntimeException | Error e) {
                 rollBack(handle);
+                metrics.transition(type, e instanceof WorkflowLimitExceededException ? MicrometerWorkflowMeters.TRANSITION_LIMIT : MicrometerWorkflowMeters.TRANSITION_FAILED);
                 throw e;
             }
         }
+    }
+
+    /**
+     * Hands a transition's counts to the unit of work, which records them once it commits: a transition rolled back
+     * with its unit of work is not counted as applied. Its outcome is taken from what it appended.
+     */
+    private void countAfterCommit(WorkflowName type, Tx tx) {
+        if (metrics == WorkflowMetrics.NONE) {
+            return;
+        }
+        var outcome = tx.result != null
+                      ? tx.result.ignored() ? MicrometerWorkflowMeters.TRANSITION_IGNORED
+                                            : tx.result.appended().stream().anyMatch(e -> e instanceof HistoryEvent.WorkflowDiverged)
+                                              ? MicrometerWorkflowMeters.TRANSITION_DIVERGED : MicrometerWorkflowMeters.TRANSITION_APPLIED
+                      : tx.ignored ? MicrometerWorkflowMeters.TRANSITION_IGNORED : tx.outcome;
+        if (outcome == null && tx.attempts.isEmpty()) {
+            return;
+        }
+        var counts = new PendingCounts(type, outcome, List.copyOf(tx.attempts));
+        unitOfWorkFactory.getRequiredUnitOfWork().registerLifecycleCallbackForResource(counts, metersCallback);
     }
 
     private static void rollBack(org.jdbi.v3.core.Handle handle) {
@@ -1017,9 +1066,17 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         List<HistoryEvent>               history;
         HistoryView                      view;
         TransitionResult<?>              result;
+        /** The transition's outcome when it appended history without a {@link #result}; null: not counted */
+        String                           outcome;
+        /** Activity attempts recorded by this transition, counted after commit: {type, activity, outcome} */
+        final List<String[]>             attempts = new ArrayList<>(1);
 
         void appended(TransitionResult<?> result) {
             this.result = result;
+        }
+
+        void attempt(WorkflowName type, ActivityScheduled scheduled, String outcome) {
+            attempts.add(new String[]{type.toString(), String.valueOf(scheduled.activityType()), outcome});
         }
 
         Optional<EventId> eventIdOf(HistoryEvent event) {
@@ -1071,6 +1128,46 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     /**
      * Starts a claim's attempt after the claim has committed, and gives its permits back when it rolled back.
      */
+    private record PendingCounts(WorkflowName type, String outcome, List<String[]> attempts) {
+    }
+
+    /** Records a committed transition's counts; never fails the commit */
+    private final class MetersCallback implements UnitOfWorkLifecycleCallback<PendingCounts> {
+        @Override
+        public BeforeCommitProcessingStatus beforeCommit(UnitOfWork unitOfWork, List<PendingCounts> counts) {
+            return BeforeCommitProcessingStatus.COMPLETED;
+        }
+
+        @Override
+        public void afterCommit(UnitOfWork unitOfWork, List<PendingCounts> counts) {
+            for (var count : counts) {
+                try {
+                    if (count.outcome() != null) {
+                        metrics.transition(count.type(), count.outcome());
+                    }
+                    for (var attempt : count.attempts()) {
+                        metrics.activityAttempt(count.type(), attempt[1], attempt[2]);
+                    }
+                } catch (RuntimeException e) {
+                    log.warn("Recording the meters of a transition of {} failed", count.type(), e);
+                }
+            }
+        }
+
+        @Override
+        public void beforeRollback(UnitOfWork unitOfWork, List<PendingCounts> counts, Throwable causeOfTheRollback) {
+        }
+
+        @Override
+        public void afterRollback(UnitOfWork unitOfWork, List<PendingCounts> counts, Throwable causeOfTheRollback) {
+        }
+
+        @Override
+        public boolean hasPendingChanges(PendingCounts counts) {
+            return false;
+        }
+    }
+
     private final class ClaimCallback implements UnitOfWorkLifecycleCallback<Claim> {
         @Override
         public BeforeCommitProcessingStatus beforeCommit(UnitOfWork unitOfWork, List<Claim> claims) {
@@ -1131,6 +1228,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private String                                                          workerId              = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
         private boolean                                                         instancesView         = true;
         private dk.trustworks.essentials.components.eventlog.EventLog           eventLog;
+        private io.micrometer.core.instrument.MeterRegistry                     meterRegistry;
+        private Duration                                                        instancesGaugeRefreshInterval = Duration.ofSeconds(30); // not MicrometerWorkflowMeters.DEFAULT_...: that would load Micrometer classes without a registry
 
         public Builder setRegistry(WorkflowRegistry registry) {
             this.registry = registry;
@@ -1295,6 +1394,25 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
          */
         public Builder setEventLog(dk.trustworks.essentials.components.eventlog.EventLog eventLog) {
             this.eventLog = eventLog;
+            return this;
+        }
+
+        /**
+         * @param meterRegistry the registry the engine's meters ({@link MicrometerWorkflowMeters}) are registered with;
+         *                      {@code null} (default) installs none. {@code micrometer-core} is {@code provided}: the
+         *                      application declares it
+         */
+        public Builder setMeterRegistry(io.micrometer.core.instrument.MeterRegistry meterRegistry) {
+            this.meterRegistry = meterRegistry;
+            return this;
+        }
+
+        /**
+         * @param instancesGaugeRefreshInterval how often the {@value MicrometerWorkflowMeters#INSTANCES_METRIC} gauge
+         *                                      re-reads the instances view; default 30 seconds. A scrape never queries
+         */
+        public Builder setInstancesGaugeRefreshInterval(Duration instancesGaugeRefreshInterval) {
+            this.instancesGaugeRefreshInterval = requireNonNull(instancesGaugeRefreshInterval, "No instancesGaugeRefreshInterval provided");
             return this;
         }
 

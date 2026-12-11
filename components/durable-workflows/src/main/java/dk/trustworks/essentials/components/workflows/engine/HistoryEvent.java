@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.engine;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import dk.trustworks.essentials.components.workflows.*;
 
@@ -58,10 +59,20 @@ public sealed interface HistoryEvent {
 
     // ------------------------------------------------------------------------------------------------ facts
 
-    record WorkflowStarted(WorkflowType type, @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input, Instant at) implements FactEvent {
+    /**
+     * @param businessKey the optional business key given to {@code start} ({@link StartOptions}), or {@code null}; added
+     *                    in phase 6 and written only when present, so a history written before it reads as having none
+     */
+    record WorkflowStarted(WorkflowType type, @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input, Instant at,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String businessKey) implements FactEvent {
         public WorkflowStarted {
             requireNonNull(type, "No type provided");
             requireNonNull(at, "No at provided");
+        }
+
+        /** A start without a business key */
+        public WorkflowStarted(WorkflowType type, Object input, Instant at) {
+            this(type, input, at, null);
         }
 
         @Override

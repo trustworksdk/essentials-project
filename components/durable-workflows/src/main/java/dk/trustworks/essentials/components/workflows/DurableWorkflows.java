@@ -30,12 +30,27 @@ public interface DurableWorkflows {
      * Starts an instance with the highest registered version of the definition's type. Idempotent by id: an equal
      * input returns the existing instance, a different one is refused.
      */
-    WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input);
+    default WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input) {
+        return start(definition, id, input, StartOptions.none());
+    }
+
+    /**
+     * {@link #start(Class, WorkflowId, Object)} with options, such as a business key recorded with the instance.
+     * Idempotent by id, input and the business key when one is given.
+     */
+    WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input, StartOptions options);
 
     /**
      * Starts an instance with the given type and version.
      */
-    WorkflowType start(WorkflowType type, WorkflowId id, Object input);
+    default WorkflowType start(WorkflowType type, WorkflowId id, Object input) {
+        return start(type, id, input, StartOptions.none());
+    }
+
+    /**
+     * {@link #start(WorkflowType, WorkflowId, Object)} with options, such as a business key recorded with the instance.
+     */
+    WorkflowType start(WorkflowType type, WorkflowId id, Object input, StartOptions options);
 
     /**
      * Delivers a signal. Refused for an unknown or completed instance.

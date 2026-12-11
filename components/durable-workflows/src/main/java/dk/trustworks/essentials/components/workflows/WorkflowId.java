@@ -20,14 +20,27 @@ import dk.trustworks.essentials.types.*;
 
 /**
  * Identifies one workflow instance within its workflow type. Chosen by the caller, usually the business key (decision P2).
+ * <p>
+ * A workflow id never contains {@value #GENERATION_SEPARATOR}: the engine names the stream of a later generation
+ * {@code <id>~<n>} (decision G3), so an id with it could be mistaken for another instance's generation.
  */
 public final class WorkflowId extends CharSequenceType<WorkflowId> implements Identifier {
+    /** Separates a workflow id from its generation in a stream id ({@code <id>~<n>}); refused in a workflow id */
+    public static final char GENERATION_SEPARATOR = '~';
+
     public WorkflowId(CharSequence value) {
-        super(value);
+        super(requireNoSeparator(value));
     }
 
     public WorkflowId(String value) {
-        super(value);
+        super(requireNoSeparator(value));
+    }
+
+    private static <T extends CharSequence> T requireNoSeparator(T value) {
+        if (value != null && value.toString().indexOf(GENERATION_SEPARATOR) >= 0) {
+            throw new IllegalArgumentException("A WorkflowId cannot contain '" + GENERATION_SEPARATOR + "', which separates an id from its generation: " + value);
+        }
+        return value;
     }
 
     public static WorkflowId of(CharSequence value) {

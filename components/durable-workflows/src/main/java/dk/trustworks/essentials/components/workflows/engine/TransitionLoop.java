@@ -135,9 +135,20 @@ public final class TransitionLoop {
      * @throws IllegalArgumentException when the instance was started with another type or version than
      *                                  {@code definition}'s
      */
-    @SuppressWarnings("unchecked")
     public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at,
                                                       List<HistoryEvent> history) {
+        return transition(definition, id, fact, at, history, null);
+    }
+
+    /**
+     * {@link #transition(WorkflowDefinition, WorkflowId, Fact, Instant, List)} that records {@code businessKey} in the
+     * {@code WorkflowStarted} of a {@link Fact.Started}; ignored for any other fact.
+     *
+     * @param businessKey the optional business key, or {@code null}
+     */
+    @SuppressWarnings("unchecked")
+    public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at,
+                                                      List<HistoryEvent> history, String businessKey) {
         requireNonNull(definition, "No definition provided");
         requireNonNull(id, "No id provided");
         requireNonNull(fact, "No fact provided");
@@ -177,7 +188,9 @@ public final class TransitionLoop {
             }
         }
 
-        var factEvent = HistoryEvent.of(fact, type, at);
+        var factEvent = fact instanceof Fact.Started started && businessKey != null
+                        ? new WorkflowStarted(type, started.input(), at, businessKey)
+                        : HistoryEvent.of(fact, type, at);
         view.apply(factEvent);
         state = definition.evolve(state, fact, at);
         var effects = requireNonNull(definition.decide(state, fact, at),

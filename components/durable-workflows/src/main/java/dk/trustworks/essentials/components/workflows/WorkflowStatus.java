@@ -34,7 +34,7 @@ import java.time.Instant;
  * @param nextTimer   the earliest due instant of the pending timers, or {@code null}
  * @param startedAt   when the instance was started
  * @param updatedAt   when the instance's last transition committed
- * @param businessKey the optional business key, or {@code null}; nothing records one yet
+ * @param businessKey the optional business key given to {@code start} ({@link StartOptions}), or {@code null}
  */
 public record WorkflowStatus(WorkflowType type,
                              WorkflowId id,

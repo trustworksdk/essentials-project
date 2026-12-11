@@ -66,6 +66,12 @@
             <version>${postgresql.version}</version>
             <scope>provided</scope>
         </dependency>
+        <!-- MicrometerWorkflowMeters only; installed when the builder is given a MeterRegistry -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>

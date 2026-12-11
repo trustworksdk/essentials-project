@@ -26,7 +26,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static dk.trustworks.essentials.components.workflows.WorkflowInstanceStatus.*;
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 
 /**
@@ -255,6 +255,11 @@ class WorkflowInstancesViewIT extends AbstractWorkflowIT {
         assertThat(queries.countRunningPerVersion(WorkflowName.of("Other"))).isEmpty();
         assertThat(queries.countPerVersionAndStatus().get(WorkflowType.of("TestFlow", 1)))
                 .containsExactlyInAnyOrderEntriesOf(Map.of(WAITING_SIGNAL, 2L, COMPLETED, 1L));
+        // version 2 is not registered here: its row reports VERSION_MISSING, overlaid at read time, never stored
+        assertThat(queries.countPerVersionAndStatus().get(WorkflowType.of("TestFlow", 2))).containsExactlyEntriesOf(Map.of(VERSION_MISSING, 1L));
+        assertThat(queries.find(NAME, WorkflowId.of("count-v2")).orElseThrow().status()).isEqualTo(VERSION_MISSING);
+        assertThat((Object) jdbi.withHandle(h -> h.createQuery("SELECT status FROM wf_instances WHERE workflow_id = 'count-v2'").mapTo(String.class).one()))
+                .isEqualTo((Object) "WAITING_TIMER");
 
         assertThat(queries.count(WorkflowInstanceFilter.all())).isEqualTo(4);
         assertThat(queries.count(WorkflowInstanceFilter.all().withType(NAME).withVersion(1))).isEqualTo(3);
@@ -263,9 +268,78 @@ class WorkflowInstancesViewIT extends AbstractWorkflowIT {
         assertThat(queries.list(WorkflowInstanceFilter.all().withStatuses(WAITING_SIGNAL)).stream().map(WorkflowStatus::id))
                 .containsExactlyInAnyOrder(waiting1, waiting2);
         assertThat(queries.list(WorkflowInstanceFilter.all().withStatuses(COMPLETED, WAITING_TIMER)).stream().map(WorkflowStatus::id))
-                .containsExactlyInAnyOrder(completed, WorkflowId.of("count-v2"));
+                .containsExactlyInAnyOrder(completed);
+        assertThat(queries.list(WorkflowInstanceFilter.all().withStatuses(VERSION_MISSING)).stream().map(WorkflowStatus::id))
+                .containsExactly(WorkflowId.of("count-v2"));
+        assertThat(queries.count(WorkflowInstanceFilter.all().withStatuses(VERSION_MISSING, WAITING_SIGNAL))).isEqualTo(3);
         assertThat(queries.list(WorkflowInstanceFilter.all().page(1, 2))).hasSize(2);
         assertThat(queries.list(WorkflowInstanceFilter.all().page(3, 2))).hasSize(1);
+    }
+
+    @Test
+    void a_stopped_row_of_an_unregistered_version_keeps_its_status() {
+        jdbi.useHandle(h -> h.execute("INSERT INTO wf_instances (type_name, workflow_id, version, generation, status, attempt, started_at, updated_at, history_size)" +
+                                      " VALUES ('TestFlow', 'done-v3', 3, 0, 'COMPLETED', 0, now(), now(), 3)"));
+
+        assertThat(engine.queries().find(NAME, WorkflowId.of("done-v3")).orElseThrow().status()).isEqualTo(COMPLETED);
+        assertThat(engine.queries().countRunningPerVersion()).doesNotContainKey(WorkflowType.of("TestFlow", 3));
+    }
+
+    @Test
+    void the_view_records_the_business_key_and_a_repeated_start_must_agree_with_it() {
+        var id = WorkflowId.of("keyed");
+        var input = new TestFlow.Input(id.toString(), 0, 3, false, true, null);
+        engine.start(TestFlow.class, id, input, StartOptions.withBusinessKey("order-42"));
+
+        assertThat(awaitRow(id, WAITING_SIGNAL).businessKey()).isEqualTo("order-42");
+        assertThat(engine.status(NAME, id).orElseThrow().businessKey()).isEqualTo("order-42");
+        assertRowMatchesHistory(id);
+        // idempotent with the same key or none; refused with another
+        engine.start(TestFlow.class, id, input, StartOptions.withBusinessKey("order-42"));
+        engine.start(TestFlow.class, id, input);
+        assertThatThrownBy(() -> engine.start(TestFlow.class, id, input, StartOptions.withBusinessKey("order-43")))
+                .hasMessageContaining("business key");
+    }
+
+    @Test
+    void the_instances_gauge_reflects_the_view_and_the_transitions_are_counted() {
+        engine.stop();
+        var meterRegistry = new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+        workflows = engine = startWorkflows(TestFlow.registry(), builder -> builder.setMeterRegistry(meterRegistry)
+                                                                                  .setInstancesGaugeRefreshInterval(Duration.ofMillis(100)));
+        var waiting = WorkflowId.of("gauge-waiting");
+        var completed = WorkflowId.of("gauge-completed");
+        engine.start(TestFlow.class, waiting, new TestFlow.Input(waiting.toString(), 0, 3, false, true, null));
+        engine.start(TestFlow.class, completed, TestFlow.Input.steps(completed.toString()));
+        awaitRow(waiting, WAITING_SIGNAL);
+        awaitRow(completed, COMPLETED);
+
+        java.util.function.Function<WorkflowInstanceStatus, Double> gauge = status -> {
+            var found = meterRegistry.find(MicrometerWorkflowMeters.INSTANCES_METRIC)
+                                     .tags(MicrometerWorkflowMeters.TYPE_TAG, "TestFlow", MicrometerWorkflowMeters.VERSION_TAG, "1",
+                                           MicrometerWorkflowMeters.STATUS_TAG, status.name())
+                                     .gauge();
+            return found == null ? null : found.value();
+        };
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            assertThat(gauge.apply(WAITING_SIGNAL)).isEqualTo(1.0);
+            assertThat(gauge.apply(COMPLETED)).isEqualTo(1.0);
+        });
+
+        engine.signal(NAME, waiting, new TestFlow.Go("test"));
+        awaitRow(waiting, COMPLETED);
+        await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
+            assertThat(gauge.apply(COMPLETED)).isEqualTo(2.0);
+            assertThat(gauge.apply(WAITING_SIGNAL)).isNull();
+        });
+        var applied = meterRegistry.find(MicrometerWorkflowMeters.TRANSITIONS_METRIC)
+                                   .tags(MicrometerWorkflowMeters.TYPE_TAG, "TestFlow", MicrometerWorkflowMeters.OUTCOME_TAG, MicrometerWorkflowMeters.TRANSITION_APPLIED)
+                                   .counter();
+        assertThat(applied).isNotNull();
+        assertThat(applied.count()).isGreaterThanOrEqualTo(3);
+        var attempts = meterRegistry.find(MicrometerWorkflowMeters.ACTIVITY_ATTEMPTS_METRIC)
+                                    .tags(MicrometerWorkflowMeters.OUTCOME_TAG, MicrometerWorkflowMeters.ATTEMPT_COMPLETED).counters();
+        assertThat(attempts.stream().mapToDouble(io.micrometer.core.instrument.Counter::count).sum()).isGreaterThan(0);
     }
 
     @Test

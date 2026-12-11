@@ -58,7 +58,8 @@ class HistoryJsonGoldenTest {
     static Map<String, Object> historyRecords() {
         var records = new LinkedHashMap<String, Object>();
         records.put("WorkflowStarted", new WorkflowStarted(WorkflowType.of("OrderLifecycle", 2),
-                                                           new GoldenPayloads.PlaceOrder("o-1", new BigDecimal("10.50"), 100), AT));
+                                                           new GoldenPayloads.PlaceOrder("o-1", new BigDecimal("10.50"), 100), AT, "order-o-1"));
+        // without a business key (written before phase 6, or started without one): the field is absent, not null
         records.put("WorkflowStarted-string-input", new WorkflowStarted(WorkflowType.of("OrderLifecycle", 1), "o-1", AT));
         records.put("WorkflowStarted-null-input", new WorkflowStarted(WorkflowType.of("OrderLifecycle", 1), null, AT));
         records.put("ActivityScheduled", new ActivityScheduled(STEP, "Accounts.Reserve", new GoldenPayloads.Reserve("a-1", 100),

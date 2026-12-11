@@ -15,6 +15,13 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   G51-G52), the limits `maxScheduledPerTransition`/`maxPayloadBytes` (`engine.TransitionLimits`,
   `WorkflowLimitExceededException`, G49) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
   Everything not built throws `UnsupportedOperationException` naming its phase. Phase 5 part B1 (the E1 module) is done; part B2 (E1 at scale, kills, background load) is next.
+- Phase 6 (done): the instances view `wf_instances` (`persistence.WorkflowInstancesView`, a `ViewProjection` per
+  `wf_<name>`, G59-G65), `DurableWorkflowsQueries` with the read-time `VERSION_MISSING` overlay (never stored, G67), the
+  business key (`StartOptions`, `WorkflowStarted.businessKey`, G66), `WorkflowId` refusing `~` (G68) and the meters
+  (`persistence.MicrometerWorkflowMeters` behind the package-private `WorkflowMetrics`, G69). `micrometer-core` is
+  `provided`: the engine must never touch a Micrometer class unless `setMeterRegistry` was called; keep Micrometer
+  types out of `EventLogDurableWorkflows` except the builder's field and that one construction. Transition and attempt
+  counts go through `Tx` and are recorded after commit (`MetersCallback`), never inside the savepoint that may retry.
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).
@@ -26,7 +33,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
 - `StepJournal` is mutated in place by `evolve`; never share one between folds (the double run folds twice).
 - **The history is a JSON contract.** `engine.HistoryEvent` records, the `Fact` kinds and the `persistence` queue
   messages each have a golden document in `src/test/resources/workflow-golden` (`HistoryJsonGoldenTest`). Never
-  regenerate or edit one, never rename a record, component or nested type (the record class names are the persisted
+  regenerate or edit one (sole exception: `WorkflowStarted.json` gained `businessKey` in phase 6 while the module was unreleased, G66), never rename a record, component or nested type (the record class names are the persisted
   event types). A new record gets a new document: run the test once with `-Dworkflow.golden.write=true`, which writes
   only missing documents.
 - `WorkflowJson.mapper()` serializes the history (class names for `Object` payloads, G28); the persistent engine compares

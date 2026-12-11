@@ -45,6 +45,7 @@ public final class HistoryView {
     private final Map<StepId, Integer>               failedAttempts = new HashMap<>();
     private final Map<StepId, ActivityStarted>       started        = new HashMap<>();
     private Instant                                  startedAt;
+    private String                                   businessKey;
     private Instant                                  lastAt;
     private String                                   lastError;
 
@@ -74,6 +75,7 @@ public final class HistoryView {
         copy.failedAttempts.putAll(failedAttempts);
         copy.started.putAll(started);
         copy.startedAt = startedAt;
+        copy.businessKey = businessKey;
         copy.lastAt = lastAt;
         copy.lastError = lastError;
         return copy;
@@ -86,6 +88,7 @@ public final class HistoryView {
             case WorkflowStarted started -> {
                 type = started.type();
                 startedAt = started.at();
+                businessKey = started.businessKey();
             }
             case HistoryEvent.ActivityCompleted completed -> closedSteps.add(completed.step());
             case HistoryEvent.ActivityFailed failed -> {
@@ -227,6 +230,13 @@ public final class HistoryView {
     }
 
     /**
+     * @return the business key recorded by {@code WorkflowStarted}; empty when none was given or the instance is not started
+     */
+    public Optional<String> businessKey() {
+        return Optional.ofNullable(businessKey);
+    }
+
+    /**
      * @return the timestamp of the newest history entry; empty for an empty history
      */
     public Optional<Instant> lastTransitionAt() {
@@ -281,7 +291,7 @@ public final class HistoryView {
         var current = openSteps().stream().findFirst().map(ActivityScheduled::step).orElse(null);
         return Optional.of(new WorkflowStatus(type, id, generation, reportedStatus(), current,
                                               current == null ? 0 : currentAttempt(current),
-                                              lastError, nextTimer().orElse(null), startedAt, lastAt, null));
+                                              lastError, nextTimer().orElse(null), startedAt, lastAt, businessKey));
     }
 
     private static String describe(Failure failure) {

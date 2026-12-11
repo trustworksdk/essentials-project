@@ -107,6 +107,31 @@ class TransitionLoopTest {
     }
 
     @Test
+    void a_business_key_is_recorded_in_workflow_started_and_reported_by_the_status() {
+        var store = new InMemoryHistoryStore();
+        var keyed = new TransitionLoop(store, ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals());
+        var definition = new Scripted((state, fact) -> List.of());
+
+        var result = keyed.transition(definition, ID, new Fact.Started("x"), T0, List.of(), "order-42");
+
+        assertThat(result.appended().getFirst()).isEqualTo(new WorkflowStarted(WorkflowType.of("Scripted", 1), "x", T0, "order-42"));
+        assertThat(result.view().businessKey()).contains("order-42");
+        assertThat(keyed.view(WorkflowName.of("Scripted"), ID).toStatus(ID, 0).orElseThrow().businessKey()).isEqualTo("order-42");
+        // the business key only applies to a start
+        var signalled = keyed.transition(definition, ID, new Fact.SignalReceived("s"), T0, store.load(WorkflowName.of("Scripted"), ID), "ignored");
+        assertThat(signalled.appended().getFirst()).isEqualTo(new HistoryEvent.SignalReceived("s", T0));
+    }
+
+    @Test
+    void a_start_without_a_business_key_records_none() {
+        var result = loop.start(new Scripted((state, fact) -> List.of()), ID, "x", T0);
+
+        assertThat(((WorkflowStarted) result.appended().getFirst()).businessKey()).isNull();
+        assertThat(result.view().businessKey()).isEmpty();
+        assertThat(result.view().toStatus(ID, 0).orElseThrow().businessKey()).isNull();
+    }
+
+    @Test
     void the_state_is_folded_from_the_history_on_every_transition() {
         var definition = new Scripted((s, f) -> f instanceof Started ? List.of(schedule("a", new Req("1"))) : List.of());
         loop.start(definition, ID, "in", T0);
