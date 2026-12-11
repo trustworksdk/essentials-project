@@ -17,7 +17,7 @@
 package dk.trustworks.essentials.components.workflows;
 
 import java.time.Duration;
-import java.util.Set;
+import java.util.*;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 import static dk.trustworks.essentials.shared.FailFast.requireTrue;
@@ -58,5 +58,21 @@ public record RetrySchedule(Duration initialDelay,
 
     public RetrySchedule withMaxAttempts(int maxAttempts) {
         return new RetrySchedule(initialDelay, multiplier, maxDelay, maxAttempts, nonRetryable);
+    }
+
+    /**
+     * A copy of this schedule whose non-retryable types also include {@code types}
+     *
+     * @param types exception types that stop the retries at once, in addition to this schedule's own
+     * @return the copy; this schedule is unchanged
+     */
+    @SafeVarargs
+    public final RetrySchedule withNonRetryable(Class<? extends Throwable>... types) {
+        requireNonNull(types, "No types provided");
+        var combined = new HashSet<Class<? extends Throwable>>(nonRetryable);
+        for (var type : types) {
+            combined.add(requireNonNull(type, "types contains null"));
+        }
+        return new RetrySchedule(initialDelay, multiplier, maxDelay, maxAttempts, combined);
     }
 }

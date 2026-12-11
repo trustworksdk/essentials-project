@@ -141,6 +141,26 @@ public final class ReconciliationApp implements AutoCloseable {
     }
 
     /**
+     * An account to open with {@link #openAccounts(List)}
+     */
+    public record OpeningBalance(String accountId, String externalRef, BigDecimal openingCash) {}
+
+    /**
+     * Opens several accounts, and maps each counterparty's {@code externalRef} to its account, in one unit of work
+     */
+    public void openAccounts(List<OpeningBalance> openings) {
+        requireNonNull(openings, "No openings provided");
+        unitOfWorkFactory.usingUnitOfWork(uow -> {
+            var directory = uow.handle().prepareBatch("INSERT INTO recon_account_directory (external_ref, account_id) VALUES (:ref, :id)");
+            for (var opening : openings) {
+                accounts.save(new Account(opening.accountId(), opening.openingCash()));
+                directory.bind("ref", opening.externalRef()).bind("id", opening.accountId()).add();
+            }
+            if (!openings.isEmpty()) directory.execute();
+        });
+    }
+
+    /**
      * Step 1: stores the file and starts its import, in one unit of work. The file's sha256 is its id and the workflow
      * id's suffix, so uploading the same file twice starts one import.
      */
@@ -184,6 +204,13 @@ public final class ReconciliationApp implements AutoCloseable {
                                      .map((rs, c) -> new Report(rs.getString(1), rs.getString(2), Outcome.valueOf(rs.getString(3)), rs.getLong(4),
                                                                 rs.getString(5), rs.getString(6)))
                                      .findOne());
+    }
+
+    /**
+     * The application's connection pool (the event log's reader and subscriptions use connections of their own)
+     */
+    public HikariDataSource pool() {
+        return pool;
     }
 
     public Jdbi jdbi() {

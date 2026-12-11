@@ -41,11 +41,7 @@ public final class ReconciliationImport extends StepWorkflow<ImportFile, ImportR
      * The default schedule, except that a malformed file fails the parse step at once: parsing the same bytes again
      * fails the same way
      */
-    static final RetrySchedule PARSE_RETRY = new RetrySchedule(RetrySchedule.defaults().initialDelay(),
-                                                               RetrySchedule.defaults().multiplier(),
-                                                               RetrySchedule.defaults().maxDelay(),
-                                                               RetrySchedule.defaults().maxAttempts(),
-                                                               Set.of(MalformedReconciliationFileException.class));
+    static final RetrySchedule PARSE_RETRY = RetrySchedule.defaults().withNonRetryable(MalformedReconciliationFileException.class);
 
     @Override
     public WorkflowType type() {

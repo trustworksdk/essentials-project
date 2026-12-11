@@ -18,5 +18,16 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   anything.
 - A malformed file fails the parse step at once: `MalformedReconciliationFileException` is in the step's non-retryable
   types (`ReconciliationImport.PARSE_RETRY`).
-- `ReconciliationImportIT` is the one-instance smoke test (Docker). Part B2 adds the scale run, kills and background
-  load.
+- `MatchLinesActivity` keeps memory bounded: it reads the lines through a cursor on a second connection
+  (`Jdbi.open()`) and inserts commands 1 000 at a time on the transaction's connection. Never insert on a connection
+  whose cursor is still open.
+- `ReconciliationImportIT` is the one-instance smoke test (Docker): 2 500 lines, strict no-hole assertion over the
+  whole `Accounts` event table (there is no other writer).
+- `ReconciliationGateIT` is the phase 5 gate (Docker, about 45 s): 500 000 lines against 50 000 accounts on one
+  instance, with background load on a tenth of the accounts, so chunks drift and are applied in drift rounds. It
+  asserts at least one drift, `APPLIED` or a correct `PARTIALLY_APPLIED` report, `oldest_candidate_age` 0 for
+  `Accounts` during steps 4-5 (through an `EventLogObserver` passed to `ReconciliationApp.builder`), no
+  `global_order` hole before step 7, every balance in the caught-up view, and a fixed pool of 12 never exhausted.
+  Holes after step 7 come from rolled-back applies and are allowed. `-Dreconciliation.gate.lines=...` changes the
+  size. Kills and a second instance are phase 7.
+- Open accounts in bulk with `ReconciliationApp.openAccounts(List<OpeningBalance>)` (one unit of work per call).
