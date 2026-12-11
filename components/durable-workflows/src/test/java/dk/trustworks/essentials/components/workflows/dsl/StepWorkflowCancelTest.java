@@ -164,7 +164,7 @@ class StepWorkflowCancelTest {
     }
 
     @Test
-    void a_cancel_during_a_failure_compensation_fails_with_the_cancel_reason_once_the_compensations_close() {
+    void a_cancel_during_a_failure_compensation_keeps_the_failure_reason_and_notes_the_cancel_once_the_compensations_close() {
         var failing = new Flow((in, ctx) -> {
             ctx.step("reserve", new Req("r"), String.class, r -> new Undo("release " + r));
             throw ctx.failAndCompensate("out of stock");
@@ -175,8 +175,31 @@ class StepWorkflowCancelTest {
         var cancelled = loop.transition(failing, ID, new Fact.CancelRequested("customer"), T0.plusSeconds(2));
         assertThat(cancelled.recorded()).isEmpty();                              // reserve#compensate is running
 
+        assertThat(cancelled.view().status()).isEqualTo(WorkflowInstanceStatus.CANCELLING);
+
         var last = loop.transition(failing, ID, new Fact.ActivityCompleted(StepId.of("reserve#compensate"), "released"), T0.plusSeconds(3));
-        assertThat(last.recorded()).containsExactly(new Effect.Fail("cancelled: customer"));
+        assertThat(last.recorded()).containsExactly(new Effect.Fail("out of stock (cancel requested: customer)"));
+        assertThat(last.view().status()).isEqualTo(WorkflowInstanceStatus.FAILED);
+    }
+
+    @Test
+    void a_cancel_during_a_failure_compensation_that_failed_names_the_failed_compensation_too() {
+        var failing = new Flow((in, ctx) -> {
+            ctx.step("reserve", new Req("r"), String.class, r -> new Undo("release " + r));
+            ctx.step("charge", new Req("c"), String.class);
+            return "done";
+        });
+        loop.start(failing, ID, "in", T0);
+        loop.transition(failing, ID, new Fact.ActivityCompleted(StepId.of("reserve"), "ok:r"), T0.plusSeconds(1));
+        var failed = loop.transition(failing, ID, new Fact.ActivityFailed(StepId.of("charge"), new Failure("x.Declined", "declined", false)), T0.plusSeconds(2));
+        assertThat(failed.recorded()).containsExactly(schedule("reserve#compensate", new Undo("release ok:r")));
+
+        loop.transition(failing, ID, new Fact.CancelRequested("customer"), T0.plusSeconds(3));
+        var last = loop.transition(failing, ID, new Fact.ActivityFailed(StepId.of("reserve#compensate"), new Failure("x.Gone", "gone", false)), T0.plusSeconds(4));
+
+        assertThat(last.recorded()).singleElement().isInstanceOfSatisfying(Effect.Fail.class, f ->
+                assertThat(f.reason()).endsWith(" (cancel requested: customer); compensations that failed: reserve#compensate (gone)")
+                                      .doesNotStartWith("cancelled:"));
     }
 
     @Test

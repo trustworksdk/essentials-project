@@ -51,6 +51,7 @@ final class Replay implements StepContext {
     private       int                 randomCalls;
     private       StepSuspension      suspension;
     private       boolean             terminalRequested;
+    private       String              failureReason;
 
     Replay(StepJournal journal) {
         this.journal = journal;
@@ -85,7 +86,16 @@ final class Replay implements StepContext {
      * every one has completed or failed.
      */
     List<Effect> compensateAndFail(String reason) {
+        failureReason = reason;
         return compensateAndFail(reason, Set.of());
+    }
+
+    /**
+     * @return the reason the run failed with ({@code failAndCompensate} or an uncaught {@link StepFailedException}),
+     * or {@code null} when it did not fail
+     */
+    String failureReason() {
+        return failureReason;
     }
 
     /**

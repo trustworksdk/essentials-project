@@ -1189,7 +1189,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         /**
          * @param maxScheduledPerTransition how many new activities one transition may schedule (G49); 1000 by default.
          *                                  A transition above it throws {@link WorkflowLimitExceededException}: a
-         *                                  queued one is dead-lettered on its first delivery
+         *                                  queued one is dead-lettered on its first delivery by
+         *                                  {@code PostgresqlDurableQueues}, and only once the
+         *                                  {@link #setRedeliveryPolicy redelivery policy} is used up by the
+         *                                  shard-owned queues (they have no permanent-error list)
          */
         public Builder setMaxScheduledPerTransition(int maxScheduledPerTransition) {
             if (maxScheduledPerTransition < 1) {
@@ -1202,8 +1205,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         /**
          * @param maxPayloadBytes the largest workflow input, signal, activity request, activity result or workflow
          *                        result, in bytes serialized as JSON (G49); 256 KiB by default. A transition above it
-         *                        throws {@link WorkflowLimitExceededException} (a queued one is dead-lettered on its
-         *                        first delivery); an activity result above it fails the step non-retryably; an
+         *                        throws {@link WorkflowLimitExceededException} (a queued one is dead-lettered as
+         *                        {@link #setMaxScheduledPerTransition} describes); an activity result above it fails the step non-retryably; an
          *                        oversized {@link #completeActivity} result is thrown to the caller
          */
         public Builder setMaxPayloadBytes(int maxPayloadBytes) {

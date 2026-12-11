@@ -20,7 +20,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 /**
  * A transition, an activity result or an asynchronous completion broke one of the engine's limits (G49):
  * {@code maxScheduledPerTransition} or {@code maxPayloadBytes}. Retrying cannot help, so it is an
- * {@link IllegalArgumentException}: a queued transition that throws it is dead-lettered on its first delivery. Raise the
+ * {@link IllegalArgumentException}: a queued transition that throws it is dead-lettered on its first delivery by
+ * {@code PostgresqlDurableQueues} (its permanent-error list); the shard-owned queues have no such list and redeliver it
+ * until the engine's redelivery policy is used up, then dead-letter it. Raise the
  * limit or fix the definition, then resurrect the message. An activity result that breaks a limit fails the step
  * non-retryably instead.
  */

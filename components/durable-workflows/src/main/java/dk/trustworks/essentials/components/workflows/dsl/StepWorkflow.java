@@ -37,7 +37,10 @@ import java.util.*;
  *     <li>a cancel was recorded ({@code CancelRequested}, G46): the run's other effects are dropped; every step
  *     whose compensation the run registered is compensated in reverse completion order, then {@code Fail}
  *     "cancelled: &lt;reason&gt;" once every compensation has closed and no step that was running at the cancel is
- *     still open. Such a step that completes is compensated too; one that fails needs no compensation</li>
+ *     still open. Such a step that completes is compensated too; one that fails needs no compensation. A step the run
+ *     reaches for the first time after the cancel is not scheduled. A cancel that arrives while the run is already
+ *     compensating a failure changes nothing but the reason: "&lt;failure reason&gt; (cancel requested:
+ *     &lt;reason&gt;)"</li>
  *     <li>{@code throw ctx.continueAsNew(input)}: {@code ContinueAsNew} (refused as a divergence until phase 8)</li>
  *     <li>any other exception: the transition fails and nothing is recorded</li>
  *     <li>the run swallowed the engine's {@link StepSuspension}: the transition fails with
@@ -85,17 +88,23 @@ public abstract class StepWorkflow<INPUT, RESULT> implements WorkflowDefinition<
         if (cancelReason.isEmpty()) {
             return effects;
         }
-        return replay.cancelAndFail("cancelled: " + cancelReason.get(), openAtCancel(journal));
+        var before = journal.before(journal.cancelSeq());
+        var replayBefore = new Replay(before);
+        var effectsBefore = replay(before, replayBefore);
+        if (replayBefore.failureReason() != null) {
+            // the run had already failed and was compensating when the cancel arrived: it fails with its own reason
+            return replay.cancelAndFail(replayBefore.failureReason() + " (cancel requested: " + cancelReason.get() + ")", Set.of());
+        }
+        return replay.cancelAndFail("cancelled: " + cancelReason.get(), openAtCancel(journal, effectsBefore));
     }
 
     /**
-     * The steps the run had scheduled when the cancel was folded (re-running it against the journal as it was then)
-     * and that have not closed since.
+     * The steps the run had scheduled when the cancel was folded ({@code effectsBefore}: the run re-run against the
+     * journal as it was then) and that have not closed since.
      */
-    private Set<StepId> openAtCancel(StepJournal journal) {
-        var before = journal.before(journal.cancelSeq());
+    private static Set<StepId> openAtCancel(StepJournal journal, List<Effect> effectsBefore) {
         var open = new LinkedHashSet<StepId>();
-        for (var effect : replay(before, new Replay(before))) {
+        for (var effect : effectsBefore) {
             if (effect instanceof Effect.ScheduleActivity schedule && journal.closure(schedule.step()) == null) {
                 open.add(schedule.step());
             }

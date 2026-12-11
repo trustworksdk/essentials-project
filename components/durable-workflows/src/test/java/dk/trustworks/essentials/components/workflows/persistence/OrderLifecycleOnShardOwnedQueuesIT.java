@@ -55,7 +55,7 @@ class OrderLifecycleOnShardOwnedQueuesIT extends AbstractOrderLifecycleIT {
     }
 
     /** As in postgresql-event-log-processor's EventLogPartitionedViewProcessorIT */
-    private static final class RegisteredMessageQueues implements MessageQueues, AutoCloseable {
+    static final class RegisteredMessageQueues implements MessageQueues, AutoCloseable {
         private final javax.sql.DataSource                    dataSource;
         private final String                                  instanceId;
         private final Map<QueueName, PostgresqlMessageQueue> built = new LinkedHashMap<>();
