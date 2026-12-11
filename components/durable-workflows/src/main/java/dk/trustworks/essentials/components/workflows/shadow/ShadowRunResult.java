@@ -22,10 +22,18 @@ import java.util.List;
 
 /**
  * The result of a shadow run.
+ *
+ * @param replayed how many of the first {@code trace} entries replayed a live instance's recorded facts (phase 8); 0
+ *                 for a shadow run from an input
  */
-public record ShadowRunResult(ShadowOutcome outcome, List<TraceEntry> trace, List<StepId> unstubbed, Object finalState) {
+public record ShadowRunResult(ShadowOutcome outcome, List<TraceEntry> trace, List<StepId> unstubbed, Object finalState, int replayed) {
     public ShadowRunResult {
         trace = List.copyOf(trace);
         unstubbed = List.copyOf(unstubbed);
+    }
+
+    /** A result of a shadow run from an input: nothing replayed */
+    public ShadowRunResult(ShadowOutcome outcome, List<TraceEntry> trace, List<StepId> unstubbed, Object finalState) {
+        this(outcome, trace, unstubbed, finalState, 0);
     }
 }

@@ -47,7 +47,11 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `parse`), so a late answer of a closed generation is recorded as `FactIgnored` in that generation's stream, never
   taken by the next one, which reuses step ids and attempts (G105, `ActivityAttempts.staleGeneration`); `start` also
   accepts the generation 0 input (G101); a continue is exempt from `maxHistoryEvents` (G104).
-  Next: 8C `shadow` from a live instance.
+  Phase 8 part C (done): `shadow(type, id)` from a live instance (G106-G110). `EventLogDurableWorkflows.liveShadow`
+  reads the head generation's history without a lock and hands it to `ShadowRun.fromHistory`; `DefaultShadowRun`
+  replays the mapped facts, checks each against the history with `UpgradeReplay.mismatch` (the upgrade's own check,
+  keep the two on one rule) and reports `ShadowOutcome.Diverged` instead of throwing, then continues from the open
+  steps. A live shadow must never write: `LiveShadowIT` fingerprints every table. Tests `LiveShadowRunTest`, `LiveShadowIT`.
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).

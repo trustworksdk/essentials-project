@@ -18,7 +18,7 @@ package dk.trustworks.essentials.components.workflows.shadow;
 
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.*;
-import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.ActivityScheduled;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.persistence.WorkflowSnapshots;
 
 import java.time.*;
@@ -28,8 +28,8 @@ import java.util.function.Function;
 import static dk.trustworks.essentials.shared.FailFast.*;
 
 /**
- * The phase 1 shadow runner: {@link TransitionLoop} over an {@link InMemoryHistoryStore}, with stubs and a virtual
- * clock. See {@link ShadowRun} for how a run proceeds.
+ * The shadow runner: {@link TransitionLoop} over an {@link InMemoryHistoryStore}, with stubs and a virtual clock; from
+ * a live instance (phase 8) it first replays the instance's history. See {@link ShadowRun} for how a run proceeds.
  */
 final class DefaultShadowRun implements ShadowRun {
     private static final WorkflowId SHADOW_ID = WorkflowId.of("shadow-run");
@@ -45,13 +45,43 @@ final class DefaultShadowRun implements ShadowRun {
     private       boolean                                          strict  = true;
     private       Instant                                          start   = Instant.EPOCH;
     private       WorkflowId                                       id      = SHADOW_ID;
+    private       boolean                                          startGiven;
+    /** From a live instance: the generation's history as stored; null for a run from an input */
+    private final List<HistoryEvent>                               seed;
+    private final int                                              generation;
 
     DefaultShadowRun(WorkflowDefinition<?, ?> definition) {
         this.definition = requireNonNull(definition, "No definition provided");
+        this.seed = null;
+        this.generation = 0;
+    }
+
+    DefaultShadowRun(WorkflowDefinition<?, ?> definition, WorkflowId id, int generation, List<HistoryEvent> history) {
+        this.definition = requireNonNull(definition, "No definition provided");
+        this.id = requireNonNull(id, "No id provided");
+        requireNonNull(history, "No history provided");
+        if (generation < 0) {
+            throw new IllegalArgumentException("Generation " + generation + " is negative");
+        }
+        if (history.isEmpty() || !(history.getFirst() instanceof WorkflowStarted started)) {
+            throw new IllegalArgumentException("The history of workflow " + definition.type().name() + "/" + id + " is empty or does not start with WorkflowStarted");
+        }
+        if (!started.type().name().equals(definition.type().name())) {
+            throw new IllegalArgumentException("The history of workflow " + started.type().name() + "/" + id + " cannot be shadowed with a definition of " +
+                                               definition.type().name());
+        }
+        this.seed = List.copyOf(history);
+        this.generation = generation;
+        this.start = history.getLast().at();
+        this.inputGiven = true;
     }
 
     @Override
     public ShadowRun input(Object input) {
+        if (seed != null) {
+            throw new IllegalStateException("A shadow run from workflow " + definition.type().name() + "/" + id +
+                                            " continues from its history, which records its input; input(...) is not taken");
+        }
         this.input = input;
         this.inputGiven = true;
         return this;
@@ -59,6 +89,9 @@ final class DefaultShadowRun implements ShadowRun {
 
     @Override
     public ShadowRun workflowId(WorkflowId workflowId) {
+        if (seed != null) {
+            throw new IllegalStateException("A shadow run from a live instance runs under the instance's id " + id);
+        }
         this.id = requireNonNull(workflowId, "No workflowId provided");
         return this;
     }
@@ -84,6 +117,7 @@ final class DefaultShadowRun implements ShadowRun {
     @Override
     public ShadowRun startingAt(Instant start) {
         this.start = requireNonNull(start, "No start provided");
+        this.startGiven = true;
         return this;
     }
 
@@ -113,6 +147,10 @@ final class DefaultShadowRun implements ShadowRun {
         if (!inputGiven) {
             throw new IllegalStateException("No input given: call input(...) before run()");
         }
+        if (seed != null && startGiven && start.isBefore(seed.getLast().at())) {
+            throw new IllegalStateException("startingAt(" + start + ") is before the last entry of the history of workflow " + definition.type().name() +
+                                            "/" + id + " at " + seed.getLast().at());
+        }
         return new Execution().run();
     }
 
@@ -120,7 +158,7 @@ final class DefaultShadowRun implements ShadowRun {
      * One run's mutable state, so a configured {@link ShadowRun} can be run more than once.
      */
     private final class Execution {
-        private       TransitionLoop             loop      = TransitionLoop.inMemory();
+        private       TransitionLoop             loop      = TransitionLoop.inMemory().generation(generation);
         private       HistorySnapshot            snapshot;
         private final List<TraceEntry>           trace     = new ArrayList<>();
         private final List<StepId>               unstubbed = new ArrayList<>();
@@ -130,9 +168,19 @@ final class DefaultShadowRun implements ShadowRun {
         private       int                        transitions;
         private       Instant                    now       = start;
         private       HistoryView                view;
+        private       int                        replayed;
+        private       String                     divergence;
 
         ShadowRunResult run() {
-            transition(new Fact.Started(input));
+            if (seed != null) {
+                replay();
+                if (divergence != null || view.isStopped()) {
+                    return result();
+                }
+                view.openSteps().forEach(toRun::add);
+            } else {
+                transition(new Fact.Started(input));
+            }
             while (true) {
                 while (!toRun.isEmpty()) {
                     var scheduled = toRun.poll();
@@ -193,15 +241,44 @@ final class DefaultShadowRun implements ShadowRun {
                         .orElse(null);
         }
 
-        private void transition(Fact fact) {
-            if (++transitions > MAX_TRANSITIONS) {
-                throw new IllegalStateException("Shadow run of " + definition.type() + " exceeded " + MAX_TRANSITIONS + " transitions at virtual time " + now);
+        /**
+         * Replays the live history's facts, mapped through its upgrades, at their recorded times; stops at the first
+         * fact whose replayed effects contradict what the history recorded after it ({@link #divergence}).
+         */
+        private void replay() {
+            var mapped = UpgradedHistory.map(seed);
+            var version = "version " + definition.type().version();
+            for (int i = 0; i < mapped.size(); i++) {
+                if (!(mapped.get(i) instanceof FactEvent fact)) {
+                    continue;
+                }
+                now = fact.at();
+                TransitionResult<?> result;
+                try {
+                    result = apply(fact.fact(), fact instanceof WorkflowStarted started ? started.businessKey() : null);
+                } catch (RuntimeException e) {
+                    divergence = version + " failed while replaying " + UpgradeReplay.describe(fact) + ": " + e;
+                    return;
+                }
+                replayed++;
+                divergence = UpgradeReplay.mismatch(mapped, i, result, RequestEquality.typeNameAndEquals(), version);
+                if (divergence == null && TransitionLoop.continuedAsNew(result).isPresent()) {
+                    divergence = version + " continues as new after " + UpgradeReplay.describe(fact) + ", which the history does not";
+                }
+                if (divergence != null) {
+                    return;
+                }
             }
+            now = start;
+        }
+
+        /** One transition at {@link #now}, recorded in the trace; the snapshot taken when due */
+        private TransitionResult<?> apply(Fact fact, String businessKey) {
             var full = loop.store().load(definition.type().name(), id);
             List<HistoryEvent> history = snapshot != null
                                          ? new SnapshottedHistory(snapshot, full.subList(snapshot.size(), full.size()), () -> full)
                                          : full;
-            TransitionResult<?> result = loop.transition(definition, id, fact, now, history);
+            TransitionResult<?> result = loop.transition(definition, id, fact, now, history, businessKey);
             if (snapshotEvery > 0 && result.view().size() - (snapshot == null ? 0 : snapshot.size()) >= snapshotEvery) {
                 WorkflowSnapshots.encode(definition, result.view(), result.state(), HistorySnapshot.upgradesIn(loop.store().load(definition.type().name(), id), 0))
                                  .flatMap(WorkflowSnapshots::decode)
@@ -209,6 +286,14 @@ final class DefaultShadowRun implements ShadowRun {
             }
             view = result.view();
             trace.add(new TraceEntry(now, fact, result.recorded()));
+            return result;
+        }
+
+        private void transition(Fact fact) {
+            if (++transitions > MAX_TRANSITIONS) {
+                throw new IllegalStateException("Shadow run of " + definition.type() + " exceeded " + MAX_TRANSITIONS + " transitions at virtual time " + now);
+            }
+            TransitionResult<?> result = apply(fact, null);
             if (TransitionLoop.continuedAsNew(result).isPresent()) {
                 // phase 8: the next generation starts at once; the closed generation's open steps are abandoned
                 var businessKey = view.businessKey().orElse(null);
@@ -227,13 +312,22 @@ final class DefaultShadowRun implements ShadowRun {
         }
 
         private ShadowRunResult result() {
+            if (divergence != null) {
+                Object state;
+                try {
+                    state = loop.state(definition, id).orElse(null);
+                } catch (RuntimeException e) {
+                    state = null;
+                }
+                return new ShadowRunResult(new ShadowOutcome.Diverged(divergence), trace, unstubbed, state, replayed);
+            }
             ShadowOutcome outcome = switch (view.status()) {
                 case COMPLETED -> new ShadowOutcome.Completed(view.result().orElse(null));
                 case FAILED -> new ShadowOutcome.Failed(view.stopReason().orElse(null));
                 case DIVERGED -> new ShadowOutcome.Diverged(view.stopReason().orElse(null));
                 default -> new ShadowOutcome.Waiting();
             };
-            return new ShadowRunResult(outcome, trace, unstubbed, loop.state(definition, id).orElse(null));
+            return new ShadowRunResult(outcome, trace, unstubbed, loop.state(definition, id).orElse(null), replayed);
         }
     }
 }

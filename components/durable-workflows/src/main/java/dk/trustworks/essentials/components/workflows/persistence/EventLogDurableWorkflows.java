@@ -573,7 +573,72 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
     @Override
     public ShadowRun shadow(WorkflowName type, WorkflowId id) {
-        throw new UnsupportedOperationException("A shadow run from a live instance arrives in phase 8");
+        return liveShadow(type, id, recorded -> registry.definition(recorded)
+                                                        .orElseThrow(() -> new IllegalArgumentException("Workflow " + type + "/" + id + " runs version " + recorded.version() +
+                                                                                                        ", which is not registered in this deployment")));
+    }
+
+    @Override
+    public ShadowRun shadow(WorkflowName type, WorkflowId id, int version) {
+        requireNonNull(type, "No type provided");
+        var chosen = WorkflowType.of(type.toString(), version);
+        var definition = registry.definition(chosen)
+                                 .orElseThrow(() -> new IllegalArgumentException("Workflow type " + type + " version " + version + " is not registered"));
+        return liveShadow(type, id, recorded -> definition);
+    }
+
+    @Override
+    public ShadowRun shadow(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id) {
+        var chosen = typeOf(definition);
+        return shadow(chosen.name(), id, chosen.version());
+    }
+
+    @Override
+    public ShadowRun shadow(WorkflowDefinition<?, ?> definition, WorkflowId id) {
+        requireNonNull(definition, "No definition provided");
+        var type = requireNonNull(definition.type(), "Definition " + definition.getClass().getName() + " returned no type");
+        return liveShadow(type.name(), id, recorded -> definition);
+    }
+
+    /**
+     * Phase 8: reads the current generation's history in a read-only unit of work (the caller's, or a new one that
+     * writes nothing): no head-row lock, nothing appended, enqueued or snapshotted. A continue that commits between
+     * reading the head row and reading the stream leaves the read generation ending in {@code WorkflowContinuedAsNew};
+     * the read is then repeated for the next generation.
+     */
+    private ShadowRun liveShadow(WorkflowName type, WorkflowId id, java.util.function.Function<WorkflowType, WorkflowDefinition<?, ?>> choose) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        record Loaded(int generation, List<HistoryEvent> history) {
+        }
+        var loaded = inUnitOfWork(() -> {
+            for (int read = 0; read < 3; read++) {
+                var generation = readGeneration(type, id, false);
+                if (generation.isEmpty()) {
+                    return Optional.<Loaded>empty();
+                }
+                var history = historyStore.generation(generation.get()).load(type, id);
+                if (history.isEmpty() || !(history.getLast() instanceof HistoryEvent.WorkflowContinuedAsNew)) {
+                    return Optional.of(new Loaded(generation.get(), history));
+                }
+            }
+            throw new IllegalStateException("Workflow " + type + "/" + id + " kept continuing as new while its history was read for a shadow run; try again");
+        }).orElseThrow(() -> new IllegalArgumentException("Workflow " + type + "/" + id + " does not exist; there is nothing to shadow"));
+        var where = "Workflow " + type + "/" + id + " (generation " + loaded.generation() + ")";
+        if (loaded.history().isEmpty()) {
+            throw new IllegalArgumentException(where + " has no history; there is nothing to shadow");
+        }
+        var view = HistoryView.of(loaded.history());
+        if (view.isStopped() && view.status() != WorkflowInstanceStatus.COMPLETED) {
+            throw new IllegalArgumentException(where + " is " + view.status() + (view.stopReason().map(r -> " (" + r + ")").orElse("")) +
+                                               "; only a running, waiting or completed instance can be shadowed");
+        }
+        var definition = choose.apply(recordedType(view, type, id));
+        if (!definition.type().name().equals(type)) {
+            throw new IllegalArgumentException("Definition " + definition.getClass().getName() + " is of workflow type " + definition.type().name() +
+                                               ", not " + type);
+        }
+        return ShadowRun.fromHistory(definition, id, loaded.generation(), loaded.history());
     }
 
     // ------------------------------------------------------------------------------------------------ queue

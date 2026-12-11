@@ -124,7 +124,41 @@ public interface DurableWorkflows {
     ShadowRun shadow(Class<? extends WorkflowDefinition<?, ?>> definition);
 
     /**
-     * A shadow run continuing from a live instance's history, read-only.
+     * A shadow run continuing from a live instance (phase 8), under the version the instance runs: the history of its
+     * current generation is read once, read-only (no lock is taken, nothing is appended or enqueued, the unit of work
+     * it reads in writes nothing), and replayed through its recorded upgrades, so completed steps replay their recorded
+     * results; the run then continues in memory with the given stubs, signals and virtual time. Activities never run.
+     * A completed instance can be shadowed: it replays to its result.
+     *
+     * @throws IllegalArgumentException when the instance does not exist, has stopped other than by completing (failed,
+     *                                  terminated, diverged), or runs a version that is not registered here
      */
     ShadowRun shadow(WorkflowName type, WorkflowId id);
+
+    /**
+     * {@link #shadow(WorkflowName, WorkflowId)} under registered version {@code version} of the instance's type
+     * instead of the one it runs: the manual pre-deploy check. When that version contradicts the recorded history,
+     * {@code run()} reports {@code ShadowOutcome.Diverged} with the reason.
+     *
+     * @throws IllegalArgumentException as {@link #shadow(WorkflowName, WorkflowId)}, or when {@code version} is not
+     *                                  registered
+     */
+    ShadowRun shadow(WorkflowName type, WorkflowId id, int version);
+
+    /**
+     * {@link #shadow(WorkflowName, WorkflowId, int)} under the registered version whose definition is of class
+     * {@code definition}.
+     *
+     * @throws IllegalArgumentException as {@link #shadow(WorkflowName, WorkflowId)}, or when no registered version has
+     *                                  that class
+     */
+    ShadowRun shadow(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id);
+
+    /**
+     * {@link #shadow(WorkflowName, WorkflowId, int)} under {@code definition}, which need not be registered: the
+     * pre-deploy check of a version that is not deployed yet against a real instance of its type.
+     *
+     * @throws IllegalArgumentException as {@link #shadow(WorkflowName, WorkflowId)}
+     */
+    ShadowRun shadow(WorkflowDefinition<?, ?> definition, WorkflowId id);
 }

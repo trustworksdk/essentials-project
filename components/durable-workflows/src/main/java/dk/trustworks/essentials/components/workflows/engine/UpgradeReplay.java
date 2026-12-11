@@ -38,8 +38,11 @@ import java.util.*;
  * For a diverged instance the fact that diverged is the exception: the history recorded no effects for it, so the
  * target version's effects for it are not compared but returned, to be appended with the upgrade or resume.
  * Engine records (attempts, ignored facts, the divergence itself) are not compared.
+ * <p>
+ * A shadow run from a live instance (phase 8) runs the same check fact by fact through {@link #mismatch}, so its
+ * pre-deploy divergence check and an upgrade agree on what contradicts a history.
  */
-final class UpgradeReplay {
+public final class UpgradeReplay {
     record Result(String refusal, List<HistoryEvent> newEvents) {
     }
 
@@ -65,25 +68,51 @@ final class UpgradeReplay {
             } catch (RuntimeException e) {
                 return refused(version + " failed while replaying " + describe(fact) + ": " + e);
             }
-            if (result.ignored()) {
-                return refused(version + " does not expect " + describe(fact) + " at that point of the history: " +
-                               ((FactIgnored) result.appended().getFirst()).reason());
-            }
-            var replayed = result.appended().subList(1, result.appended().size());
-            var divergence = replayed.stream().filter(WorkflowDiverged.class::isInstance).map(WorkflowDiverged.class::cast).findFirst();
-            if (divergence.isPresent()) {
-                return refused(version + " diverges at " + describe(fact) + ": " + divergence.get().reason());
+            var mismatch = mismatch(mapped, i, result, equality, version, i == divergingFact);
+            if (mismatch != null) {
+                return refused(mismatch);
             }
             if (i == divergingFact) {
-                newEvents.addAll(replayed);
-                continue;
-            }
-            var mismatch = compare(effectsAfter(mapped, i), replayed, equality, version);
-            if (mismatch != null) {
-                return refused("after " + describe(fact) + ", " + mismatch);
+                newEvents.addAll(result.appended().subList(1, result.appended().size()));
             }
         }
         return new Result(null, newEvents);
+    }
+
+    /**
+     * Checks one replayed fact against the history it was read from (phase 8, a shadow run from a live instance): the
+     * transition that replayed the fact at {@code factIndex} of {@code mapped} must not have ignored it, must not have
+     * diverged, and must have asked for the effects the history recorded after that fact (compared as {@link #replay}
+     * does).
+     *
+     * @param mapped    the history read through its upgrades ({@link UpgradedHistory#map})
+     * @param factIndex the index in {@code mapped} of the {@link FactEvent} {@code result} replayed
+     * @param result    the replayed transition
+     * @param equality  how requests are compared
+     * @param version   how the replaying version is named in the reason, e.g. {@code "version 2"}
+     * @return null when the replayed transition matches the history, else why it does not
+     */
+    public static String mismatch(List<HistoryEvent> mapped, int factIndex, TransitionResult<?> result, RequestEquality equality, String version) {
+        return mismatch(mapped, factIndex, result, equality, version, false);
+    }
+
+    private static String mismatch(List<HistoryEvent> mapped, int factIndex, TransitionResult<?> result, RequestEquality equality, String version,
+                                   boolean divergingFact) {
+        var fact = mapped.get(factIndex);
+        if (result.ignored()) {
+            return version + " does not expect " + describe(fact) + " at that point of the history: " +
+                   ((FactIgnored) result.appended().getFirst()).reason();
+        }
+        var replayed = result.appended().subList(1, result.appended().size());
+        var divergence = replayed.stream().filter(WorkflowDiverged.class::isInstance).map(WorkflowDiverged.class::cast).findFirst();
+        if (divergence.isPresent()) {
+            return version + " diverges at " + describe(fact) + ": " + divergence.get().reason();
+        }
+        if (divergingFact) {
+            return null;
+        }
+        var mismatch = compare(effectsAfter(mapped, factIndex), replayed, equality, version);
+        return mismatch == null ? null : "after " + describe(fact) + ", " + mismatch;
     }
 
     private static Result refused(String reason) {
@@ -150,7 +179,8 @@ final class UpgradeReplay {
         };
     }
 
-    static String describe(HistoryEvent event) {
+    /** @return how a reason names {@code event}, e.g. "the result of step 'reserve'" */
+    public static String describe(HistoryEvent event) {
         return switch (event) {
             case WorkflowStarted ignored -> "the start";
             case HistoryEvent.ActivityCompleted e -> "the result of step '" + e.step() + "'";

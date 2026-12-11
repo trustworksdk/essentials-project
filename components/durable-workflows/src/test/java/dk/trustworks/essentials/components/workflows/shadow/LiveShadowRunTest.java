@@ -1,0 +1,215 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.shadow;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+import dk.trustworks.essentials.components.workflows.examples.trading.OrderLifecycle;
+import dk.trustworks.essentials.components.workflows.upgrade.StepIdMap;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.time.*;
+import java.util.*;
+
+import static dk.trustworks.essentials.components.workflows.examples.trading.TradingMessages.*;
+import static org.assertj.core.api.Assertions.*;
+
+/**
+ * Phase 8 (C): a shadow run that continues from an existing history ({@link ShadowRun#fromHistory}), as
+ * {@code DurableWorkflows.shadow(type, id)} runs it on the history it read.
+ */
+class LiveShadowRunTest {
+    static final Instant    T0    = Instant.parse("2026-12-14T09:00:00Z");
+    static final WorkflowId ID    = WorkflowId.of("o-1");
+    static final PlaceOrder ORDER = new PlaceOrder("o-1", "a-1", "NOVO-B", Side.BUY, 100, new BigDecimal("10.00"),
+                                                   T0.plus(Duration.ofHours(8)), T0.plus(Duration.ofDays(2)));
+
+    /** Version 2 of E2 that calls step 'reserve' 'hold'; registered without an upgrade it contradicts a v1 history */
+    static final class RenamedReserve implements WorkflowDefinition<PlaceOrder, OrderLifecycle.State> {
+        private final OrderLifecycle v1 = new OrderLifecycle();
+
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("OrderLifecycle", 2);
+        }
+
+        @Override
+        public OrderLifecycle.State initialState(PlaceOrder input) {
+            return v1.initialState(input);
+        }
+
+        @Override
+        public OrderLifecycle.State evolve(OrderLifecycle.State state, Fact fact, Instant at) {
+            return v1.evolve(state, fact, at);
+        }
+
+        @Override
+        public List<Effect> decide(OrderLifecycle.State state, Fact fact, Instant at) {
+            return v1.decide(state, fact, at).stream()
+                     .map(e -> e instanceof Effect.ScheduleActivity s && s.step().is("reserve") ? new Effect.ScheduleActivity(StepId.of("hold"), s.request(), s.options()) : e)
+                     .toList();
+        }
+    }
+
+    /** A live E2 order: reserved, submitted, waiting for fills until the day-close timer */
+    static TransitionLoop waitingOrder() {
+        var loop = TransitionLoop.inMemory();
+        var definition = new OrderLifecycle();
+        loop.start(definition, ID, ORDER, T0);
+        loop.transition(definition, ID, new Fact.ActivityCompleted(StepId.of("reserve"), new Reserved("res-1")), T0.plusSeconds(1));
+        return loop;
+    }
+
+    static List<HistoryEvent> history(TransitionLoop loop) {
+        return loop.store().load(WorkflowName.of("OrderLifecycle"), ID);
+    }
+
+    @Test
+    void a_waiting_order_whose_exchange_never_fills_expires_in_shadow() {
+        var history = history(waitingOrder());
+
+        var result = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history)
+                              .stub(SubmitToExchange.class, r -> new Submitted("x-1"))
+                              .stub(ReleaseReservation.class, r -> new Done())
+                              .run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(new OrderResult(OrderOutcome.EXPIRED_UNFILLED, 0)));
+        assertThat(result.replayed()).isEqualTo(2);
+        assertThat(result.trace().get(0).at()).isEqualTo(T0);
+        assertThat(result.trace().get(1).at()).isEqualTo(T0.plusSeconds(1));
+        // the open step 'submit' is resolved by its stub at the virtual start, the time of the last entry
+        assertThat(result.trace().get(2).fact()).isEqualTo(new Fact.ActivityCompleted(StepId.of("submit"), new Submitted("x-1")));
+        assertThat(result.trace().get(2).at()).isEqualTo(T0.plusSeconds(1));
+        assertThat(result.trace().get(3).fact()).isEqualTo(new Fact.TimerFired(TimerId.of("day-close")));
+        assertThat(result.trace().get(3).at()).isEqualTo(ORDER.closesAt());
+        assertThat(result.unstubbed()).isEmpty();
+        assertThat(history).hasSize(history(waitingOrder()).size());
+    }
+
+    @Test
+    void the_recorded_result_of_a_completed_step_is_replayed_not_stubbed() {
+        var result = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history(waitingOrder()))
+                              .stub(HoldFunds.class, r -> {
+                                  throw new IllegalStateException("a completed step must not be resolved again");
+                              })
+                              .stub(SubmitToExchange.class, r -> new Submitted("x-1"))
+                              .stub(ReleaseReservation.class, r -> new Done())
+                              .run();
+
+        assertThat(result.outcome()).isInstanceOf(ShadowOutcome.Completed.class);
+        assertThat(result.finalState()).isInstanceOfSatisfying(OrderLifecycle.State.class, s -> assertThat(s.reservationId()).isEqualTo("res-1"));
+    }
+
+    @Test
+    void scripted_signals_are_delivered_after_the_last_entry_of_the_history() {
+        var last = T0.plusSeconds(1);
+        var result = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history(waitingOrder()))
+                              .stub(SubmitToExchange.class, r -> new Submitted("x-1"))
+                              .stub(Settle.class, r -> new Done())
+                              .signal(Duration.ofMinutes(5), new Fill("f-1", 100, new BigDecimal("10.00")))
+                              .run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(new OrderResult(OrderOutcome.SETTLED, 100)));
+        assertThat(result.trace()).filteredOn(t -> t.fact() instanceof Fact.SignalReceived)
+                                  .singleElement()
+                                  .satisfies(t -> assertThat(t.at()).isEqualTo(last.plus(Duration.ofMinutes(5))));
+    }
+
+    @Test
+    void a_claimed_attempt_in_progress_is_resolved_by_its_stub() {
+        var history = new ArrayList<>(history(waitingOrder()));
+        history.add(new ActivityStarted(StepId.of("submit"), 1, "worker-1", T0.plusSeconds(61), T0.plusSeconds(2)));
+
+        var result = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history)
+                              .stub(SubmitToExchange.class, r -> new Submitted("x-shadow"))
+                              .stub(ReleaseReservation.class, r -> new Done())
+                              .run();
+
+        assertThat(result.trace().get(result.replayed()).fact()).isEqualTo(new Fact.ActivityCompleted(StepId.of("submit"), new Submitted("x-shadow")));
+        assertThat(result.trace().get(result.replayed()).at()).isEqualTo(T0.plusSeconds(2));
+        assertThat(result.outcome()).isInstanceOf(ShadowOutcome.Completed.class);
+    }
+
+    @Test
+    void strict_and_lenient_apply_to_the_open_steps() {
+        assertThatThrownBy(() -> ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history(waitingOrder())).run())
+                .isInstanceOfSatisfying(UnstubbedActivityException.class, e -> assertThat(e.getMessage()).contains("submit"));
+
+        var lenient = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history(waitingOrder())).lenient().run();
+        assertThat(lenient.unstubbed()).containsExactly(StepId.of("submit"), StepId.of("release"));
+    }
+
+    @Test
+    void a_version_that_renames_a_step_without_an_upgrade_is_reported_as_diverged() {
+        var result = ShadowRun.fromHistory(new RenamedReserve(), ID, 0, history(waitingOrder())).lenient().run();
+
+        assertThat(result.outcome()).isInstanceOfSatisfying(ShadowOutcome.Diverged.class,
+                                                            d -> assertThat(d.reason()).contains("version 2").contains("'hold'").contains("the start"));
+        assertThat(result.replayed()).isEqualTo(1);
+        assertThat(result.trace()).hasSize(1);
+        assertThat(result.unstubbed()).isEmpty();
+    }
+
+    @Test
+    void the_history_is_read_through_its_recorded_upgrades() {
+        var history = new ArrayList<>(history(waitingOrder()));
+        history.add(new WorkflowUpgraded(WorkflowType.of("OrderLifecycle", 1), WorkflowType.of("OrderLifecycle", 2),
+                                         StepIdMap.builder().rename("reserve", "hold").build(), T0.plusSeconds(3)));
+
+        var result = ShadowRun.fromHistory(new RenamedReserve(), ID, 0, history)
+                              .stub(SubmitToExchange.class, r -> new Submitted("x-1"))
+                              .stub(ReleaseReservation.class, r -> new Done())
+                              .run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(new OrderResult(OrderOutcome.EXPIRED_UNFILLED, 0)));
+        assertThat(result.trace().get(1).fact()).isEqualTo(new Fact.ActivityCompleted(StepId.of("hold"), new Reserved("res-1")));
+        // the same history under v1 now contradicts it: v1 asks for 'reserve', which the upgrade renamed
+        assertThat(ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history).lenient().run().outcome()).isInstanceOf(ShadowOutcome.Diverged.class);
+    }
+
+    @Test
+    void a_completed_instance_replays_to_its_result() {
+        var loop = waitingOrder();
+        var definition = new OrderLifecycle();
+        loop.transition(definition, ID, new Fact.ActivityCompleted(StepId.of("submit"), new Submitted("x-1")), T0.plusSeconds(2));
+        loop.transition(definition, ID, new Fact.TimerFired(TimerId.of("day-close")), ORDER.closesAt());
+        loop.transition(definition, ID, new Fact.ActivityCompleted(StepId.of("release"), new Done()), ORDER.closesAt().plusSeconds(1));
+
+        var result = ShadowRun.fromHistory(definition, ID, 0, history(loop)).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(new OrderResult(OrderOutcome.EXPIRED_UNFILLED, 0)));
+        assertThat(result.replayed()).isEqualTo(5).isEqualTo(result.trace().size());
+    }
+
+    @Test
+    void a_live_shadow_takes_no_input_or_id_and_never_starts_before_its_history_ends() {
+        var run = ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, history(waitingOrder()));
+        assertThatThrownBy(() -> run.input(ORDER)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> run.workflowId(WorkflowId.of("other"))).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> run.startingAt(T0).run()).isInstanceOf(IllegalStateException.class).hasMessageContaining("before the last entry");
+    }
+
+    @Test
+    void an_empty_history_or_another_type_is_refused() {
+        assertThatThrownBy(() -> ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, List.of())).isInstanceOf(IllegalArgumentException.class);
+        var other = List.<HistoryEvent>of(new WorkflowStarted(WorkflowType.of("Other", 1), ORDER, T0, null));
+        assertThatThrownBy(() -> ShadowRun.fromHistory(new OrderLifecycle(), ID, 0, other)).isInstanceOf(IllegalArgumentException.class)
+                                                                                            .hasMessageContaining("Other");
+    }
+}

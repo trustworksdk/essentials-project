@@ -35,6 +35,18 @@ import java.util.function.Function;
  * Phase 1 limits: a stub that throws produces {@code ActivityFailed} at once, with <b>no retries</b> (the
  * {@code RetrySchedule} is not applied in a shadow run); a run is bounded to {@value #MAX_TRANSITIONS} transitions,
  * after which it throws {@link IllegalStateException} (a workflow that re-arms a timer forever never ends on its own).
+ * <p>
+ * <b>From a live instance</b> (phase 8, {@code DurableWorkflows.shadow(type, id)} or {@link #fromHistory}): instead of
+ * a start, the run first replays the facts of the instance's history (read through its recorded upgrades) through
+ * the chosen definition, at their recorded times, so completed steps replay their recorded results. After every
+ * replayed fact the effects the definition asks for must be the effects the history recorded (the check an upgrade
+ * runs); when they are not, the run stops at once with {@link ShadowOutcome.Diverged} — the pre-deploy check of a new
+ * version against a real instance. Then it continues in shadow as above: every step that is open at the end of the
+ * history (scheduled, no result yet) is resolved by its stub, in scheduling order, a claimed attempt in progress
+ * included (the real attempt's result is never awaited or seen); pending timers fire on the virtual clock; scripted
+ * signals are delivered {@code after} the virtual start, which is the time of the history's last entry. The first
+ * {@link ShadowRunResult#replayed()} entries of the trace are the replayed ones. A completed instance replays to
+ * {@link ShadowOutcome.Completed}.
  */
 public interface ShadowRun {
     /**
@@ -45,15 +57,36 @@ public interface ShadowRun {
     }
 
     /**
+     * A shadow run that continues from an existing history (phase 8), without a {@code DurableWorkflows}: what
+     * {@code DurableWorkflows.shadow(type, id)} runs on the history it loaded. {@code history} is the history of one
+     * generation as it is stored (with its {@code WorkflowUpgraded} records, unmapped); it is copied, never changed.
+     *
+     * @param definition the version to run; it may differ from the version the history runs (the pre-deploy check)
+     * @param id         the instance's id (the step DSL seeds {@code random()} and {@code uuid()} with it)
+     * @param generation the history's generation; a {@code continueAsNew} in the shadow starts the one after it
+     * @param history    the generation's history; it must start with {@code WorkflowStarted}
+     * @throws IllegalArgumentException when the history is empty or does not start with {@code WorkflowStarted}, or
+     *                                  its type name is not {@code definition}'s
+     */
+    static ShadowRun fromHistory(WorkflowDefinition<?, ?> definition, WorkflowId id, int generation, java.util.List<dk.trustworks.essentials.components.workflows.engine.HistoryEvent> history) {
+        return new DefaultShadowRun(definition, id, generation, history);
+    }
+
+    /**
      * The most transitions one shadow run performs before it gives up.
      */
     int MAX_TRANSITIONS = 10_000;
 
+    /**
+     * @throws IllegalStateException on a shadow run from a live instance, whose input is recorded in its history
+     */
     ShadowRun input(Object input);
 
     /**
      * The id the shadow instance runs under. Default {@code shadow-run}. The step DSL seeds {@code random()} and
      * {@code uuid()} with it, so set it to reproduce a live instance's numbers.
+     *
+     * @throws IllegalStateException on a shadow run from a live instance, which runs under the instance's id
      */
     ShadowRun workflowId(WorkflowId workflowId);
 
@@ -72,6 +105,9 @@ public interface ShadowRun {
     /**
      * The virtual instant the run starts at. Default {@link Instant#EPOCH}. Set it when the input carries absolute
      * instants (a market close, a settlement date), so the trace reads in the input's time.
+     * <p>
+     * From a live instance: where the continuation starts, by default the time of the history's last entry; an
+     * instant before that is refused by {@link #run()} ({@link IllegalStateException}).
      */
     ShadowRun startingAt(Instant start);
 
@@ -97,7 +133,8 @@ public interface ShadowRun {
 
     /**
      * @throws UnstubbedActivityException in strict mode, when the run reaches an activity with no stub
-     * @throws IllegalStateException      when no input was given, or the run exceeds {@link #MAX_TRANSITIONS}
+     * @throws IllegalStateException      when no input was given, or the run exceeds {@link #MAX_TRANSITIONS}; from a
+     *                                     live instance, when {@link #startingAt} is before the history's last entry
      */
     ShadowRunResult run();
 }

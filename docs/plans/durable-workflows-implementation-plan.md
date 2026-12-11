@@ -346,7 +346,7 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   snapshots. Record the numbers in the design document.
 - `workflows.shadow(workflowId)`: the live history loaded read-only, then continued in shadow.
 
-**Status (2026-12-11).** Split in three parts.
+**Status: done 2026-12-11 (parts A, B and C).** Split in three parts.
 
 - **8A, done:** snapshots and the history limit. `wf_snapshots` written every `snapshotEvery` entries (default 100)
   in the transition's transaction, holding the engine's bookkeeping, the prefix's upgrades and the definition's state
@@ -361,7 +361,14 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   snapshot and lease rows, and enqueue the new generation's first effects. Old-generation messages are acknowledged
   and ignored; everything addressed by id reaches the head's generation; the view keeps one row per id. Shadow runs
   follow continues. Tests: `TransitionLoopTest`, `StepWorkflowTest`, `ContinueAsNewIT`. Settled as G98-G104.
-- **8C, next:** `workflows.shadow(workflowId)` from a live instance.
+- **8C, done:** `shadow(type, id)` from a live instance, plus `shadow(type, id, version)`, `shadow(definitionClass, id)`
+  and `shadow(definition, id)` (an unregistered version) for the manual pre-deploy check. The current generation's
+  history is read once without a lock and writes nothing; the shadow replays its facts through the chosen version at
+  their recorded times (read through recorded upgrades), checks each fact's effects against the history as an upgrade
+  does (`UpgradeReplay.mismatch`, `ShadowOutcome.Diverged` on a contradiction), then resolves the open steps by stub
+  (a claimed attempt in progress included) and continues on virtual time from the last entry. A completed instance
+  replays to its result; a failed, terminated or diverged one is refused. Tests: `LiveShadowRunTest`,
+  `LiveShadowIT` (every table unchanged after a shadow). Settled as G106-G110.
 
 ## Phase 9: admin API and admin UI
 
