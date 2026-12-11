@@ -323,9 +323,19 @@ type and the type allows it:
 |---|---|---|
 | `DurableQueueDeserializationException` | No | The stored bytes will not parse on the hundredth attempt either |
 | `MismatchedInputException` | No | Same |
-| `NoClassDefFoundError` | No | A missing class is a deployment fault, not a transient one |
 | `IllegalArgumentException` (incl. `NumberFormatException`) | **Yes** | The house guard idiom, frequently thrown about data that may be valid later |
 | `ClassCastException` | **Yes** | Usually a genuine bug, but a cast against a projection that has not caught up is legitimately transient |
+
+`MessageDeliveryClassifier` (and its javadoc) also lists `NoClassDefFoundError`, not overridable, but no queue consumer
+ever classifies one. It is a `LinkageError`, which `Exceptions.isCriticalError` treats as critical, and every consumer -
+`DefaultDurableQueueConsumer`, `CentralizedMessageFetcher` and the shard-owned adapter - rethrows a critical error
+(found anywhere in the cause or suppressed chain) before classifying. So a `NoClassDefFoundError` from a handler is not
+dead-lettered and not acknowledged: it propagates as a critical error.
+
+The shard-owned queues' `DurableQueues` adapter applies this list too, in the same order and with the same opt-out
+(since the release after 0.61.1), except that a stored message whose payload fails to deserialize is retried there
+until the policy runs out rather than dead-lettered at once - see
+[LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md#consumeroptions--per-consumer), "What counts as a failure".
 
 `IllegalArgumentException` on that list is the one that surprises people. `FailFast.requireNonNull(...)` and
 `requireTrue(...)` — the validation idiom used across this codebase — throw it, and so does Kotlin's
@@ -341,7 +351,7 @@ RedeliveryPolicy.exponentialBackoff()
     .build();
 ```
 
-Two limits on that opt-out. It cannot override the three types marked "No" above, and it does not lift
+Two limits on that opt-out. It cannot override the types marked "No" above, and it does not lift
 `maximumNumberOfRedeliveries` — the message is still dead-lettered once its attempts are used up. Note also
 that `MessageDeliveryErrorHandler.alwaysRetry()` is *not* the same thing: it means "I have no opinion", so the
 built-in list still applies. Only the explicit `alwaysRetryOn(...)` list overrides it.

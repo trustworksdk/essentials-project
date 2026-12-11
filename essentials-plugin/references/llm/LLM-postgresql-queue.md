@@ -371,15 +371,19 @@ CREATE INDEX idx_*_ordered_head
 
 A failed delivery is either retried according to the `RedeliveryPolicy` or dead-lettered immediately. The
 consumer asks the policy's `MessageDeliveryErrorHandler` first, then applies its own built-in list of permanent
-error types. Two of the five can be overridden by an explicit `alwaysRetryOn(...)`; three cannot:
+error types. Two can be overridden by an explicit `alwaysRetryOn(...)`; the others cannot:
 
 | Type | Overridable by `alwaysRetryOn` |
 |---|---|
 | `DurableQueueDeserializationException` | No |
 | `MismatchedInputException` | No |
-| `NoClassDefFoundError` | No |
 | `IllegalArgumentException` (incl. `NumberFormatException`) | **Yes** |
 | `ClassCastException` | **Yes** |
+
+`MessageDeliveryClassifier` also lists `NoClassDefFoundError` (not overridable), but no consumer ever reaches it with
+one: a `NoClassDefFoundError` is a `LinkageError`, which every queue consumer rethrows as a critical error before
+classifying - anywhere in the cause or suppressed chain. It is not dead-lettered and the message is not
+acknowledged; the error propagates.
 
 `IllegalArgumentException` on that list is the common surprise: `FailFast.requireNonNull(...)` /
 `requireTrue(...)` and Kotlin's `require(...)` all throw it, so a `@MessageHandler` that guards its arguments
@@ -387,6 +391,13 @@ dead-letters its message on the first delivery attempt unless the policy opts ou
 
 The whole cause chain is examined, not just the thrown exception and the deepest root cause. Overriding does
 not lift `maximumNumberOfRedeliveries`.
+
+**Shard-owned queues classify the same way.** Since the release after 0.61.1, `ShardOwnedDurableQueues`
+(`postgresql-queue-shard-owned-adapter`) applies these rules, in this order, with the same `alwaysRetryOn(...)`
+opt-out, and dead-letters a permanent error on its first delivery through the engine's `spi.DeadLetterRequested`. One
+difference remains: on the shard-owned adapter a stored message whose payload fails to deserialize is retried on the
+policy's backoff until it runs out, and only then dead-lettered, where `PostgresqlDurableQueues` dead-letters it on the
+first delivery. Details: [LLM-postgresql-queue-shard-owned.md § `ConsumerOptions` — per consumer](./LLM-postgresql-queue-shard-owned.md#consumeroptions--per-consumer), "What counts as a failure".
 
 See [LLM-foundation.md](./LLM-foundation.md) for `MessageDeliveryErrorHandler`, the opt-out, the
 `RedeliveryPolicy` strategies and the recipe for validating inside a handler.

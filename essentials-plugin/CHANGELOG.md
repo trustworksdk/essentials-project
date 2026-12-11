@@ -3,6 +3,20 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-5 — targets Essentials 0.61.1
+
+- **Shard-owned queues: dead-letter classification** — the shard-owned queue reference documents the engine's
+  `spi.DeadLetterRequested` (dead-letters on this attempt; counted, observed, the key blocked behind it) next to
+  `RedeliveryRequested`, and says that the `DurableQueues` adapter now classifies a handler's failure as
+  `PostgresqlDurableQueues` does: the policy's verdict first, then the built-in permanent-error list over the cause
+  chain, with the same `alwaysRetryOn(...)` opt-out, so an `IllegalArgumentException` is dead-lettered on its first
+  delivery. The one remaining difference is documented too: a stored payload that fails to deserialize is retried on
+  the shard-owned adapter until the policy runs out. The postgresql-queue reference's "Dead-Letter Classification" says
+  the shard-owned queues behave the same, apart from that.
+- **`NoClassDefFoundError` is not dead-lettered** — the foundation and postgresql-queue references no longer list it
+  among the permanent errors a queue dead-letters: it is a `LinkageError`, which every queue consumer rethrows as a
+  critical error before classifying, so it propagates instead. No skill, rule or script changed.
+
 ## 0.61.1-4 — targets Essentials 0.61.1
 
 - **Admin console: contributed views** — the admin reference has a new section, "Admin UI: contributed views": how
