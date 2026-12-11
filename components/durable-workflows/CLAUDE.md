@@ -97,3 +97,9 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   the published admin modules do not know it; the REST side is `spring-boot-starter-durable-workflows-admin`. Payload
   type names from callers go through `WorkflowPayloadTypes` only, never `Class.forName`. Engine additions:
   `DurableWorkflows.resume`/`history`, `WorkflowDefinition.signalTypes()`, `WorkflowFailed.byEngine`.
+  Roles (`DurableWorkflowsRoles`): `essentials_workflow_reader` for reads and shadow runs, `essentials_workflow_writer`
+  for changes, and `essentials_workflow_payload_reader` (G124), which gates no operation but decides whether
+  `getInstance`'s timeline payloads and `shadow`'s result and trace payloads come back (as the queues'
+  `QUEUE_PAYLOAD_READER` does); without it they are null or `<redacted TypeName>`, the type names kept.
+  `essentials_admin` has all three. A shadow stub may name `exceptionType` (G125): `shadow.StubFailure` writes it into
+  `Failure.exceptionType` without loading a class.

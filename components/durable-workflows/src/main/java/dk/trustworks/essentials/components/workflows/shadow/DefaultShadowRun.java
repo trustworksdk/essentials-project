@@ -238,6 +238,8 @@ final class DefaultShadowRun implements ShadowRun {
             }
             try {
                 return new Fact.ActivityCompleted(scheduled.step(), stub.apply(request));
+            } catch (StubFailure e) {
+                return new Fact.ActivityFailed(scheduled.step(), e.toFailure());
             } catch (Exception e) {
                 return new Fact.ActivityFailed(scheduled.step(), Failure.of(e));
             }

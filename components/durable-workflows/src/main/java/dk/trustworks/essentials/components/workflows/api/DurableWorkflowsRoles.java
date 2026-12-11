@@ -20,13 +20,18 @@ package dk.trustworks.essentials.components.workflows.api;
  * The roles of the durable workflows admin API (phase 9). Reads, a shadow run included, need {@link #WORKFLOW_READER};
  * every change needs {@link #WORKFLOW_WRITER}; {@code ESSENTIALS_ADMIN} may do both.
  * <p>
+ * {@link #WORKFLOW_PAYLOAD_READER} gates no operation. Like the queues' {@code QUEUE_PAYLOAD_READER}, it decides whether
+ * a read returns application payloads: without it (or {@code ESSENTIALS_ADMIN}) the instance detail's timeline and a
+ * shadow run's result and trace come back with the payload redacted, and the payload type name kept.
+ * <p>
  * Plain role names rather than {@code EssentialsSecurityRoles} entries, because the durable workflows admin surface
  * lives in unreleased modules until durable workflows ship (maintainer decision QP-0ce9f12906). Folding it into the
- * published admin modules moves these two names into {@code EssentialsSecurityRoles} unchanged.
+ * published admin modules moves these names into {@code EssentialsSecurityRoles} unchanged.
  */
 public final class DurableWorkflowsRoles {
     public static final String WORKFLOW_READER = "essentials_workflow_reader";
     public static final String WORKFLOW_WRITER = "essentials_workflow_writer";
+    public static final String WORKFLOW_PAYLOAD_READER = "essentials_workflow_payload_reader";
 
     private DurableWorkflowsRoles() {
     }

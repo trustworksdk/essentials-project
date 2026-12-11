@@ -29,6 +29,11 @@ import java.util.*;
  * <p>
  * Payload types sent as JSON (signals, shadow inputs, stub results) are never loaded by name: only the types the
  * registry knows are accepted ({@link WorkflowPayloadTypes}).
+ * <p>
+ * Application payloads in a response need {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER} (or
+ * {@code ESSENTIALS_ADMIN}), like the queues' {@code QUEUE_PAYLOAD_READER}. Without it the payload JSON is
+ * {@code null} and the payload type name stays: in {@link #getInstance} each timeline entry's {@code payload}, in
+ * {@link #shadow} the {@code result} and each trace line's payloads (written as {@code <redacted TypeName>}).
  */
 public interface DurableWorkflowsApi {
     /**
@@ -40,7 +45,10 @@ public interface DurableWorkflowsApi {
     ApiWorkflowInstancesPage getInstances(Object principal, Optional<WorkflowName> type, Optional<Integer> version, Set<WorkflowInstanceStatus> statuses,
                                           long offset, int limit);
 
-    /** An instance read from its history, with its timeline and steps; empty when it does not exist */
+    /**
+     * An instance read from its history, with its timeline and steps; empty when it does not exist. The timeline's
+     * payloads are {@code null} unless the caller holds {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER}
+     */
     Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id);
 
     /** @return false when the instance does not exist */
@@ -77,6 +85,9 @@ public interface DurableWorkflowsApi {
     /** Per type and version, the instances that have not stopped; optionally of one type */
     List<ApiRunningVersionCount> countRunningPerVersion(Object principal, Optional<WorkflowName> type);
 
-    /** A read-only shadow run of {@code type}, see {@link ApiShadowRequest} */
+    /**
+     * A read-only shadow run of {@code type}, see {@link ApiShadowRequest}. The result is {@code null} and the trace's
+     * payloads redacted unless the caller holds {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER}
+     */
     ApiShadowResult shadow(Object principal, WorkflowName type, ApiShadowRequest request);
 }

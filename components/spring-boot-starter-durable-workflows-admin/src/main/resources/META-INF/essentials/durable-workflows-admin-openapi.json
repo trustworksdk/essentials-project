@@ -3,7 +3,7 @@
   "info": {
     "title": "Essentials Admin API: durable workflows (unreleased fragment)",
     "version": "0",
-    "description": "Hand-written contract fragment for the durable workflows admin endpoints served by spring-boot-starter-durable-workflows-admin. Paths are relative to the admin API base path (essentials.admin-api.base-path), like the main Essentials admin API contract. Each operation lists the roles that satisfy it under x-required-roles; essentials_admin satisfies every operation. Folded into the generated contract (admin-api-spec) when durable workflows are released; see the module's CLAUDE.md."
+    "description": "Hand-written contract fragment for the durable workflows admin endpoints served by spring-boot-starter-durable-workflows-admin. Paths are relative to the admin API base path (essentials.admin-api.base-path), like the main Essentials admin API contract. Each operation lists the roles that satisfy it under x-required-roles; essentials_admin satisfies every operation. Folded into the generated contract (admin-api-spec) when durable workflows are released; see the module's CLAUDE.md. Operations that return application payloads also list, under x-payload-roles, the roles that see those payloads; without one of them the payload JSON is null (or redacted in a shadow trace) and the payload type name stays, like the queues' essentials_queue_payload_reader."
   },
   "tags": [
     {
@@ -237,6 +237,10 @@
         },
         "x-required-roles": [
           "essentials_workflow_reader",
+          "essentials_admin"
+        ],
+        "x-payload-roles": [
+          "essentials_workflow_payload_reader",
           "essentials_admin"
         ]
       }
@@ -1121,6 +1125,10 @@
         "x-required-roles": [
           "essentials_workflow_reader",
           "essentials_admin"
+        ],
+        "x-payload-roles": [
+          "essentials_workflow_payload_reader",
+          "essentials_admin"
         ]
       }
     }
@@ -1294,7 +1302,7 @@
             "nullable": true
           },
           "payload": {
-            "description": "Any JSON value.",
+            "description": "The event's payload as JSON. Null unless the caller holds the essentials_workflow_payload_reader or essentials_admin role; payloadType is always set.",
             "nullable": true
           }
         },
@@ -1540,6 +1548,11 @@
             "type": "string",
             "nullable": true,
             "description": "When set, the stubbed activity fails with this message."
+          },
+          "exceptionType": {
+            "type": "string",
+            "nullable": true,
+            "description": "Only with failure: the name written as-is into the failure's exceptionType, so a definition that branches on the failure's type can be shadowed. No class is loaded from it. Absent, the type is DefaultDurableWorkflowsApi$ShadowStubFailure."
           }
         },
         "description": "A stubbed activity answer for a shadow run."
@@ -1631,13 +1644,15 @@
             "nullable": true
           },
           "fact": {
-            "type": "string"
+            "type": "string",
+            "description": "The fact as a readable summary. Without the essentials_workflow_payload_reader or essentials_admin role every payload in it reads <redacted TypeName>."
           },
           "effects": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "The effects as readable summaries, payloads redacted like fact."
           }
         },
         "description": "One step of a shadow run's trace."
@@ -1659,7 +1674,7 @@
             "nullable": true
           },
           "result": {
-            "description": "Any JSON value.",
+            "description": "The completed run's result as JSON. Null unless the caller holds the essentials_workflow_payload_reader or essentials_admin role.",
             "nullable": true
           },
           "trace": {

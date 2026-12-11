@@ -25,6 +25,8 @@ import dk.trustworks.essentials.shared.security.*;
 import org.junit.jupiter.api.*;
 import tools.jackson.databind.node.JsonNodeFactory;
 
+import dk.trustworks.essentials.components.workflows.shadow.StubFailure;
+
 import java.lang.reflect.Proxy;
 import java.time.*;
 import java.util.*;
@@ -45,11 +47,15 @@ class DurableWorkflowsApiTest {
     private final List<String>       calls   = new ArrayList<>();
     private       WorkflowInstanceStatus status = WorkflowInstanceStatus.WAITING_SIGNAL;
     private       DurableWorkflowsApi api;
+    private       EssentialsSecurityProvider security;
+    private       DurableWorkflows engine;
+    private       EventStoreUnitOfWorkFactory<EventStoreUnitOfWork> noDatabase;
 
     @BeforeEach
+    @SuppressWarnings("unchecked")
     void setUp() {
         var registry = UpgradeFlow.registry(UpgradeFlow.V1, UpgradeFlow.V2);
-        var security = new EssentialsSecurityProvider() {
+        security = new EssentialsSecurityProvider() {
             @Override
             public boolean isAllowed(Object principal, String requiredRole) {
                 return granted.contains(requiredRole);
@@ -60,12 +66,11 @@ class DurableWorkflowsApiTest {
                 return Optional.of("p");
             }
         };
-        @SuppressWarnings("unchecked")
-        EventStoreUnitOfWorkFactory<EventStoreUnitOfWork> noDatabase = (EventStoreUnitOfWorkFactory<EventStoreUnitOfWork>) Proxy.newProxyInstance(
+        noDatabase = (EventStoreUnitOfWorkFactory<EventStoreUnitOfWork>) Proxy.newProxyInstance(
                 getClass().getClassLoader(), new Class<?>[]{EventStoreUnitOfWorkFactory.class}, (proxy, method, args) -> {
                     throw new UnsupportedOperationException("no database in this test");
                 });
-        var engine = (DurableWorkflows) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{DurableWorkflows.class}, (proxy, method, args) -> {
+        engine = (DurableWorkflows) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{DurableWorkflows.class}, (proxy, method, args) -> {
             calls.add(method.getName());
             return switch (method.getName()) {
                 case "status" -> KNOWN.equals(args[1]) ? Optional.of(new WorkflowStatus(UpgradeFlow.V1.type(), KNOWN, 0, status, null, 0, null, null, T0, T0, null))
@@ -193,6 +198,7 @@ class DurableWorkflowsApiTest {
     @Test
     void a_shadow_from_input_maps_stubs_signals_and_mode() {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
         var reserve = new ApiShadowStub(UpgradeFlow.Reserve.class.getName(), String.class.getName(), JSON.textNode("reserved"), null);
         var ship    = new ApiShadowStub(UpgradeFlow.Ship.class.getName(), String.class.getName(), JSON.textNode("shipped"), null);
         var signal  = new ApiShadowSignal(Duration.ofHours(4), UpgradeFlow.Go.class.getName(), JSON.objectNode().put("by", "ops"));
@@ -234,6 +240,94 @@ class DurableWorkflowsApiTest {
     }
 
     @Test
+    void a_stub_failure_without_an_exception_type_keeps_the_stub_failure_type() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        var api = failureTypeApi();
+
+        var result = api.shadow("p", FailureTypeFlow.NAME, failureTypeShadow(new ApiShadowStub(UpgradeFlow.Reserve.class.getName(), null, null, "out of stock")));
+
+        assertThat(result.outcome()).isEqualTo("FAILED");
+        assertThat(result.reason()).isEqualTo("failed as " + DefaultDurableWorkflowsApi.ShadowStubFailure.class.getName() + ": out of stock");
+    }
+
+    @Test
+    void a_stub_failure_names_an_exception_type_a_definition_branches_on() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
+        var api = failureTypeApi();
+
+        // no such class anywhere: the name is only written into Failure.exceptionType
+        var outOfStock = api.shadow("p", FailureTypeFlow.NAME, failureTypeShadow(
+                new ApiShadowStub(UpgradeFlow.Reserve.class.getName(), null, null, "out of stock", FailureTypeFlow.OUT_OF_STOCK)));
+        assertThat(outOfStock.outcome()).isEqualTo("COMPLETED");
+        assertThat(outOfStock.result().asString()).isEqualTo("backordered");
+        assertThat(outOfStock.trace().get(1).fact()).contains(FailureTypeFlow.OUT_OF_STOCK);
+
+        var other = api.shadow("p", FailureTypeFlow.NAME, failureTypeShadow(
+                new ApiShadowStub(UpgradeFlow.Reserve.class.getName(), null, null, "no route", "com.acme.NetworkException")));
+        assertThat(other.outcome()).isEqualTo("FAILED");
+        assertThat(other.reason()).isEqualTo("failed as com.acme.NetworkException: no route");
+    }
+
+    @Test
+    void a_stub_exception_type_needs_a_failure_and_a_name() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        var api = failureTypeApi();
+
+        assertThatThrownBy(() -> api.shadow("p", FailureTypeFlow.NAME, failureTypeShadow(
+                new ApiShadowStub(UpgradeFlow.Reserve.class.getName(), String.class.getName(), JSON.textNode("ok"), null, FailureTypeFlow.OUT_OF_STOCK))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("exceptionType");
+        assertThatThrownBy(() -> api.shadow("p", FailureTypeFlow.NAME, failureTypeShadow(
+                new ApiShadowStub(UpgradeFlow.Reserve.class.getName(), null, null, "out of stock", " "))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("exceptionType");
+        assertThatThrownBy(() -> new StubFailure(" ", "x")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** Branches on the failure's exception type: an out-of-stock failure completes as backordered, any other fails */
+    static final class FailureTypeFlow implements WorkflowDefinition<FailureTypeFlow.Order, FailureTypeFlow.Order> {
+        static final WorkflowName NAME         = WorkflowName.of("FailureTypeFlow");
+        static final String       OUT_OF_STOCK = "com.acme.OutOfStockException";
+
+        record Order(String name) {
+        }
+
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of(NAME.toString(), 1);
+        }
+
+        @Override
+        public Order initialState(Order input) {
+            return input;
+        }
+
+        @Override
+        public Order evolve(Order state, Fact fact, Instant at) {
+            return state;
+        }
+
+        @Override
+        public List<Effect> decide(Order order, Fact fact, Instant at) {
+            return switch (fact) {
+                case Fact.Started _ -> List.of(Effects.schedule("reserve", new UpgradeFlow.Reserve(order.name(), "reserve:")));
+                case Fact.ActivityCompleted _ -> List.of(Effects.complete("reserved"));
+                case Fact.ActivityFailed(var step, var failure) when OUT_OF_STOCK.equals(failure.exceptionType()) -> List.of(Effects.complete("backordered"));
+                case Fact.ActivityFailed(var step, var failure) -> List.of(Effects.fail("failed as " + failure.exceptionType() + ": " + failure.message()));
+                default -> List.of();
+            };
+        }
+    }
+
+    private DurableWorkflowsApi failureTypeApi() {
+        var registry = UpgradeFlow.activities(new WorkflowRegistry()).register(new FailureTypeFlow());
+        return new DefaultDurableWorkflowsApi(security, engine, new DurableWorkflowsQueries(noDatabase, registry), registry);
+    }
+
+    private static ApiShadowRequest failureTypeShadow(ApiShadowStub stub) {
+        return new ApiShadowRequest(null, null, null, JSON.objectNode().put("name", "n"), List.of(stub), List.of(), "STRICT", null);
+    }
+
+    @Test
     void a_shadow_request_is_checked_before_it_runs() {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
         var input = JSON.objectNode().put("name", "n");
@@ -255,6 +349,7 @@ class DurableWorkflowsApiTest {
     @Test
     void an_instance_comes_with_a_readable_timeline_and_its_attempts() {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
 
         var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
 
@@ -268,6 +363,75 @@ class DurableWorkflowsApiTest {
             assertThat(step.attempts().getFirst().error()).isEqualTo("boom");
         });
         assertThat(api.getInstance("p", NAME, WorkflowId.of("unknown"))).isEmpty();
+    }
+
+    // ------------------------------------------------------------------------------------------------ payload redaction
+
+    @Test
+    void a_reader_without_the_payload_role_gets_payload_types_but_no_payloads() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+
+        var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
+        assertThat(detail.timeline()).extracting(ApiTimelineEntry::payload).containsOnlyNulls();
+        assertThat(detail.timeline()).extracting(ApiTimelineEntry::payloadType)
+                                     .containsExactly(UpgradeFlow.Input.class.getName(), UpgradeFlow.Reserve.class.getName(), null, String.class.getName());
+        assertThat(detail.timeline()).extracting(ApiTimelineEntry::summary).noneMatch(summary -> summary.contains("reserve:") || summary.contains("reserved:n"));
+        assertThat(detail.steps()).singleElement().satisfies(step -> assertThat(step.requestType()).isEqualTo(UpgradeFlow.Reserve.class.getName()));
+
+        var shadow = api.shadow("p", NAME, shadowWithPayloads());
+        assertThat(shadow.outcome()).isEqualTo("COMPLETED");
+        assertThat(shadow.result()).isNull();
+        var lines = shadowLines(shadow);
+        assertThat(lines).noneMatch(line -> line.contains("reserve:") || line.contains("by=ops") || line.contains("shipped") || line.contains("done"));
+        assertThat(lines).anyMatch(line -> line.contains("<redacted " + UpgradeFlow.Input.class.getName() + ">"))
+                         .anyMatch(line -> line.contains("<redacted " + UpgradeFlow.Reserve.class.getName() + ">"))
+                         .anyMatch(line -> line.contains("<redacted " + UpgradeFlow.Go.class.getName() + ">"))
+                         .anyMatch(line -> line.contains("Complete[result=<redacted java.lang.String>]"));
+    }
+
+    @Test
+    void a_payload_reader_gets_the_payloads() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
+
+        var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
+        assertThat(detail.timeline().get(0).payload().get("name").asString()).isEqualTo("n");
+        assertThat(detail.timeline().get(1).payload().get("prefix").asString()).isEqualTo("reserve:");
+        assertThat(detail.timeline().get(3).payload().asString()).isEqualTo("reserved:n");
+
+        var shadow = api.shadow("p", NAME, shadowWithPayloads());
+        assertThat(shadow.result().asString()).isEqualTo("done");
+        var lines = shadowLines(shadow);
+        assertThat(lines).noneMatch(line -> line.contains("<redacted"));
+        assertThat(lines).anyMatch(line -> line.contains("reserve:")).anyMatch(line -> line.contains("by=ops"));
+    }
+
+    @Test
+    void the_payload_role_alone_reads_nothing_and_essentials_admin_gets_the_payloads() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
+        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN)).isInstanceOf(EssentialsSecurityException.class);
+
+        granted.clear();
+        granted.add(EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName());
+        assertThat(api.getInstance("p", NAME, KNOWN).orElseThrow().timeline().get(1).payload()).isNotNull();
+        assertThat(api.shadow("p", NAME, shadowWithPayloads()).result().asString()).isEqualTo("done");
+    }
+
+    private static ApiShadowRequest shadowWithPayloads() {
+        var reserve = new ApiShadowStub(UpgradeFlow.Reserve.class.getName(), String.class.getName(), JSON.textNode("reserved"), null);
+        var ship    = new ApiShadowStub(UpgradeFlow.Ship.class.getName(), String.class.getName(), JSON.textNode("shipped"), null);
+        var signal  = new ApiShadowSignal(Duration.ofHours(4), UpgradeFlow.Go.class.getName(), JSON.objectNode().put("by", "ops"));
+        var input   = JSON.objectNode().put("name", "n").put("external", false).put("waitForGo", true);
+        return new ApiShadowRequest(null, 1, null, input, List.of(reserve, ship), List.of(signal), null, null);
+    }
+
+    private static List<String> shadowLines(ApiShadowResult shadow) {
+        var lines = new ArrayList<String>();
+        shadow.trace().forEach(entry -> {
+            lines.add(entry.fact());
+            lines.addAll(entry.effects());
+        });
+        return lines;
     }
 
     @Test

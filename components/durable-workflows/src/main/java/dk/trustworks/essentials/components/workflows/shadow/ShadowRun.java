@@ -91,7 +91,8 @@ public interface ShadowRun {
     ShadowRun workflowId(WorkflowId workflowId);
 
     /**
-     * Resolves every step whose request is of {@code requestType}. A stub may throw to fail the attempt. A stub for the
+     * Resolves every step whose request is of {@code requestType}. A stub may throw to fail the attempt; the failure's
+     * exception type is the thrown class's name, or the name a {@link StubFailure} carries. A stub for the
      * exact request class wins; otherwise the first registered stub whose type the request is an instance of. A second
      * stub for the same type replaces the first.
      */

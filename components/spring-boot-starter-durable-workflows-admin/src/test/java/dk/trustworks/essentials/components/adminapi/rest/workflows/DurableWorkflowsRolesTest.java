@@ -19,6 +19,7 @@ import dk.trustworks.essentials.components.adminapi.rest.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.api.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.persistence.DurableWorkflowsQueries;
 import dk.trustworks.essentials.components.workflows.upgrade.UpgradeSummary;
 import dk.trustworks.essentials.shared.security.*;
@@ -50,6 +51,8 @@ class DurableWorkflowsRolesTest {
     private static final String INSTANCE = BASE + "/workflows/instances/orders/w-1";
     private static final String READER   = DurableWorkflowsRoles.WORKFLOW_READER;
     private static final String WRITER   = DurableWorkflowsRoles.WORKFLOW_WRITER;
+    private static final String PAYLOADS = DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER;
+    private static final String SECRET   = "card 4111-1111";
     private static final String ADMIN    = EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName();
 
     private final Set<String> roles = new HashSet<>();
@@ -92,7 +95,7 @@ class DurableWorkflowsRolesTest {
                                  .build();
     }
 
-    /** Knows one running instance, orders/w-1; every other read finds nothing. */
+    /** Knows one running instance, orders/w-1, started with {@link #SECRET} as its input; every other read finds nothing. */
     private static DurableWorkflows fakeEngine() {
         var status = new WorkflowStatus(WorkflowType.of("orders", 1), WorkflowId.of("w-1"), 0, WorkflowInstanceStatus.RUNNING, null, 1, null, null,
                                         Instant.parse("2026-12-01T10:00:00Z"), Instant.parse("2026-12-01T10:00:00Z"), null);
@@ -100,7 +103,8 @@ class DurableWorkflowsRolesTest {
             var known = args != null && args.length > 1 && WorkflowId.of("w-1").equals(args[1]);
             return switch (method.getName()) {
                 case "status" -> known ? Optional.of(status) : Optional.empty();
-                case "history" -> List.of();
+                case "history" -> known ? List.of(new HistoryEvent.WorkflowStarted(WorkflowType.of("orders", 1), SECRET, Instant.parse("2026-12-01T10:00:00Z")))
+                                        : List.of();
                 case "cancel", "terminate" -> null;
                 case "resume" -> known;
                 case "upgrade" -> WorkflowType.of("orders", (Integer) args[2]);
@@ -197,6 +201,41 @@ class DurableWorkflowsRolesTest {
         shadowWithBadMode().andExpect(status().isBadRequest());
         cancel().andExpect(status().isOk());
         upgrade().andExpect(status().isOk());
+    }
+
+    @Test
+    void a_reader_without_the_payload_role_gets_the_payload_type_but_not_the_payload() throws Exception {
+        roles.add(READER);
+
+        getInstance().andExpect(status().isOk())
+                     .andExpect(jsonPath("$.timeline[0].payloadType").value(String.class.getName()))
+                     .andExpect(jsonPath("$.timeline[0].payload").doesNotExist())
+                     .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(SECRET))));
+    }
+
+    @Test
+    void a_reader_with_the_payload_role_gets_the_payload() throws Exception {
+        roles.add(READER);
+        roles.add(PAYLOADS);
+
+        getInstance().andExpect(status().isOk())
+                     .andExpect(jsonPath("$.timeline[0].payloadType").value(String.class.getName()))
+                     .andExpect(jsonPath("$.timeline[0].payload").value(SECRET));
+    }
+
+    @Test
+    void the_payload_role_alone_reads_nothing() throws Exception {
+        roles.add(PAYLOADS);
+
+        getInstance().andExpect(status().isForbidden());
+        shadowWithBadMode().andExpect(status().isForbidden());
+    }
+
+    @Test
+    void the_essentials_admin_role_gets_the_payload() throws Exception {
+        roles.add(ADMIN);
+
+        getInstance().andExpect(status().isOk()).andExpect(jsonPath("$.timeline[0].payload").value(SECRET));
     }
 
     @Test

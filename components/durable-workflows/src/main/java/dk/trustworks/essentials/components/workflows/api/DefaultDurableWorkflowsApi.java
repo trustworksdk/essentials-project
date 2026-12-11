@@ -99,7 +99,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             return Optional.empty();
         }
         var history = workflows.history(type, id);
-        return Optional.of(new ApiWorkflowInstanceDetail(ApiWorkflowInstance.from(status.get()), timeline(history), steps(history)));
+        return Optional.of(new ApiWorkflowInstanceDetail(ApiWorkflowInstance.from(status.get()), timeline(history, payloadReader(principal)), steps(history)));
     }
 
     @Override
@@ -248,10 +248,14 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
         for (var stub : Optional.ofNullable(request.stubs()).orElse(List.of())) {
             requireNonNull(stub, "A stub is null");
             Class requestType = payloadTypes.requestType(stub.requestType());
+            if (stub.exceptionType() != null && (stub.failure() == null || stub.exceptionType().isBlank())) {
+                throw new IllegalArgumentException("A stub's exceptionType needs a failure message and cannot be blank");
+            }
             if (stub.failure() != null) {
                 var failure = stub.failure();
+                var exceptionType = stub.exceptionType();
                 run.stub(requestType, r -> {
-                    throw new ShadowStubFailure(failure);
+                    throw exceptionType == null ? new ShadowStubFailure(failure) : new StubFailure(exceptionType, failure);
                 });
             } else {
                 var result = read(stub.result(), payloadTypes.resultType(stub.resultType()), "stub result");
@@ -269,10 +273,13 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             run.startingAt(request.startingAt());
         }
         run = mode.equals("STRICT") ? run.strict() : run.lenient();
-        return result(run.run());
+        return result(run.run(), payloadReader(principal));
     }
 
-    /** The failure a stub with a {@code failure} message answers with; its class name is the recorded exception type */
+    /**
+     * The failure a stub with a {@code failure} message and no {@code exceptionType} answers with; its class name is the
+     * recorded exception type
+     */
     public static final class ShadowStubFailure extends RuntimeException {
         public ShadowStubFailure(String message) {
             super(message);
@@ -280,13 +287,18 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     }
 
     static ApiShadowResult result(ShadowRunResult result) {
+        return result(result, true);
+    }
+
+    /** @param payloads false redacts the result to null and every payload in the trace to {@code <redacted TypeName>} */
+    static ApiShadowResult result(ShadowRunResult result, boolean payloads) {
         String outcome;
         String reason = null;
         JsonNode value = null;
         switch (result.outcome()) {
             case ShadowOutcome.Completed c -> {
                 outcome = "COMPLETED";
-                value = c.result() == null ? null : WorkflowJson.mapper().valueToTree(c.result());
+                value = c.result() == null || !payloads ? null : WorkflowJson.mapper().valueToTree(c.result());
             }
             case ShadowOutcome.Failed f -> {
                 outcome = "FAILED";
@@ -303,9 +315,38 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             }
         }
         var trace = result.trace().stream()
-                          .map(e -> new ApiShadowTraceEntry(e.at(), String.valueOf(e.fact()), e.effects().stream().map(String::valueOf).toList()))
+                          .map(e -> new ApiShadowTraceEntry(e.at(), payloads ? String.valueOf(e.fact()) : redacted(e.fact()),
+                                                            e.effects().stream().map(f -> payloads ? String.valueOf(f) : redacted(f)).toList()))
                           .toList();
         return new ApiShadowResult(outcome, reason, value, trace, result.unstubbed().stream().map(Object::toString).toList(), result.replayed());
+    }
+
+    /** The fact's {@code toString} with every application payload replaced by its type name */
+    private static String redacted(Fact fact) {
+        return switch (fact) {
+            case Fact.Started f -> "Started[input=" + redacted(f.input()) + "]";
+            case Fact.ActivityCompleted f -> "ActivityCompleted[step=" + f.step() + ", result=" + redacted(f.result()) + "]";
+            case Fact.SignalReceived f -> "SignalReceived[signal=" + redacted(f.signal()) + "]";
+            case Fact.ActivityFailed f -> String.valueOf(f);
+            case Fact.TimerFired f -> String.valueOf(f);
+            case Fact.CancelRequested f -> String.valueOf(f);
+        };
+    }
+
+    /** The effect's {@code toString} with every application payload replaced by its type name */
+    private static String redacted(Effect effect) {
+        return switch (effect) {
+            case Effect.ScheduleActivity e -> "ScheduleActivity[step=" + e.step() + ", request=" + redacted(e.request()) + ", options=" + e.options() + "]";
+            case Effect.Complete e -> "Complete[result=" + redacted(e.result()) + "]";
+            case Effect.ContinueAsNew e -> "ContinueAsNew[input=" + redacted(e.input()) + "]";
+            case Effect.StartTimer e -> String.valueOf(e);
+            case Effect.CancelTimer e -> String.valueOf(e);
+            case Effect.Fail e -> String.valueOf(e);
+        };
+    }
+
+    private static String redacted(Object payload) {
+        return payload == null ? "null" : "<redacted " + payload.getClass().getName() + ">";
     }
 
     private WorkflowDefinition<?, ?> registeredDefinition(WorkflowName type, String definitionClass) {
@@ -330,6 +371,11 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     // ------------------------------------------------------------------------------------------------ the history, readable
 
     static List<ApiTimelineEntry> timeline(List<HistoryEvent> history) {
+        return timeline(history, true);
+    }
+
+    /** @param payloads false keeps each entry's payload type name and leaves its payload JSON null */
+    static List<ApiTimelineEntry> timeline(List<HistoryEvent> history, boolean payloads) {
         var entries = new ArrayList<ApiTimelineEntry>(history.size());
         for (int i = 0; i < history.size(); i++) {
             var event = history.get(i);
@@ -357,7 +403,9 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                 case WorkflowResumed e -> entry(i, e.at(), "ENGINE", name, null, null, "resumed: " + e.reason(), null);
                 case FactIgnored e -> entry(i, e.at(), "ENGINE", name, null, null, "ignored " + e.fact() + ": " + e.reason(), null);
             };
-            entries.add(entry);
+            entries.add(payloads || entry.payload() == null ? entry
+                                                            : new ApiTimelineEntry(entry.position(), entry.at(), entry.kind(), entry.event(), entry.step(), entry.attempt(),
+                                                                                   entry.summary(), entry.payloadType(), null));
         }
         return entries;
     }
@@ -421,6 +469,12 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
 
     private void writer(Object principal) {
         requireRole(principal, DurableWorkflowsRoles.WORKFLOW_WRITER);
+    }
+
+    /** Whether the caller may see application payloads, like the queues' {@code QUEUE_PAYLOAD_READER} */
+    private boolean payloadReader(Object principal) {
+        return securityProvider.isAllowed(principal, DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER)
+                || securityProvider.isAllowed(principal, EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName());
     }
 
     private void requireRole(Object principal, String role) {

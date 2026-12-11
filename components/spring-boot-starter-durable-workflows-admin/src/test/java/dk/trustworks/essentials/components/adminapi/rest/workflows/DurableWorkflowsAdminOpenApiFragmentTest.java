@@ -15,7 +15,7 @@
  */
 package dk.trustworks.essentials.components.adminapi.rest.workflows;
 
-import dk.trustworks.essentials.components.workflows.api.DurableWorkflowsRoles;
+import dk.trustworks.essentials.components.workflows.api.*;
 import dk.trustworks.essentials.shared.security.EssentialsSecurityRoles;
 import org.junit.jupiter.api.*;
 import org.springframework.web.bind.annotation.*;
@@ -30,7 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * The hand-written OpenAPI fragment {@value #FRAGMENT} against {@link DurableWorkflowsController}: every handler method
  * has exactly one path and method in the fragment and the fragment has nothing else, every operation lists its roles
- * under {@code x-required-roles} (the extension the generated admin API contract uses), every path parameter is
+ * under {@code x-required-roles} (the extension the generated admin API contract uses), exactly the operations whose
+ * response carries application payloads list the payload roles under {@code x-payload-roles}, every path parameter is
  * declared and every schema reference resolves. Parsed with Jackson 3 only: swagger-core (Jackson 2) is banned here.
  */
 class DurableWorkflowsAdminOpenApiFragmentTest {
@@ -38,6 +39,9 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
     private static final Pattern PATH_PARAMETER = Pattern.compile("\\{([^}]+)}");
     private static final String  READER         = DurableWorkflowsRoles.WORKFLOW_READER;
     private static final String  WRITER         = DurableWorkflowsRoles.WORKFLOW_WRITER;
+    private static final String  PAYLOADS       = DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER;
+    /** The responses that carry application payloads, redacted without {@link #PAYLOADS} */
+    private static final Set<Class<?>> PAYLOAD_RESPONSES = Set.of(ApiWorkflowInstanceDetail.class, ApiShadowResult.class);
     private static final String  ADMIN          = EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName();
 
     private static JsonNode fragment;
@@ -96,6 +100,31 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             node.forEach(r -> roles.add(r.asString()));
             var expected = key.startsWith("GET ") || key.endsWith("/shadow") ? READER : WRITER;
             assertThat(roles).as(key).containsExactly(expected, ADMIN);
+        });
+    }
+
+    @Test
+    void exactly_the_operations_returning_payloads_list_the_payload_roles() {
+        var payloadOperations = new TreeSet<String>();
+        for (var method : DurableWorkflowsController.class.getDeclaredMethods()) {
+            if (!PAYLOAD_RESPONSES.contains(method.getReturnType())) {
+                continue;
+            }
+            var get  = method.getAnnotation(GetMapping.class);
+            var post = method.getAnnotation(PostMapping.class);
+            payloadOperations.add(get != null ? "GET " + get.value()[0] : "POST " + post.value()[0]);
+        }
+        assertThat(payloadOperations).hasSize(PAYLOAD_RESPONSES.size());
+        fragmentOperations().forEach((key, operation) -> {
+            var node = operation.get("x-payload-roles");
+            if (payloadOperations.contains(key)) {
+                assertThat(node).as(key + " x-payload-roles").isNotNull();
+                var roles = new ArrayList<String>();
+                node.forEach(r -> roles.add(r.asString()));
+                assertThat(roles).as(key).containsExactly(PAYLOADS, ADMIN);
+            } else {
+                assertThat(node).as(key + " has no payloads").isNull();
+            }
         });
     }
 
