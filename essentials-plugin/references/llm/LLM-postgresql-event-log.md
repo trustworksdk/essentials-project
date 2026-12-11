@@ -418,7 +418,7 @@ most often touched:
 | `health.cache-ttl` | `10s` | How long `EventLogParkedHealthIndicator` reuses its parked summary |
 | `health.terminal-parked-status` | `DOWN` | Health status while any subscription has a terminal parked head (any Spring Boot status code) |
 | `progress-save-interval` | `1s` | Periodic resume-point save of `FRESH` reactors |
-| `hole-probe-wait-max` | `100ms` | Most time between two running-set probes of an aggregate type while a hole of it waits |
+| `hole-probe-wait-max` | `100ms` | Most time between two running-set probes of an aggregate type while a hole of it waits (a same-JVM rollback probes at once) |
 | `cross-jvm-wake-up` | `true` | `NOTIFY`/`LISTEN` wake-ups between instances |
 | `lease-duration` / `lease-renewal-interval` / `lease-local-stop` | `15s` / `4s` / `7s` | Exclusive-subscription leases |
 | `node-name` | empty | Prefix of the lease owner id, for operators |
@@ -430,6 +430,14 @@ longer commit. The probe is paced to cost about 1 % of one core across the clust
 probe seconds away. `hole-probe-wait-max` caps the wait while a hole waits, so while holes wait the 1 % probe budget
 is a **soft target**, not a limit (one probe per 100 ms per reader at the default). Outside holes nothing changes.
 Raise it to spend less database CPU on probes; lower it to retire holes sooner.
+
+A rollback in the same JVM does not wait for that clock. When a unit of work that appended rolls back, the commit
+callback (`EventLog.commitCallback()`, registered by `EventLogEventStore`, and the Spring synchronization of
+`EventLogCommits.afterSpringCommit`) calls `EventLog.afterRollback(types)`: the type's reader is woken and its next two
+probes run at once, so the hole retires in a few milliseconds (measured: about 107 ms before, 5-9 ms after, at the
+defaults). Code that appends on a connection it rolls back itself calls `afterRollback` after `rollback()`. It is a hint:
+the hole still retires only on a probe that proves nothing can commit into it, so a wrong call costs a read, never an
+event. Other JVMs are not told and retire the hole on their own clock, within `hole-probe-wait-max`.
 
 ## Observability
 

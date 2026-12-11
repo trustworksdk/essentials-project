@@ -32,8 +32,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Tier 2's commit paths: an append on the application's transaction wakes the event log after the
- * commit, through foundation's unit of work and through a Spring {@code TransactionSynchronization}; a rollback wakes
- * nothing. The backstop is 60 s, so a delivery within seconds is the wake's.
+ * commit, through foundation's unit of work and through a Spring {@code TransactionSynchronization}; a rollback delivers
+ * nothing, and its rollback wake lets a {@code CONTIGUOUS} subscriber past the hole it left. The backstop is 60 s and the
+ * hole probe wait 10 s, so a delivery within seconds is the wake's.
  */
 class EventLogCommitsIT extends AbstractProcessorIT {
     private final Set<Long>  received = ConcurrentHashMap.newKeySet();
@@ -44,7 +45,8 @@ class EventLogCommitsIT extends AbstractProcessorIT {
         eventLog.stop();
         eventLog = EventLog.builder()
                            .setDataSource(engineDataSource)
-                           .setSettings(EventLogSettings.defaults().withBackstopInterval(Duration.ofSeconds(60)).withCrossJvmWakeUp(false))
+                           .setSettings(EventLogSettings.defaults().withBackstopInterval(Duration.ofSeconds(60)).withCrossJvmWakeUp(false)
+                                                         .withHoleProbeWaitMax(Duration.ofSeconds(10)))
                            .build();
         eventLog.start();
         eventLog.registerAggregateType(ORDERS);
@@ -93,6 +95,42 @@ class EventLogCommitsIT extends AbstractProcessorIT {
         awaitTrue("the committed append delivered", Duration.ofSeconds(10), () -> received.size() == 1);
         // the rolled-back append took global order 1 or none; only the committed one is delivered
         assertThat(received).hasSize(1);
+    }
+
+    @Test
+    void a_rolled_back_spring_transaction_lets_a_contiguous_subscriber_past_its_hole_at_once() throws Exception {
+        var contiguous = ConcurrentHashMap.<Long>newKeySet();
+        var ordered = EventReactor.builder("ordered", ORDERS)
+                                  .ownership(Ownership.perInstance("node-1"))
+                                  .consistency(ConsistencyMode.CONTIGUOUS)
+                                  .on(Added.class, event -> contiguous.add(event.globalOrder().longValue()))
+                                  .build(eventLog, serializer)
+                                  .start();
+        try {
+            awaitTrue("attached", Duration.ofSeconds(10), () -> ordered.handle().orElseThrow().status().phase().equals("ATTACHED"));
+            var template = new TransactionTemplate(transactionManager);
+            template.executeWithoutResult(status -> {
+                try {
+                    append(DataSourceUtils.getConnection(pool), "rolled-back");
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+                EventLogCommits.afterSpringCommit(eventLog, ORDERS);
+                status.setRollbackOnly();
+            });
+            template.executeWithoutResult(status -> {
+                try {
+                    append(DataSourceUtils.getConnection(pool), "above");
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+                EventLogCommits.afterSpringCommit(eventLog, ORDERS);
+            });
+            // Without the rollback wake the hole waits for the 10 s hole probe clock
+            awaitTrue("the commit above the hole delivered", Duration.ofSeconds(5), () -> contiguous.size() == 1);
+        } finally {
+            ordered.stop();
+        }
     }
 
     @Test

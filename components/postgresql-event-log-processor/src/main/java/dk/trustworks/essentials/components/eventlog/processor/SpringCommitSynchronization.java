@@ -66,6 +66,9 @@ final class SpringCommitSynchronization {
         @Override
         public void afterCompletion(int status) {
             TransactionSynchronizationManager.unbindResourceIfPossible(key);
+            if (status == STATUS_ROLLED_BACK) {
+                eventLog.commitCallback().afterRollback(null, List.copyOf(types), null);
+            }
         }
     }
 }

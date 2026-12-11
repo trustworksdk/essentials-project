@@ -24,8 +24,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * Tier 2's commit path: after an append to {@code aggregateType} on an application transaction,
- * register here so that {@link EventLog#afterCommit(Collection)} runs once the transaction has committed - never before,
- * and not after a rollback (a rolled-back writer's hole retires on a later probe).
+ * register here so that {@link EventLog#afterCommit(Collection)} runs once the transaction has committed - never before -
+ * and {@link EventLog#afterRollback(Collection)} once it has rolled back, so the rolled-back writer's hole retires on a
+ * probe made at once instead of on the hole probe clock.
  */
 public final class EventLogCommits {
     private EventLogCommits() {
@@ -43,7 +44,7 @@ public final class EventLogCommits {
 
     /**
      * On the current Spring transaction: one {@code org.springframework.transaction.support.TransactionSynchronization} per transaction and event log calls
-     * {@link EventLog#commitCallback()} with every type registered, after commit. Without an active synchronization
+     * {@link EventLog#commitCallback()} with every type registered, after commit or after rollback. Without an active synchronization
      * (autocommit) it wakes at once.
      */
     public static void afterSpringCommit(EventLog eventLog, String aggregateType) {
