@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.activity.ActivityLeaseLostException;
+import dk.trustworks.essentials.components.workflows.activity.ActivityToken;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
@@ -341,18 +342,18 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         var started = history(NAME, id).stream().filter(ActivityStarted.class::isInstance).map(ActivityStarted.class::cast).findFirst().orElseThrow();
         assertThat(started.leaseUntil()).as("an async lease is the start-to-close timeout").isEqualTo(started.at().plusSeconds(60));
 
-        workflows.completeActivity(NAME, id, STEP, 2, "from the future");
+        workflows.completeActivity(new ActivityToken(NAME, id, 0, STEP, 2), "from the future");
         assertThat(history(NAME, id)).last().isInstanceOfSatisfying(FactIgnored.class, f -> assertThat(f.reason()).contains("attempt 2"));
 
-        workflows.completeActivity(NAME, id, STEP, 1, "paid");
+        workflows.completeActivity(new ActivityToken(NAME, id, 0, STEP, 1), "paid");
         assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
         assertThat(HistoryView.of(history(NAME, id)).result()).contains("paid");
         assertThat(leaseRow(id)).isEmpty();
 
         var size = history(NAME, id).size();
-        workflows.completeActivity(NAME, id, STEP, 1, "again");
+        workflows.completeActivity(new ActivityToken(NAME, id, 0, STEP, 1), "again");
         assertThat(history(NAME, id)).hasSize(size + 1).last().isInstanceOf(FactIgnored.class);
-        assertThatThrownBy(() -> workflows.completeActivity(NAME, WorkflowId.of("missing-" + UUID.randomUUID()), STEP, 1, "x"))
+        assertThatThrownBy(() -> workflows.completeActivity(new ActivityToken(NAME, WorkflowId.of("missing-" + UUID.randomUUID()), 0, STEP, 1), "x"))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("does not exist");
     }
 
@@ -365,17 +366,17 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         awaitHistory(id, has(ActivityStarted.class, 1));
         // the caller's unit of work: rolled back, nothing is recorded
         assertThatThrownBy(() -> unitOfWorkFactory.usingUnitOfWork(uow -> {
-            workflows.failActivity(NAME, id, STEP, 1, new Failure(RuntimeException.class.getName(), "declined", false));
+            workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 1), new Failure(RuntimeException.class.getName(), "declined", false));
             throw new RuntimeException("the caller's command failed");
         })).hasRootCauseMessage("the caller's command failed");
         assertThat(attemptFailures(id)).isEmpty();
 
-        workflows.failActivity(NAME, id, STEP, 1, new Failure(RuntimeException.class.getName(), "declined", false));
+        workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 1), new Failure(RuntimeException.class.getName(), "declined", false));
         assertThat(attemptFailures(id)).singleElement().satisfies(f -> assertThat(f.attempt()).isEqualTo(1));
         assertThat(begun.poll(WAIT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(2);
         awaitHistory(id, has(ActivityStarted.class, 2));
 
-        workflows.failActivity(NAME, id, STEP, 2, new Failure(IllegalStateException.class.getName(), "the card is blocked", false));
+        workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 2), new Failure(IllegalStateException.class.getName(), "the card is blocked", false));
         assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.FAILED);
         assertThat(HistoryView.of(history(NAME, id)).stopReason()).hasValueSatisfying(r -> assertThat(r).contains("the card is blocked"));
         assertThat(leaseRow(id)).isEmpty();
@@ -411,9 +412,9 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         awaitLatch(running);
         awaitHistory(id, has(ActivityStarted.class, 1));
         var size = history(NAME, id).size();
-        assertThatThrownBy(() -> workflows.completeActivity(NAME, id, STEP, 1, "from outside"))
+        assertThatThrownBy(() -> workflows.completeActivity(new ActivityToken(NAME, id, 0, STEP, 1), "from outside"))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("Step 'x'").hasMessageContaining("'Test.External'");
-        assertThatThrownBy(() -> workflows.failActivity(NAME, id, STEP, 1, new Failure("x.Y", "from outside", false)))
+        assertThatThrownBy(() -> workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 1), new Failure("x.Y", "from outside", false)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("'Test.External'");
         assertThat(history(NAME, id)).hasSize(size);
         release.countDown();

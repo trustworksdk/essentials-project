@@ -17,7 +17,7 @@
 package dk.trustworks.essentials.components.workflows.activity;
 
 /**
- * An activity whose result arrives later, through {@code DurableWorkflows.completeActivity(...)}, typically from a
+ * An activity whose result arrives later, through {@code DurableWorkflows.completeActivity(token, result)} with {@link ActivityContext#token()}, typically from a
  * webhook or an Inbox handler. {@link #begin} hands the work to the other system and returns; no thread waits.
  * The attempt's start-to-close timeout still bounds the wait.
  *

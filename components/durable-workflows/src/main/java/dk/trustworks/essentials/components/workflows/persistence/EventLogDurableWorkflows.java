@@ -316,7 +316,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     /**
      * {@code start} is idempotent by id and input (decision G3): the head row is inserted, and when it already exists
      * the recorded input is compared as JSON (G4) with the given one, and a given business key with the recorded one.
-     * After a {@code continueAsNew} the recorded input is the current generation's (G101).
+     * After a {@code continueAsNew} the current generation's input and the original (generation 0) input are both
+     * accepted (G101): a caller that retries its original {@code start} gets the type back, not a refusal.
      */
     private WorkflowType startTransition(WorkflowType type, WorkflowId id, Object input, StartOptions options) {
         requireNonNull(id, "No id provided");
@@ -329,9 +330,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 if (started == null) {
                     throw new IllegalStateException("Workflow " + type.name() + "/" + id + " has a head row but no history");
                 }
-                if (!RequestEquality.json(WorkflowJson.mapper()).equal(started.input(), input)) {
+                var equality = RequestEquality.json(WorkflowJson.mapper());
+                if (!equality.equal(started.input(), input) && !(tx.generation > 0 && equality.equal(originalInput(type.name(), id), input))) {
                     throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with a different input" +
-                                                    (tx.generation > 0 ? " (its current generation " + tx.generation + " continued as new with it)" : "") +
+                                                    (tx.generation > 0 ? " (neither its current generation " + tx.generation + "'s input nor its original one)" : "") +
                                                     ": " + started.input() + ", not " + input);
                 }
                 if (options.businessKey() != null && !options.businessKey().equals(started.businessKey())) {
@@ -344,6 +346,15 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             tx.appended(result);
             return type;
         }));
+    }
+
+    /**
+     * @return generation 0's input, read only when a {@code start} after a continue did not match the current
+     * generation's (G101)
+     */
+    private Object originalInput(WorkflowName type, WorkflowId id) {
+        var original = historyStore.generation(0).load(type, id);
+        return original.isEmpty() ? null : ((WorkflowStarted) original.getFirst()).input();
     }
 
     @Override
@@ -459,47 +470,86 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
-     * Records the result of attempt {@code attempt} of an asynchronous activity's step (G41), in the caller's unit of
-     * work or a new one, for the instance's current generation. A result for an attempt that is not the current,
-     * claimed one, or for a closed step or a stopped instance, is recorded as ignored.
+     * Records the result of the asynchronous activity attempt {@code token} names (G41, G105), in the caller's unit of
+     * work or a new one. A result for an attempt that is not the current, claimed one, for a closed step or a stopped
+     * instance, or for an older generation of the instance (one that continued as new) is recorded as ignored.
      *
      * @throws IllegalStateException          when the instance does not exist, or the step's activity is not an
      *                                        {@code AsyncActivity} (G44)
+     * @throws IllegalArgumentException       when the token names a generation the instance has not reached
      * @throws WorkflowLimitExceededException when {@code result} is above {@code maxPayloadBytes} (G49); nothing is
      *                                        recorded
      */
     @Override
-    public void completeActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Object result) {
-        limits.checkPayload("result of step '" + step + "'", type, id, result);
-        settleFromOutside(type, id, step, attempt, view -> new Outcome(new Fact.ActivityCompleted(step, result), false));
+    public void completeActivity(ActivityToken token, Object result) {
+        requireNonNull(token, "No token provided");
+        limits.checkPayload("result of step '" + token.stepId() + "'", token.workflowType(), token.workflowId(), result);
+        settleFromOutside(token, view -> new Outcome(new Fact.ActivityCompleted(token.stepId(), result), false));
     }
 
     /**
-     * Records the failure of attempt {@code attempt} of an asynchronous activity's step (G41), fenced like
+     * Records the failure of the asynchronous activity attempt {@code token} names (G41, G105), fenced like
      * {@link #completeActivity}. It follows the step's retry schedule; a failure whose exception type is one of the
      * schedule's non-retryable types (or a loadable subclass of one) fails the step at once.
      *
-     * @throws IllegalStateException when the instance does not exist, or the step's activity is not an
-     *                               {@code AsyncActivity} (G44)
+     * @throws IllegalStateException    when the instance does not exist, or the step's activity is not an
+     *                                  {@code AsyncActivity} (G44)
+     * @throws IllegalArgumentException when the token names a generation the instance has not reached
      */
     @Override
-    public void failActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Failure failure) {
+    public void failActivity(ActivityToken token, Failure failure) {
+        requireNonNull(token, "No token provided");
         requireNonNull(failure, "No failure provided");
-        settleFromOutside(type, id, step, attempt, view -> new Outcome(new Fact.ActivityFailed(step, failure),
-                                                                       view.scheduled(step).map(s -> ActivityAttempts.isNonRetryable(s.options().retry(), failure))
-                                                                           .orElse(false)));
+        var step = token.stepId();
+        settleFromOutside(token, view -> new Outcome(new Fact.ActivityFailed(step, failure),
+                                                     view.scheduled(step).map(s -> ActivityAttempts.isNonRetryable(s.options().retry(), failure))
+                                                         .orElse(false)));
     }
 
-    private void settleFromOutside(WorkflowName type, WorkflowId id, StepId step, int attempt, Function<HistoryView, Outcome> outcome) {
-        requireNonNull(type, "No type provided");
-        requireNonNull(id, "No id provided");
-        requireNonNull(step, "No step provided");
+    private void settleFromOutside(ActivityToken token, Function<HistoryView, Outcome> outcome) {
+        var type = token.workflowType();
+        var id = token.workflowId();
+        var step = token.stepId();
         inUnitOfWork(() -> transition(type, id, false, Optional.empty(), tx -> {
             requireExisting(type, id, tx);
+            if (token.generation() > tx.generation) {
+                throw new IllegalArgumentException("The activity token names generation " + token.generation() + " of workflow " + type + "/" + id +
+                                                   ", which it has not reached; its current generation is " + tx.generation);
+            }
+            if (token.generation() < tx.generation) {
+                ignoreForClosedGeneration(token, tx, outcome);
+                return null;
+            }
             requireAsyncActivity(type, id, tx.view, step);
-            settle(type, id, tx, step, attempt, outcome.apply(tx.view), null);
+            settle(type, id, tx, step, token.attempt(), outcome.apply(tx.view), null);
             return null;
         }));
+    }
+
+    /**
+     * Decision G105: a result for a generation that has continued as new is recorded as {@link FactIgnored} in that
+     * generation's own history (under the head row lock, so it cannot race the generation's other appends), never
+     * applied to the current generation, which may have scheduled the same step id and attempt again. When the closed
+     * generation's history is at {@code maxHistoryEvents} (it may have continued at the limit, G104) the result is only
+     * logged, so a late webhook never fails on a limit of a generation that is over.
+     */
+    private void ignoreForClosedGeneration(ActivityToken token, Tx tx, Function<HistoryView, Outcome> outcome) {
+        var type = token.workflowType();
+        var id = token.workflowId();
+        var store = historyStore.generation(token.generation());
+        var history = store.load(type, id);
+        var view = HistoryView.of(history);
+        requireAsyncActivity(type, id, view, token.stepId());
+        var reason = ActivityAttempts.staleGeneration(token, tx.generation).orElseThrow();
+        tx.outcome = MicrometerWorkflowMeters.TRANSITION_IGNORED;
+        if (history.size() >= limits.maxHistoryEvents()) {
+            log.debug("Ignoring the outcome of {}/{} step '{}' without recording it (generation {} is at maxHistoryEvents): {}", type, id, token.stepId(),
+                      token.generation(), reason);
+            return;
+        }
+        log.debug("Ignoring the outcome of {}/{} step '{}': {}", type, id, token.stepId(), reason);
+        store.append(type, id, history.size(), List.of(new FactIgnored(outcome.apply(view).fact(), reason, tx.at)));
+        seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
     }
 
     /**
@@ -627,7 +677,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 @SuppressWarnings("unchecked")
                 var executable = (Activity<Object, Object>) activity.activity();
                 result = executable.execute(scheduled.request(), new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(),
-                                                                                                   run.stepId(), run.attempt(),
+                                                                                                   tx.generation, run.stepId(), run.attempt(),
                                                                                                    tx.idempotencyKey(run.workflowId(), run.stepId())));
                 // G49: inside the savepoint, so an oversized result rolls the activity's writes back
                 limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), result);
@@ -656,7 +706,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private void runRollbackOnly(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity) {
         var view = tx.view;
         var definition = definitionOf(name, run.workflowId(), view);
-        var context = new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(), run.stepId(), run.attempt(),
+        var context = new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(), tx.generation, run.stepId(), run.attempt(),
                                                        tx.idempotencyKey(run.workflowId(), run.stepId()));
         @SuppressWarnings("unchecked")
         var executable = (Activity<Object, Object>) activity.activity();
@@ -725,7 +775,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      */
     private void execute(Claim claim) {
         var key = claim.key();
-        var context = new ExternalActivityContext(claim.workflowType(), key.workflowId(), key.step(), claim.attempt(), claim.scheduled().options().leaseDuration(),
+        var context = new ExternalActivityContext(claim.workflowType(), key.workflowId(), key.generation(), key.step(), claim.attempt(), claim.scheduled().options().leaseDuration(),
                                                   clock,
                                                   (attempt, leaseUntil, checkpoint) -> unitOfWorkFactory.withUnitOfWork(uow -> ActivityLeases.renew(uow.handle(), key, attempt,
                                                                                                                                                        leaseUntil, checkpoint)),
@@ -1393,8 +1443,13 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
     }
 
-    private record TransactionalActivityContext(WorkflowType workflowType, WorkflowId workflowId, StepId stepId, int attempt, String idempotencyKey)
+    private record TransactionalActivityContext(WorkflowType workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt, String idempotencyKey)
             implements ActivityContext {
+
+        @Override
+        public ActivityToken token() {
+            return new ActivityToken(workflowType.name(), workflowId, generation, stepId, attempt);
+        }
 
         @Override
         public void heartbeat(Object checkpoint) {

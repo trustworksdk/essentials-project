@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
@@ -73,12 +74,49 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
         }
     }
 
+    static final WorkflowName                       ASYNC_NAME = WorkflowName.of("AsyncPollFlow");
+    static final LinkedBlockingQueue<ActivityToken> TOKENS     = new LinkedBlockingQueue<>();
+
+    public record AsyncPoll(int round) {
+    }
+
+    /** Like {@link PollFlow}, with an asynchronous poll: every generation schedules step 'poll' again from attempt 1 */
+    public static final class AsyncPollFlow extends StepWorkflow<Round, String> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of(ASYNC_NAME.toString(), 1);
+        }
+
+        @Override
+        protected String run(Round input, StepContext ctx) {
+            var polled = ctx.step("poll", new AsyncPoll(input.round()), String.class);
+            if (input.round() < input.rounds()) {
+                throw ctx.continueAsNew(new Round(input.round() + 1, input.rounds(), false));
+            }
+            return "polled " + polled;
+        }
+    }
+
+    /** Hands the attempt's token to the test, as a webhook's callback URL would carry it */
+    @WorkflowActivity("Poll.AsyncPoll")
+    public static final class AsyncPollActivity implements AsyncActivity<AsyncPoll> {
+        @Override
+        public void begin(AsyncPoll request, ActivityContext ctx) {
+            TOKENS.add(ctx.token());
+        }
+    }
+
     static WorkflowRegistry registry() {
-        return new WorkflowRegistry().register(new PollFlow()).registerActivity(new PollActivity());
+        return new WorkflowRegistry().register(new PollFlow()).register(new AsyncPollFlow())
+                                     .registerActivity(new PollActivity()).registerActivity(new AsyncPollActivity());
     }
 
     List<HistoryEvent> history(WorkflowId id, int generation) {
-        return unitOfWorkFactory.withUnitOfWork(uow -> workflows.historyStore().generation(generation).load(NAME, id));
+        return history(NAME, id, generation);
+    }
+
+    List<HistoryEvent> history(WorkflowName name, WorkflowId id, int generation) {
+        return unitOfWorkFactory.withUnitOfWork(uow -> workflows.historyStore().generation(generation).load(name, id));
     }
 
     int headGeneration(WorkflowId id) {
@@ -116,10 +154,16 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
         assertThat(((HistoryEvent.WorkflowCompleted) last.getLast()).result()).isEqualTo("polled 5");
         await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> assertThat(instanceRows(id)).containsExactly("5:COMPLETED"));
 
-        // start with the same id is idempotent against the current generation's input only
+        // G101: start with the same id is idempotent against the current generation's input and the original one
+        var size = history(id, 5).size();
         assertThat(workflows.start(PollFlow.class, id, new Round(5, 5, false))).isEqualTo(WorkflowType.of(NAME.toString(), 1));
-        assertThatThrownBy(() -> workflows.start(PollFlow.class, id, new Round(0, 5, false)))
+        assertThat(workflows.start(PollFlow.class, id, new Round(0, 5, false), StartOptions.withBusinessKey("order-5")))
+                .as("the original input, as a caller retrying its first start sends it").isEqualTo(WorkflowType.of(NAME.toString(), 1));
+        assertThatThrownBy(() -> workflows.start(PollFlow.class, id, new Round(2, 5, false)))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("generation 5");
+        assertThat(headGeneration(id)).isEqualTo(5);
+        assertThat(history(id, 5)).hasSize(size);
+        assertThat(history(id, 0).getLast()).isInstanceOf(HistoryEvent.WorkflowContinuedAsNew.class);
         await().atMost(Duration.ofSeconds(10)).until(() -> queued(NAME) == 0);
         assertThat(deadLetters(NAME)).isZero();
     }
@@ -180,5 +224,41 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
         assertThat(history(id, 0).getLast()).isInstanceOf(HistoryEvent.WorkflowContinuedAsNew.class);
         assertThat(history(id, 1).getFirst()).isInstanceOf(HistoryEvent.WorkflowStarted.class);
         assertThat(history(id, 0)).filteredOn(e -> e instanceof HistoryEvent.ActivityCompleted).hasSize(1);
+    }
+
+    /**
+     * G105: a late answer of generation 0 (a webhook delivered twice) arrives after the continue. Generation 1 has
+     * scheduled step 'poll' again at attempt 1, yet the late answer is recorded as ignored in generation 0's history,
+     * and generation 1 takes only its own token's answer.
+     */
+    @Test
+    void a_late_async_completion_of_an_older_generation_is_ignored_and_the_new_generations_own_is_applied() throws Exception {
+        TOKENS.clear();
+        startWorkflows(registry());
+        var id = WorkflowId.of("async-poll-" + UUID.randomUUID());
+        workflows.start(AsyncPollFlow.class, id, new Round(0, 1, false));
+
+        var token0 = TOKENS.poll(30, TimeUnit.SECONDS);
+        assertThat(token0).isEqualTo(new ActivityToken(ASYNC_NAME, id, 0, StepId.of("poll"), 1));
+        workflows.completeActivity(ActivityToken.parse(token0.toString()), "generation 0");
+        var token1 = TOKENS.poll(30, TimeUnit.SECONDS);
+        assertThat(token1).isEqualTo(new ActivityToken(ASYNC_NAME, id, 1, StepId.of("poll"), 1));
+        var closed = history(ASYNC_NAME, id, 0).size();
+        var open = history(ASYNC_NAME, id, 1).size();
+
+        workflows.completeActivity(ActivityToken.parse(token0.toString()), "late");
+        assertThat(history(ASYNC_NAME, id, 0)).hasSize(closed + 1).last()
+                                              .isInstanceOfSatisfying(HistoryEvent.FactIgnored.class, f -> assertThat(f.reason()).contains("generation 0 continued as new"));
+        assertThat(history(ASYNC_NAME, id, 1)).hasSize(open).noneMatch(HistoryEvent.ActivityCompleted.class::isInstance);
+        assertThat(workflows.status(ASYNC_NAME, id).orElseThrow().status()).isNotEqualTo(WorkflowInstanceStatus.COMPLETED);
+        assertThatThrownBy(() -> workflows.completeActivity(new ActivityToken(ASYNC_NAME, id, 2, StepId.of("poll"), 1), "from the future"))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("generation 2");
+
+        workflows.completeActivity(ActivityToken.parse(token1.toString()), "generation 1");
+        var status = workflows.status(ASYNC_NAME, id).orElseThrow();
+        assertThat(status.status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
+        assertThat(status.generation()).isEqualTo(1);
+        assertThat(((HistoryEvent.WorkflowCompleted) history(ASYNC_NAME, id, 1).getLast()).result()).isEqualTo("polled generation 1");
+        assertThat(deadLetters(ASYNC_NAME)).isZero();
     }
 }

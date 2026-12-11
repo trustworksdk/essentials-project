@@ -17,7 +17,7 @@
 package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.workflows.*;
-import dk.trustworks.essentials.components.workflows.activity.ActivityLeaseLostException;
+import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
 import org.junit.jupiter.api.Test;
@@ -93,6 +93,32 @@ class ExternalActivityEngineTest {
         assertThat(ActivityAttempts.staleAttempt(retried, STEP, 1)).hasValueSatisfying(r -> assertThat(r).contains("no longer current"));
         assertThat(ActivityAttempts.staleAttempt(retried, STEP, 2)).hasValueSatisfying(r -> assertThat(r).contains("has not been started"));
         assertThat(retried.started(STEP)).contains(claimed1);
+    }
+
+    /**
+     * Decision G105: a polling workflow that continues as new schedules step 'charge' again from attempt 1, so a late
+     * result of generation 0 for the same step and attempt is ignored, while generation 1's own is not.
+     */
+    @Test
+    void a_late_result_of_an_older_generation_is_ignored_while_the_same_step_and_attempt_of_the_current_one_is_applied() {
+        var name = WorkflowName.of("X");
+        var id = WorkflowId.of("w-1");
+        var generation1 = HistoryView.of(List.of(new WorkflowStarted(WorkflowType.of("X", 1), "in", AT),
+                                                 new ActivityScheduled(STEP, "Payments.Charge", "req", ActivityOptions.defaults(), AT),
+                                                 new ActivityStarted(STEP, 1, "node", AT.plusSeconds(60), AT)));
+        var late = new ActivityToken(name, id, 0, STEP, 1);
+        var own = new ActivityToken(name, id, 1, STEP, 1);
+
+        assertThat(ActivityAttempts.staleGeneration(late, 1)).hasValueSatisfying(r -> assertThat(r).contains("generation 0 continued as new")
+                                                                                                  .contains("the current generation is 1"));
+        assertThat(ActivityAttempts.staleGeneration(own, 1)).isEmpty();
+        assertThat(ActivityAttempts.staleAttempt(generation1, own.stepId(), own.attempt())).as("generation 1's own attempt is current").isEmpty();
+    }
+
+    @Test
+    void the_context_hands_out_the_token_of_its_attempt_and_generation() {
+        var ctx = context(Clock.fixed(AT, ZoneOffset.UTC), (attempt, leaseUntil, checkpoint) -> true, null);
+        assertThat(ctx.token()).isEqualTo(new ActivityToken(WorkflowName.of("X"), WorkflowId.of("w-1"), 3, STEP, 2));
     }
 
     @Test
@@ -216,7 +242,7 @@ class ExternalActivityEngineTest {
     }
 
     private static ExternalActivityContext context(Clock clock, ExternalActivityContext.LeaseRenewal renewal, String checkpoint) {
-        return new ExternalActivityContext(WorkflowType.of("X", 1), WorkflowId.of("w-1"), STEP, 2, Duration.ofSeconds(30), clock, renewal,
+        return new ExternalActivityContext(WorkflowType.of("X", 1), WorkflowId.of("w-1"), 3, STEP, 2, Duration.ofSeconds(30), clock, renewal,
                                            WorkflowJson.mapper(), checkpoint, ExternalActivityContext.idempotencyKey(WorkflowId.of("w-1"), STEP));
     }
 

@@ -18,7 +18,7 @@ package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
-import dk.trustworks.essentials.components.workflows.activity.RollbackOnlyAppendRefusedException;
+import dk.trustworks.essentials.components.workflows.activity.*;
 
 import java.time.*;
 import java.util.*;
@@ -111,5 +111,20 @@ final class ActivityAttempts {
             return Optional.of("attempt " + attempt + " of step '" + step + "' has not been started");
         }
         return Optional.empty();
+    }
+
+    /**
+     * Fencing by generation (decision G105): a result of an older generation must not reach the current one, which may
+     * have scheduled the same step id and attempt again after a {@code continueAsNew}.
+     *
+     * @return why a result named by {@code token} is ignored when the instance is at {@code currentGeneration}; empty
+     * when the token names the current generation (its attempt is then fenced by {@link #staleAttempt})
+     */
+    static Optional<String> staleGeneration(ActivityToken token, int currentGeneration) {
+        if (token.generation() >= currentGeneration) {
+            return Optional.empty();
+        }
+        return Optional.of("generation " + token.generation() + " continued as new; attempt " + token.attempt() + " of its step '" + token.stepId() +
+                           "' is no longer current; the current generation is " + currentGeneration);
     }
 }

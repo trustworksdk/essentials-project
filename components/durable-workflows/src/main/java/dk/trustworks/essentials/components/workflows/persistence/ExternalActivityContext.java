@@ -48,6 +48,7 @@ final class ExternalActivityContext implements ActivityContext {
 
     private final WorkflowType workflowType;
     private final WorkflowId   workflowId;
+    private final int          generation;
     private final StepId       stepId;
     private final int          attempt;
     private final Duration     leaseDuration;
@@ -66,11 +67,12 @@ final class ExternalActivityContext implements ActivityContext {
      * @param claimedCheckpoint the checkpoint the lease row held when the attempt was claimed, as JSON; null for none
      * @param idempotencyKey    the step's key, built from its original id (an upgrade may have renamed the step since)
      */
-    ExternalActivityContext(WorkflowType workflowType, WorkflowId workflowId, StepId stepId, int attempt, Duration leaseDuration,
+    ExternalActivityContext(WorkflowType workflowType, WorkflowId workflowId, int generation, StepId stepId, int attempt, Duration leaseDuration,
                             Clock clock, LeaseRenewal renewal, ObjectMapper mapper, String claimedCheckpoint, String idempotencyKey) {
         this.idempotencyKey = requireNonNull(idempotencyKey, "No idempotencyKey provided");
         this.workflowType = requireNonNull(workflowType, "No workflowType provided");
         this.workflowId = requireNonNull(workflowId, "No workflowId provided");
+        this.generation = generation;
         this.stepId = requireNonNull(stepId, "No stepId provided");
         this.attempt = attempt;
         this.leaseDuration = requireNonNull(leaseDuration, "No leaseDuration provided");
@@ -112,6 +114,11 @@ final class ExternalActivityContext implements ActivityContext {
     @Override
     public String idempotencyKey() {
         return idempotencyKey;
+    }
+
+    @Override
+    public ActivityToken token() {
+        return new ActivityToken(workflowType.name(), workflowId, generation, stepId, attempt);
     }
 
     @Override

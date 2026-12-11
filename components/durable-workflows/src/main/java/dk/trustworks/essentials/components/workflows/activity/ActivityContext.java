@@ -41,6 +41,12 @@ public interface ActivityContext {
     String idempotencyKey();
 
     /**
+     * The attempt's {@link ActivityToken}: type, id, generation, step and attempt. An {@link AsyncActivity} hands its
+     * {@link ActivityToken#toString()} to the other system, and the result is delivered with it (G105).
+     */
+    ActivityToken token();
+
+    /**
      * Extends the attempt's lease and stores an optional progress checkpoint. Throttled: at most one write per
      * heartbeat interval.
      *

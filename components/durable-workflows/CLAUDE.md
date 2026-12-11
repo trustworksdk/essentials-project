@@ -10,7 +10,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `DurableWorkflowsSchemaContributor`, the queue messages).
 - State after phase 5 part A: the in-memory loop, shadow runner, registration checks, step DSL and determinism guards,
   plus persistence: history on the event log, `wf:<name>` queues, transactional, external and asynchronous activities
-  (claim, lease rows in `wf_activity_leases`, heartbeats, `ActivityDeadline`, `completeActivity`/`failActivity`, G33-G45),
+  (claim, lease rows in `wf_activity_leases`, heartbeats, `ActivityDeadline`, `completeActivity`/`failActivity` with an `ActivityToken`, G33-G45, G105),
   timers, start/signal/cancel/terminate/status; compensation and cancel with compensation (status `CANCELLING`, G46-G47,
   G51-G52), the limits `maxScheduledPerTransition`/`maxPayloadBytes` (`engine.TransitionLimits`,
   `WorkflowLimitExceededException`, G49) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
@@ -31,7 +31,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   instances with faults (`ReconciliationFaultGateIT`, `ReconciliationUpgradeGateIT`); the registry refuses one definition class registered for two versions (G87).
 - Phase 8 part A (done): history snapshots (`engine.HistorySnapshot`, `engine.SnapshottedHistory`,
   `persistence.WorkflowSnapshots`, table `wf_snapshots`) and `maxHistoryEvents` (`TransitionLimits.checkHistorySize`,
-  checked on every append but `terminate`). A snapshot is a cache: every path that reads an entry the snapshot covers
+  checked on every append but `terminate` and a continue). A snapshot is a cache: every path that reads an entry the snapshot covers
   loads the full history through `SnapshottedHistory`, so new code may index the history freely, but the hot paths
   (`HistoryView.of`, the loop's fold, `UpgradedHistory` id mapping) must stay on the snapshot. `Tx.entries` then holds
   only the tail from `Tx.entriesOffset`. Only definitions with `snapshotState()` true are snapshotted (every
@@ -42,7 +42,11 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `tx.store` (bound to the head row's generation), never the generation 0 `loop` / `historyStore`. A transition whose
   last appended entry is `WorkflowContinuedAsNew` goes through `continueAsNew(type, id, tx)` instead of the normal
   tail (snapshot, leases, enqueue). `TransitionLoop.continueAsNew` starts the next generation and refuses a first
-  decide that continues again. Tests `ContinueAsNewIT`.
+  decide that continues again. Tests `ContinueAsNewIT`. Fixes after 8B: an async result is delivered with the
+  attempt's `activity.ActivityToken` (`ctx.token()`; type, id, generation, step, attempt; URL-safe `toString()` /
+  `parse`), so a late answer of a closed generation is recorded as `FactIgnored` in that generation's stream, never
+  taken by the next one, which reuses step ids and attempts (G105, `ActivityAttempts.staleGeneration`); `start` also
+  accepts the generation 0 input (G101); a continue is exempt from `maxHistoryEvents` (G104).
   Next: 8C `shadow` from a live instance.
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up

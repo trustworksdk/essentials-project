@@ -198,6 +198,51 @@ class HistorySnapshotsTest {
                 .as("a terminate is always allowed").isEqualTo(WorkflowInstanceStatus.TERMINATED);
     }
 
+    /** {@code n} sequential steps per generation, then a continue as new with one round fewer, until the last round */
+    static final class RoundsFlow extends StepWorkflow<Integer, String> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("RoundsFlow", 1);
+        }
+
+        @Override
+        protected String run(Integer rounds, StepContext ctx) {
+            for (int i = 0; i < 3; i++) {
+                ctx.step("s" + i, new Work(i), Integer.class);
+            }
+            if (rounds > 1) {
+                throw ctx.continueAsNew(rounds - 1);
+            }
+            return "done";
+        }
+    }
+
+    /**
+     * G104: a continue is exempt from {@code maxHistoryEvents} (as terminate is), so a generation at the limit can
+     * still continue; the transition is the way out the limit's own message points to.
+     */
+    @Test
+    void a_generation_at_max_history_events_can_still_continue_as_new() {
+        var store = new InMemoryHistoryStore();
+        var loop = new TransitionLoop(store, ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals(), DeterminismVerification.off(),
+                                      TransitionLimits.of(1000, Integer.MAX_VALUE, 6, payload -> 0));
+        var flow = new RoundsFlow();
+        var name = flow.type().name();
+        loop.start(flow, ID, 2, START);
+        loop.transition(flow, ID, new Fact.ActivityCompleted(StepId.of("s0"), 0), START.plusSeconds(1));
+        loop.transition(flow, ID, new Fact.ActivityCompleted(StepId.of("s1"), 2), START.plusSeconds(2));
+        assertThat(store.load(name, ID)).as("generation 0 is at the limit").hasSize(6);
+
+        var closed = loop.transition(flow, ID, new Fact.ActivityCompleted(StepId.of("s2"), 4), START.plusSeconds(3));
+        assertThat(TransitionLoop.continuedAsNew(closed)).hasValueSatisfying(c -> assertThat(c.nextGeneration()).isEqualTo(1));
+        assertThat(store.load(name, ID)).hasSize(8).last().isInstanceOf(WorkflowContinuedAsNew.class);
+
+        var next = loop.continueAsNew(flow, ID, closed, null);
+        assertThat(next.appended()).first().isInstanceOf(WorkflowStarted.class);
+        assertThat(store.generation(1).load(name, ID)).hasSize(2);
+        assertThat(store.load(name, ID)).as("generation 0 is closed and unchanged").hasSize(8);
+    }
+
     /**
      * Open question 2: a transition at step 60 of a 60-step DSL workflow, from the full history vs. from a snapshot
      * plus a short tail. Each round reads the history from JSON (as the event store hands it back) and runs the

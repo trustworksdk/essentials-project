@@ -283,7 +283,11 @@ public final class TransitionLoop {
         } else {
             appended.addAll(plan.events);
         }
-        limits.checkHistorySize(type.name(), id, history.size(), appended.size());
+        // G104: a transition that continues as new is the way out the limit's own message points to, so it is exempt
+        // (as terminate is); it closes the generation, which takes no further transition
+        if (!(appended.getLast() instanceof WorkflowContinuedAsNew)) {
+            limits.checkHistorySize(type.name(), id, history.size(), appended.size());
+        }
         store.append(type.name(), id, history.size(), appended);
         appended.stream().skip(1).forEach(view::apply);
         return plan.divergence != null

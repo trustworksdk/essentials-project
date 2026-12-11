@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows;
 
+import dk.trustworks.essentials.components.workflows.activity.ActivityToken;
 import dk.trustworks.essentials.components.workflows.shadow.ShadowRun;
 
 import java.util.Optional;
@@ -106,12 +107,16 @@ public interface DurableWorkflows {
     Optional<WorkflowStatus> status(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id);
 
     /**
-     * Delivers the result of an {@code AsyncActivity} attempt. A result for an attempt that is no longer current is
+     * Delivers the result of an {@code AsyncActivity} attempt, named by the token its {@code ActivityContext.token()}
+     * gave (G105). A result for an attempt that is no longer current, or for an older generation of the instance, is
      * recorded as ignored.
      */
-    void completeActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Object result);
+    void completeActivity(ActivityToken token, Object result);
 
-    void failActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Failure failure);
+    /**
+     * Delivers the failure of an {@code AsyncActivity} attempt, fenced like {@link #completeActivity}.
+     */
+    void failActivity(ActivityToken token, Failure failure);
 
     /**
      * A shadow run (dry-run) of a definition: nothing is persisted.

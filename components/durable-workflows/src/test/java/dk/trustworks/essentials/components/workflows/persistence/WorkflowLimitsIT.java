@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.workflows.persistence;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+import dk.trustworks.essentials.components.workflows.activity.ActivityToken;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
 import org.junit.jupiter.api.Test;
 
@@ -131,11 +132,11 @@ class WorkflowLimitsIT extends AbstractWorkflowIT {
         var step = StepId.of("later");
         await().atMost(WAIT).until(() -> HistoryView.of(history(NAME, id)).started(step).isPresent());
 
-        assertThatThrownBy(() -> workflows.completeActivity(NAME, id, step, 1, "x".repeat(500)))
+        assertThatThrownBy(() -> workflows.completeActivity(new ActivityToken(NAME, id, 0, step, 1), "x".repeat(500)))
                 .isInstanceOfSatisfying(WorkflowLimitExceededException.class, e -> assertThat(e.limit()).isEqualTo("maxPayloadBytes"));
         assertThat(HistoryView.of(history(NAME, id)).isOpen(step)).isTrue();
 
-        workflows.completeActivity(NAME, id, step, 1, "small");
+        workflows.completeActivity(new ActivityToken(NAME, id, 0, step, 1), "small");
 
         awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
         assertThat(HistoryView.of(history(NAME, id)).result()).contains("small");
