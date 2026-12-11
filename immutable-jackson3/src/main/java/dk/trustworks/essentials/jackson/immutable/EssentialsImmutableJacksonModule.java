@@ -26,6 +26,8 @@ import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import dk.trustworks.essentials.shared.FailFast;
 import org.objenesis.Objenesis;
 
+import java.lang.reflect.Modifier;
+
 /**
  * The Jackson module that assists Jackson support for deserializing immutable classes or other classes that don't have a suitable creator (constructor, or no-arg static factory method, etc.).<br>
  * <br>
@@ -58,6 +60,12 @@ public final class EssentialsImmutableJacksonModule extends SimpleModule {
         context.addDeserializerModifier(new ValueDeserializerModifier() {
             @Override
             public BeanDeserializerBuilder updateBuilder(DeserializationConfig config, BeanDescription.Supplier beanDesc, BeanDeserializerBuilder builder) {
+                if (Modifier.isAbstract(beanDesc.getBeanClass().getModifiers())) {
+                    // An interface or abstract class can never be instantiated - neither by Objenesis nor by Jackson.
+                    // Jackson builds an abstract deserializer for it that resolves the concrete type through its
+                    // polymorphic type handling (e.g. @JsonTypeInfo), so leave its standard value instantiator alone.
+                    return builder;
+                }
                 builder.setValueInstantiator(new ImmutableObjectsValueInstantiator(beanDesc.getBeanClass(), builder.getValueInstantiator()));
                 return builder;
             }

@@ -18,6 +18,7 @@ package dk.trustworks.essentials.jackson.immutable;
 
 
 import tools.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.annotation.*;
 import dk.trustworks.essentials.jackson.immutable.model.*;
 import dk.trustworks.essentials.jackson.types.EssentialTypesJacksonModule;
 import dk.trustworks.essentials.types.*;
@@ -93,6 +94,61 @@ class EssentialsImmutableJacksonModuleTest {
         var deserialized = objectMapper.readValue("{\"orderId\":\"order-1\"}", OrderWithLaterPrimitives.class);
 
         assertThat(deserialized).isEqualTo(new OrderWithLaterPrimitives("order-1", 0, false));
+    }
+
+    /**
+     * A property whose declared type is an interface (or abstract class) is read through Jackson's polymorphic type
+     * handling. The module must not try to instantiate the declared type itself, as neither Objenesis nor Jackson can
+     * create an instance of an interface or an abstract class.
+     */
+    @Test
+    void a_property_declared_as_a_polymorphic_interface_or_abstract_class_round_trips() throws IOException {
+        var subject = new FactHolder("holder-1", new PriceFact(42), new ShippedState("2026-12-11"));
+
+        var serialized = objectMapper.writeValueAsString(subject);
+
+        assertThat(serialized).isEqualTo("{\"holderId\":\"holder-1\",\"fact\":{\"@type\":\"price\",\"amount\":42},\"state\":{\"@type\":\"shipped\",\"shippedOn\":\"2026-12-11\"}}");
+        assertThat(objectMapper.readValue(serialized, FactHolder.class)).isEqualTo(subject);
+        assertThat(objectMapper.readValue("{\"@type\":\"note\",\"text\":\"hi\"}", Fact.class)).isEqualTo(new NoteFact("hi"));
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "@type")
+    @JsonSubTypes({@JsonSubTypes.Type(value = PriceFact.class, name = "price"),
+                   @JsonSubTypes.Type(value = NoteFact.class, name = "note")})
+    sealed interface Fact permits PriceFact, NoteFact {
+    }
+
+    record PriceFact(int amount) implements Fact {
+    }
+
+    record NoteFact(String text) implements Fact {
+    }
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "@type")
+    @JsonSubTypes({@JsonSubTypes.Type(value = ShippedState.class, name = "shipped")})
+    abstract static class State {
+    }
+
+    static final class ShippedState extends State {
+        // Not final: createObjectMapper() leaves Jackson 3's final-field mutation off
+        private String shippedOn;
+
+        ShippedState(String shippedOn) {
+            this.shippedOn = shippedOn;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof ShippedState that && Objects.equals(shippedOn, that.shippedOn);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(shippedOn);
+        }
+    }
+
+    record FactHolder(String holderId, Fact fact, State state) {
     }
 
     static final class ExpressShipment {
