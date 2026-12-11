@@ -34,9 +34,9 @@ class TradingShadowTest {
                                                    START.plus(Duration.ofHours(8)), START.plus(Duration.ofDays(2)));
 
     @Test
-    @Disabled("Phase 0 specification; enabled in phase 1, when the Decider form runs as a shadow run")
     void a_fully_filled_order_settles_at_t_plus_2() {
         var result = ShadowRun.of(new OrderLifecycle())
+                              .startingAt(START)
                               .input(ORDER)
                               .stub(HoldFunds.class, r -> new Reserved("res-1"))
                               .stub(SubmitToExchange.class, r -> new Submitted("x-1"))
@@ -49,9 +49,9 @@ class TradingShadowTest {
     }
 
     @Test
-    @Disabled("Phase 0 specification; enabled in phase 1, when the Decider form runs as a shadow run")
     void an_unfilled_order_expires_at_the_close_and_releases_its_hold() {
         var result = ShadowRun.of(new OrderLifecycle())
+                              .startingAt(START)
                               .input(ORDER)
                               .stub(HoldFunds.class, r -> new Reserved("res-1"))
                               .stub(SubmitToExchange.class, r -> new Submitted("x-1"))

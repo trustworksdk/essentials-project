@@ -1,0 +1,270 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.engine;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+
+import java.time.Instant;
+import java.util.*;
+
+import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+
+/**
+ * The transition loop: the one place where a fact moves an instance forward. The same loop runs under the shadow
+ * runner (phase 1) and the persistent engine (phase 3); only the {@link HistoryStore} differs.
+ * <p>
+ * One transition:
+ * <ol>
+ *     <li>Load the history and fold it with {@code evolve} (the start with {@code initialState}).</li>
+ *     <li>If the instance has stopped ({@code Complete}, {@code Fail}, a divergence), or the fact is stale (a result for
+ *     a step that is not open, a timer that is not pending), record the fact as {@link FactIgnored} and stop.</li>
+ *     <li>Fold the fact, then run {@code decide} with the fact's transition timestamp as {@code at}.</li>
+ *     <li>Check the effects against the history: a {@code ScheduleActivity} for a step id already scheduled is dropped
+ *     when the request is equal ({@link RequestEquality}) and a divergence when it differs; a request no activity
+ *     handles is a divergence (G5); an effect after {@code Complete} or {@code Fail} in the same list is a divergence;
+ *     {@code ContinueAsNew} is a divergence until phase 8 builds it. A divergence records the fact and
+ *     {@link WorkflowDiverged} only: none of the transition's effects.</li>
+ *     <li>Append the fact and the effects in one {@link HistoryStore#append}.</li>
+ * </ol>
+ * Timers: a {@code StartTimer} for a timer that is already pending is dropped and the timer keeps its due time (a
+ * restart is a {@code CancelTimer} followed by a {@code StartTimer}); a {@code CancelTimer} for a timer that is not
+ * pending is dropped.
+ * <p>
+ * An exception from {@code initialState}, {@code evolve} or {@code decide} propagates and nothing is appended.
+ * A {@link ConcurrentHistoryAppendException} is not retried here; the persistent engine retries (phase 3).
+ */
+public final class TransitionLoop {
+    private final HistoryStore         store;
+    private final ActivityTypeResolver activityTypes;
+    private final RequestEquality      requestEquality;
+
+    public TransitionLoop(HistoryStore store, ActivityTypeResolver activityTypes, RequestEquality requestEquality) {
+        this.store = requireNonNull(store, "No store provided");
+        this.activityTypes = requireNonNull(activityTypes, "No activityTypes provided");
+        this.requestEquality = requireNonNull(requestEquality, "No requestEquality provided");
+    }
+
+    /**
+     * An in-memory loop that accepts every request type, with phase 1's {@link RequestEquality#typeNameAndEquals()}.
+     */
+    public static TransitionLoop inMemory() {
+        return new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals());
+    }
+
+    public HistoryStore store() {
+        return store;
+    }
+
+    /**
+     * Starts an instance: a transition with {@link Fact.Started}.
+     *
+     * @throws IllegalStateException when the instance already has a history (idempotent start comes in phase 3)
+     */
+    public <INPUT, STATE> TransitionResult<STATE> start(WorkflowDefinition<INPUT, STATE> definition, WorkflowId id, INPUT input, Instant at) {
+        return transition(definition, id, new Fact.Started(input), at);
+    }
+
+    /**
+     * Runs one transition for {@code fact}.
+     *
+     * @throws IllegalStateException    for a {@link Fact.Started} on an existing instance, or another fact on an
+     *                                  instance that does not exist
+     * @throws IllegalArgumentException when the instance was started with another type or version than
+     *                                  {@code definition}'s
+     */
+    @SuppressWarnings("unchecked")
+    public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at) {
+        requireNonNull(definition, "No definition provided");
+        requireNonNull(id, "No id provided");
+        requireNonNull(fact, "No fact provided");
+        requireNonNull(at, "No at provided");
+        var type = requireNonNull(definition.type(), "Definition " + definition.getClass().getName() + " returned no type");
+
+        var history = store.load(type.name(), id);
+        var view = HistoryView.of(history);
+        STATE state;
+        if (fact instanceof Fact.Started started) {
+            if (!history.isEmpty()) {
+                throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started");
+            }
+            state = ((WorkflowDefinition<Object, STATE>) definition).initialState(started.input());
+        } else {
+            if (history.isEmpty()) {
+                throw new IllegalStateException("Workflow " + type.name() + "/" + id + " does not exist");
+            }
+            var recordedType = view.type().orElseThrow();
+            if (!recordedType.equals(type)) {
+                throw new IllegalArgumentException("Workflow " + type.name() + "/" + id + " runs version " + recordedType.version() +
+                                                   ", not the given definition's version " + type.version());
+            }
+            state = fold(definition, history);
+            var ignoreReason = ignoreReason(view, fact);
+            if (ignoreReason != null) {
+                var ignored = new FactIgnored(fact, ignoreReason, at);
+                store.append(type.name(), id, history.size(), List.of(ignored));
+                view.apply(ignored);
+                return new TransitionResult<>(fact, at, List.of(ignored), List.of(), List.of(), state, view);
+            }
+        }
+
+        var factEvent = HistoryEvent.of(fact, type, at);
+        view.apply(factEvent);
+        state = definition.evolve(state, fact, at);
+        var effects = requireNonNull(definition.decide(state, fact, at),
+                                     "Definition " + definition.getClass().getName() + " returned null from decide");
+
+        var plan = plan(view.copy(), effects, at);
+        var appended = new ArrayList<HistoryEvent>();
+        appended.add(factEvent);
+        if (plan.divergence != null) {
+            appended.add(new WorkflowDiverged(plan.divergence, at));
+        } else {
+            appended.addAll(plan.events);
+        }
+        store.append(type.name(), id, history.size(), appended);
+        appended.stream().skip(1).forEach(view::apply);
+        return plan.divergence != null
+               ? new TransitionResult<>(fact, at, appended, List.of(), List.of(), state, view)
+               : new TransitionResult<>(fact, at, appended, plan.recorded, plan.dropped, state, view);
+    }
+
+    /**
+     * @return the instance's state folded from its history; empty when the instance does not exist
+     */
+    public <STATE> Optional<STATE> state(WorkflowDefinition<?, STATE> definition, WorkflowId id) {
+        requireNonNull(definition, "No definition provided");
+        var history = store.load(definition.type().name(), requireNonNull(id, "No id provided"));
+        return history.isEmpty() ? Optional.empty() : Optional.ofNullable(fold(definition, history));
+    }
+
+    /**
+     * @return the engine's view of the instance; one with {@code size() == 0} when it does not exist
+     */
+    public HistoryView view(WorkflowName type, WorkflowId id) {
+        return HistoryView.of(store.load(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided")));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <STATE> STATE fold(WorkflowDefinition<?, STATE> definition, List<HistoryEvent> history) {
+        STATE state = null;
+        for (var event : history) {
+            if (event instanceof FactEvent factEvent) {
+                if (factEvent instanceof WorkflowStarted started) {
+                    state = ((WorkflowDefinition<Object, STATE>) definition).initialState(started.input());
+                }
+                state = definition.evolve(state, factEvent.fact(), event.at());
+            }
+        }
+        return state;
+    }
+
+    private static String ignoreReason(HistoryView view, Fact fact) {
+        if (view.isStopped()) {
+            return "instance is " + view.status();
+        }
+        return switch (fact) {
+            case Fact.ActivityCompleted completed -> stepNotOpenReason(view, completed.step());
+            case Fact.ActivityFailed failed -> stepNotOpenReason(view, failed.step());
+            case Fact.TimerFired fired -> view.pendingTimers().containsKey(fired.timer())
+                                          ? null
+                                          : "timer '" + fired.timer() + "' is not pending (cancelled, already fired or never started)";
+            default -> null;
+        };
+    }
+
+    private static String stepNotOpenReason(HistoryView view, StepId step) {
+        if (view.scheduled(step).isEmpty()) {
+            return "step '" + step + "' was never scheduled";
+        }
+        return view.isOpen(step) ? null : "step '" + step + "' has already completed or failed";
+    }
+
+    private record Plan(List<HistoryEvent> events, List<Effect> recorded, List<Effect> dropped, String divergence) {
+    }
+
+    private Plan plan(HistoryView working, List<Effect> effects, Instant at) {
+        var events = new ArrayList<HistoryEvent>();
+        var recorded = new ArrayList<Effect>();
+        var dropped = new ArrayList<Effect>();
+        Effect terminal = null;
+        for (var effect : effects) {
+            requireNonNull(effect, "decide returned a null effect");
+            if (terminal != null) {
+                return diverged("decide returned " + effect + " after the terminal effect " + terminal + " in the same list");
+            }
+            HistoryEvent event = null;
+            switch (effect) {
+                case Effect.ScheduleActivity schedule -> {
+                    requireNonNull(schedule.step(), "ScheduleActivity has no step id");
+                    requireNonNull(schedule.request(), "ScheduleActivity for step '" + schedule.step() + "' has no request");
+                    var existing = working.scheduled(schedule.step());
+                    if (existing.isPresent()) {
+                        if (requestEquality.equal(existing.get().request(), schedule.request())) {
+                            dropped.add(effect);
+                            continue;
+                        }
+                        return diverged("step '" + schedule.step() + "' is in the history with request " + existing.get().request() +
+                                        ", and decide asked for it again with a different request " + schedule.request());
+                    }
+                    var activityType = activityTypes.activityTypeFor(schedule.request().getClass());
+                    if (activityType.isEmpty()) {
+                        return diverged("step '" + schedule.step() + "' asks for request type " + schedule.request().getClass().getName() +
+                                        ", which no registered activity handles");
+                    }
+                    event = new ActivityScheduled(schedule.step(), activityType.get(), schedule.request(),
+                                                  schedule.options() != null ? schedule.options() : ActivityOptions.defaults(), at);
+                }
+                case Effect.StartTimer start -> {
+                    requireNonNull(start.timer(), "StartTimer has no timer id");
+                    requireNonNull(start.after(), "StartTimer for timer '" + start.timer() + "' has no duration");
+                    if (working.pendingTimers().containsKey(start.timer())) {
+                        dropped.add(effect);
+                        continue;
+                    }
+                    event = new TimerStarted(start.timer(), at.plus(start.after()), at);
+                }
+                case Effect.CancelTimer cancel -> {
+                    if (!working.pendingTimers().containsKey(cancel.timer())) {
+                        dropped.add(effect);
+                        continue;
+                    }
+                    event = new TimerCancelled(cancel.timer(), at);
+                }
+                case Effect.Complete complete -> {
+                    terminal = effect;
+                    event = new WorkflowCompleted(complete.result(), at);
+                }
+                case Effect.Fail fail -> {
+                    terminal = effect;
+                    event = new WorkflowFailed(fail.reason(), at);
+                }
+                case Effect.ContinueAsNew ignored -> {
+                    return diverged("ContinueAsNew is not supported before phase 8 (history length)");
+                }
+            }
+            working.apply(event);
+            events.add(event);
+            recorded.add(effect);
+        }
+        return new Plan(events, recorded, dropped, null);
+    }
+
+    private static Plan diverged(String reason) {
+        return new Plan(List.of(), List.of(), List.of(), reason);
+    }
+}

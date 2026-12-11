@@ -33,4 +33,15 @@ public final class TimerId extends CharSequenceType<TimerId> implements Identifi
     public static TimerId of(CharSequence value) {
         return new TimerId(value);
     }
+
+    /**
+     * Matches this timer id against a name, for use in a {@code switch} guard in a Decider:
+     * {@code case TimerFired(var timer) when timer.is("day-close") -> ...}.
+     *
+     * @param name the timer name written in the definition
+     * @return true when this id's value equals {@code name}
+     */
+    public boolean is(String name) {
+        return toString().equals(name);
+    }
 }

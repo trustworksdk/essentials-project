@@ -59,7 +59,7 @@ public final class OrderLifecycle implements WorkflowDefinition<PlaceOrder, Orde
         return switch (fact) {
             case ActivityCompleted(var step, Reserved r) -> new State(s.order(), r.reservationId(), s.filled(), s.notional(), s.closed());
             case SignalReceived(Fill f) when !s.closed() -> s.withFill(f);
-            case TimerFired(var timer) when timer.equals(TimerId.of("day-close")) ->
+            case TimerFired(var timer) when timer.is("day-close") ->
                     new State(s.order(), s.reservationId(), s.filled(), s.notional(), true);
             default -> s;
         };
@@ -79,15 +79,15 @@ public final class OrderLifecycle implements WorkflowDefinition<PlaceOrder, Orde
             case SignalReceived(Fill _) when s.fullyFilled() -> List.of(
                     cancelTimer("day-close"),
                     startTimer("settlement", Duration.between(at, order.settlesAt())));
-            case TimerFired(var timer) when timer.equals(TimerId.of("day-close")) -> s.filled() == 0
+            case TimerFired(var timer) when timer.is("day-close") -> s.filled() == 0
                     ? List.of(schedule("release", new ReleaseReservation(s.reservationId(), order.quantity())))
                     : List.of(schedule("release", new ReleaseReservation(s.reservationId(), order.quantity() - s.filled())),
                               startTimer("settlement", Duration.between(at, order.settlesAt())));
-            case TimerFired(var timer) when timer.equals(TimerId.of("settlement")) ->
+            case TimerFired(var timer) when timer.is("settlement") ->
                     List.of(schedule("settle", new Settle(order.orderId(), s.filled(), s.notional())));
-            case ActivityCompleted(var step, Done _) when step.equals(StepId.of("settle")) ->
+            case ActivityCompleted(var step, Done _) when step.is("settle") ->
                     List.of(complete(new OrderResult(OrderOutcome.SETTLED, s.filled())));
-            case ActivityCompleted(var step, Done _) when step.equals(StepId.of("release")) && s.filled() == 0 ->
+            case ActivityCompleted(var step, Done _) when step.is("release") && s.filled() == 0 ->
                     List.of(complete(new OrderResult(OrderOutcome.EXPIRED_UNFILLED, 0)));
             case ActivityFailed(var step, var failure) -> List.of(fail("step " + step + " failed: " + failure.message()));
             default -> List.of();

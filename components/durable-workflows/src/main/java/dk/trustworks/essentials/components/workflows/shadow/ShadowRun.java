@@ -18,25 +18,43 @@ package dk.trustworks.essentials.components.workflows.shadow;
 
 import dk.trustworks.essentials.components.workflows.WorkflowDefinition;
 
-import java.time.Duration;
+import java.time.*;
 import java.util.function.Function;
 
 /**
  * A dry-run of a definition: the same transition code against an in-memory history, with activities resolved by
  * stubs and time that is virtual. Nothing is appended, enqueued or committed, so it needs no database.
+ * <p>
+ * How a run proceeds: the instance is started at the virtual start ({@link #startingAt(Instant)}, default
+ * {@link Instant#EPOCH}, never the wall clock, so a run is reproducible). Every scheduled activity is resolved at once,
+ * at the current virtual time, in scheduling order. When none is left, the clock jumps to the next due timer or
+ * scripted signal; on a tie a timer comes before a signal. The run ends when the instance stops or nothing is left to
+ * deliver ({@link ShadowOutcome.Waiting}). Activities scheduled by the transition that stopped the instance are still
+ * resolved, so strict mode sees them; their results are recorded as ignored.
+ * <p>
+ * Phase 1 limits: a stub that throws produces {@code ActivityFailed} at once, with <b>no retries</b> (the
+ * {@code RetrySchedule} is not applied in a shadow run); a run is bounded to {@value #MAX_TRANSITIONS} transitions,
+ * after which it throws {@link IllegalStateException} (a workflow that re-arms a timer forever never ends on its own).
  */
 public interface ShadowRun {
     /**
      * A shadow run of a definition instance, without a {@code DurableWorkflows}, for unit tests.
      */
     static ShadowRun of(WorkflowDefinition<?, ?> definition) {
-        throw new UnsupportedOperationException("Built in phase 1");
+        return new DefaultShadowRun(definition);
     }
+
+    /**
+     * The most transitions one shadow run performs before it gives up.
+     */
+    int MAX_TRANSITIONS = 10_000;
 
     ShadowRun input(Object input);
 
     /**
-     * Resolves every step whose request is of {@code requestType}. A stub may throw to fail the attempt.
+     * Resolves every step whose request is of {@code requestType}. A stub may throw to fail the attempt. A stub for the
+     * exact request class wins; otherwise the first registered stub whose type the request is an instance of. A second
+     * stub for the same type replaces the first.
      */
     <REQ> ShadowRun stub(Class<REQ> requestType, Function<? super REQ, ?> result);
 
@@ -46,14 +64,25 @@ public interface ShadowRun {
     ShadowRun signal(Duration after, Object signal);
 
     /**
-     * An unstubbed activity fails the run. The default.
+     * The virtual instant the run starts at. Default {@link Instant#EPOCH}. Set it when the input carries absolute
+     * instants (a market close, a settlement date), so the trace reads in the input's time.
+     */
+    ShadowRun startingAt(Instant start);
+
+    /**
+     * An unstubbed activity fails the run: {@link #run()} throws {@link UnstubbedActivityException}, which carries the
+     * result up to that point. The default.
      */
     ShadowRun strict();
 
     /**
-     * An unstubbed activity completes with a placeholder and is listed in {@link ShadowRunResult#unstubbed()}.
+     * An unstubbed activity completes with an {@link UnstubbedResult} placeholder and is listed in {@link ShadowRunResult#unstubbed()}.
      */
     ShadowRun lenient();
 
+    /**
+     * @throws UnstubbedActivityException in strict mode, when the run reaches an activity with no stub
+     * @throws IllegalStateException      when no input was given, or the run exceeds {@link #MAX_TRANSITIONS}
+     */
     ShadowRunResult run();
 }

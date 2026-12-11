@@ -33,4 +33,15 @@ public final class StepId extends CharSequenceType<StepId> implements Identifier
     public static StepId of(CharSequence value) {
         return new StepId(value);
     }
+
+    /**
+     * Matches this step id against a name, for use in a {@code switch} guard in a Decider:
+     * {@code case ActivityCompleted(var step, Done _) when step.is("settle") -> ...}.
+     *
+     * @param name the step name written in the definition
+     * @return true when this id's value equals {@code name}
+     */
+    public boolean is(String name) {
+        return toString().equals(name);
+    }
 }

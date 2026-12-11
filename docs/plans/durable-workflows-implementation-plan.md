@@ -103,6 +103,21 @@ business-calendar instants go in the input (document it in phase 10); matching a
 **Tests:** given-facts-expect-effects tests for the loop; E1 and E2 shadow-run tests enabled where they use only the
 Decider form.
 
+**Status: done 2026-12-11.** `engine` package: `TransitionLoop` over a `HistoryStore` (`InMemoryHistoryStore`), the
+in-memory `HistoryEvent` records, `HistoryView`, the `RequestEquality` seam (phase 1 compares request type name and
+`Objects.equals`; phase 3 switches to `EssentialsObjectMappers` JSON, G4) and `ActivityTypeResolver` (an unregistered
+request diverges, G5). `ShadowRun.of(...)` runs (`DefaultShadowRun`); strict mode throws `UnstubbedActivityException`
+carrying the partial result. `WorkflowRegistry` does the layer 1 checks. `TimerId.is(...)`/`StepId.is(...)` replace
+`equals(TimerId.of(...))` in `OrderLifecycle`. E2's two Decider specs are enabled and pass. Additive API:
+`ShadowRun.startingAt(Instant)` (virtual start, default `Instant.EPOCH`), `ShadowRun.MAX_TRANSITIONS`,
+`UnstubbedResult`. Deferred: retries in shadow runs (a throwing stub fails the step at once), `ContinueAsNew` (diverges
+until phase 8), the waiting statuses in `HistoryView` (phase 6), idempotent `start` and transition retries (phase 3).
+Rules chosen in phase 1 that need the maintainer's confirmation: a `StartTimer` for a pending timer is a no-op that keeps
+the due time; an effect after `Complete`/`Fail` in the same list diverges; a result for a step that is not open, or a
+fired timer that is not pending, is recorded as ignored; on a tie the shadow clock fires a timer before a signal; the
+allowed field types are exactly the design's list (no `BigDecimal`, `Instant`, `LocalDate`, `ZoneId`); activities are
+matched by exact request class.
+
 ## Phase 2: the step DSL and the determinism guards
 
 - `StepWorkflow`, `StepContext`: `step`, `awaitSignal`, `sleep`, `async`/`all`/`any`, `now`, `random`, `uuid`,
