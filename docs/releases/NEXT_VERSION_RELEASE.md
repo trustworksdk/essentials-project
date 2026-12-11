@@ -46,6 +46,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#212-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
    - [2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#213-new-event-store-engine-messagehandlerinterceptors-run-in-every-processor-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
    - [2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#214-new-event-store-engine-messagehandlerunitofwork--in-reactors-and-view-processors-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
+   - [2.15 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#215-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -626,6 +627,24 @@ handler that calls an external system `unitOfWork = UnitOfWorkMode.NONE`.
 `NONE` handler there cannot be honoured: `start()` now refuses it with an `IllegalStateException` naming
 `EventLogReactor` and `EventLogInboxProcessor` instead of running it inside the transaction without a word.
 `EventLogInboxProcessor` already honoured the attribute, and `EventLogPartitionedViewProcessor` already refused `NONE`.
+
+---
+
+### 2.15 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+New `EventLog.lockStreamHeads(connection, aggregateType, aggregateIds)` and, for applications on the `EventStore`
+adapter, `EventLogEventStore.lockStreamHeads(aggregateType, aggregateIds)` (joins the current unit of work). They lock
+the given streams' heads in the caller's transaction, in `aggregate_id` order so two callers with overlapping sets never
+deadlock, and return each stream's last event order (`AppendRequest.NEW_STREAM` /
+`EventOrder.NO_EVENTS_PREVIOUSLY_PERSISTED` for a stream without events, which has no head to lock). This is for "check
+for drift, then apply": lock, compare with the versions a preview was made from, then append with the returned orders
+in the same transaction. A concurrent append to a locked stream waits for the commit and then loses its optimistic check
+without drawing a `global_order`. Detecting the drift through `OptimisticAppendToStreamException` at commit instead
+rolls back appends that already drew `global_order` values; those become holes that pause every `CONTIGUOUS` subscriber
+of the type until the reader resolves them. If you query the engine's head table yourself for this
+(`…tables.headTable()` with `FOR UPDATE`), switch to the new method. Additive; nothing to do on upgrade.
 
 ---
 

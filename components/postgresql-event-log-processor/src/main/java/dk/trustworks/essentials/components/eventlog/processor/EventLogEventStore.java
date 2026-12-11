@@ -444,6 +444,39 @@ public final class EventLogEventStore implements ConfigurableEventStore<EventLog
         }
     }
 
+    /**
+     * Lock the heads of the given streams of {@code aggregateType} in the current unit of work and return each stream's
+     * last persisted event order - the "check for drift, then apply" pattern: lock, compare with the versions a preview
+     * was made from, then append with those orders in the same unit of work. See
+     * {@link EventLog#lockStreamHeads(Connection, String, Collection)}: the locks are taken in a deterministic order (no
+     * deadlock between two callers with overlapping sets) and held until the unit of work ends; a concurrent append to a
+     * locked stream waits and then loses its optimistic check without drawing a {@code global_order}. Detecting the drift
+     * through {@link OptimisticAppendToStreamException} at commit instead can leave {@code global_order} holes that pause
+     * every {@code CONTIGUOUS} subscriber of the type until they are resolved.
+     * <p>
+     * A stream without events is not locked (there is no head to lock) and maps to
+     * {@link EventOrder#NO_EVENTS_PREVIOUSLY_PERSISTED}.
+     *
+     * @param aggregateType a configured aggregate type
+     * @param aggregateIds  the aggregate ids; repeated ids are locked once
+     * @return every requested id with its last event order, the locked streams first in lock order, then the streams
+     * without events in the order given
+     * @throws dk.trustworks.essentials.components.foundation.transaction.NoActiveUnitOfWorkException if no unit of work is active
+     */
+    public <ID> Map<ID, EventOrder> lockStreamHeads(AggregateType aggregateType, Collection<ID> aggregateIds) {
+        requireNonNull(aggregateType, "No aggregateType provided");
+        requireNonNull(aggregateIds, "No aggregateIds provided");
+        var configuration = getAggregateEventStreamConfiguration(aggregateType);
+        var bySerialized  = new LinkedHashMap<String, ID>(aggregateIds.size() * 2);
+        for (var id : aggregateIds) {
+            bySerialized.putIfAbsent(configuration.aggregateIdSerializer.serialize(requireNonNull(id, "An aggregateId is null")), id);
+        }
+        var heads  = read(() -> eventLog.lockStreamHeads(connection(), aggregateType.toString(), bySerialized.keySet()));
+        var result = new LinkedHashMap<ID, EventOrder>(heads.size() * 2);
+        heads.forEach((serialized, order) -> result.put(bySerialized.get(serialized), EventOrder.of(order)));
+        return Collections.unmodifiableMap(result);
+    }
+
     private static Connection connectionOf(EventStoreUnitOfWork unitOfWork) {
         return unitOfWork.handle().getConnection();
     }

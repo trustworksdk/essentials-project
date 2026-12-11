@@ -3,6 +3,13 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-2 — targets Essentials 0.61.1
+
+- **Event log: lock stream heads before appending** — the event-log reference documents
+  `EventLog.lockStreamHeads` / `EventLogEventStore.lockStreamHeads` and the "lock heads, compare, then append" pattern
+  for check-for-drift-then-apply flows, and a gotcha: drift detected by a failing optimistic append leaves
+  `global_order` holes that pause `CONTIGUOUS` subscribers. No skill, rule or script changed.
+
 ## 0.61.1-1 — targets Essentials 0.61.1
 
 The event-log (new event store engine) reference work below was made on the engine's feature branch under the

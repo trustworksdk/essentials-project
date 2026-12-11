@@ -304,6 +304,34 @@ once. Only the running owner retries, at most four due heads per pass, through t
 retry; while nothing is parked or due it sends no extra statement. Every serve, automatic or operator, runs the handler
 with no lock on the progress row and locks it only afterwards, so a slow retry never delays lease renewals.
 
+**Check for drift, then apply: lock the stream heads.** An application that previews changes and applies them later
+locks the affected streams, compares their versions with the ones the preview was made from, and only then appends, in
+one transaction:
+
+```java
+// Event store adapter, inside a unit of work
+Map<OrderId, EventOrder> heads = eventLogEventStore.lockStreamHeads(ORDERS, List.of(orderA, orderB));
+if (!heads.equals(preview.versions())) { /* drift: abort or re-preview, nothing appended */ }
+eventLogEventStore.appendToStream(ORDERS, orderA, heads.get(orderA), eventsForA);
+
+// Engine, on the caller's connection (autocommit off)
+Map<String, Long> versions = eventLog.lockStreamHeads(connection, "Orders", List.of("a", "b"));
+eventLog.append(connection, AppendRequest.afterEventOrder("Orders", "a", versions.get("a"), events));
+```
+
+- Locks every existing head (`FOR UPDATE`) in one statement in `aggregate_id` order: two callers with overlapping
+  sets never deadlock. Held until the transaction ends; never commits.
+- Returns every requested id: the last event order, or "no stream" (`AppendRequest.NEW_STREAM` = -1 /
+  `EventOrder.NO_EVENTS_PREVIOUSLY_PERSISTED`) for a stream without events. Pass the value straight to the append.
+- A concurrent append to a locked stream waits; if the locker moved the stream, it loses its optimistic check without
+  drawing a `global_order`.
+- A stream without events has no head row, so it is **not** locked; a concurrent creation is still caught only by the
+  new-stream append's check.
+- Do not detect drift by letting the append fail with `OptimisticAppendToStreamException` (`StreamAppendConflictException`
+  on the engine): appends earlier in the same transaction have drawn `global_order` values, the rollback turns them into
+  holes, and every `CONTIGUOUS` subscriber of the type pauses until the reader resolves them. Never query the engine's
+  head table (`el_<type>_heads`) yourself - its layout is not an API.
+
 ## Porting from the EventProcessor family
 
 The classic processors do not run on the new engine: there is deliberately no `EventStoreSubscriptionManager` adapter.
@@ -545,6 +573,8 @@ prepared transaction holds the copy until it is committed or rolled back, and is
   the progress row, so lease renewals never wait on it and a reset meanwhile goes ahead: an in-transaction retry then
   rolls back, while a periodic subscription's retry has already handled the events and delivers
   them again (at least once).
+- ⚠️ **Drift detected by a failing optimistic append leaves `global_order` holes.** In a "check, then apply" flow,
+  lock the streams with `lockStreamHeads` and compare before appending (see [Consistency and transactions](#consistency-and-transactions)).
 - ⚠️ **Payload columns are `json`, not `jsonb`**: the stored text is the serializer's compact output, byte-equal to the
   classic engine's.
 
