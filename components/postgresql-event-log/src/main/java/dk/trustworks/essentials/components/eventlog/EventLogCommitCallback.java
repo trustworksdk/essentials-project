@@ -25,7 +25,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * Tier 2's glue to foundation's {@link UnitOfWork}: register an appended aggregate type's name as a
  * resource with this callback ({@link UnitOfWork#registerLifecycleCallbackForResource}) and the unit of work calls
  * {@link EventLog#afterCommit(java.util.Collection)} with every registered type once it has committed. Before the commit
- * there is nothing to do, and a rollback wakes nothing: a rolled-back writer's hole retires on a later probe.
+ * there is nothing to do. After a rollback it calls {@link EventLog#afterRollback(java.util.Collection)} with every
+ * registered type, so the rolled-back writer's holes retire on a probe made at once rather than on the hole probe clock.
  */
 final class EventLogCommitCallback implements UnitOfWorkLifecycleCallback<String> {
     private final EventLog eventLog;
@@ -50,6 +51,7 @@ final class EventLogCommitCallback implements UnitOfWorkLifecycleCallback<String
 
     @Override
     public void afterRollback(UnitOfWork unitOfWork, List<String> associatedResources, Throwable causeOfTheRollback) {
+        eventLog.afterRollback(associatedResources);
     }
 
     /**

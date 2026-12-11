@@ -726,6 +726,32 @@ public final class EventLog {
         }
     }
 
+    /**
+     * Tell the engine that a transaction which appended to {@code aggregateTypes} has rolled back: the
+     * {@code global_order}s it drew are holes that nothing will ever commit into. Each type active in this event log's
+     * reader is woken and its next two running-set reads are due at once, so the hole retires within a few
+     * milliseconds instead of on the hole probe clock ({@link EventLogSettings#holeProbeWaitMax()}), and the type's
+     * {@code CONTIGUOUS} subscribers move on. Call it after {@code rollback()} returns; with foundation's
+     * {@code UnitOfWork} the engine's commit callback does it.
+     * <p>
+     * A hint, never a statement of fact: it changes only when the reader probes. A hole still retires only on a
+     * running set that proves none of its writers can commit any more, so a call for a transaction that committed, or
+     * is still running, costs at most a tail read and two probes, never an event (I1). Repeated calls before the reader
+     * runs cost the same as one. Other JVMs' readers are not told: a {@code NOTIFY} sent inside the rolled-back
+     * transaction is discarded with it, and theirs retire the hole on their own probe clock. Never blocks and never
+     * throws for an unknown or inactive type.
+     *
+     * @param aggregateTypes the aggregate types the rolled-back transaction appended to
+     */
+    public void afterRollback(Collection<String> aggregateTypes) {
+        requireNonNull(aggregateTypes, "No aggregateTypes provided");
+        for (var aggregateType : aggregateTypes) {
+            if (aggregateType != null) {
+                readerLoop.rolledBack(aggregateType);
+            }
+        }
+    }
+
     /** Tier 2: wake the type if active here; tier 1: hand it to the notifier if this event log appends to it */
     private void committed(String aggregateType) {
         readerLoop.wake(aggregateType);
