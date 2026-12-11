@@ -301,14 +301,22 @@ business key (`StartOptions`, recorded in `WorkflowStarted`), the `VERSION_MISSI
 
 ## Phase 7: versioning, upgrades, divergence
 
-**Status: parts A and B done 2026-12-11; part C (the gate) is next.** Part A built the engine: `WorkflowUpgraded` and
+**Status: parts A, B and C1 done 2026-12-11; C2 (the rest of the gate) is next.** Part A built the engine: `WorkflowUpgraded` and
 `WorkflowResumed`, `UpgradedHistory` (the history read through the recorded maps), the pre-commit replay
 (`UpgradeReplay`), `upgrade`/`upgradeAll`, `Resume` of a diverged instance and the missing-version startup check. Part B
 added the ITs on PostgreSQL (`WorkflowUpgradeIT`: renamed timer pending, queued activity of a renamed and of a dropped
 step, refusal while an attempt runs, replay refusal, missing-version startup and the allow mode, divergence then
 `Resume`, upgrade of a diverged instance, `upgradeAll`), and fixed what they and the maintainer's review found: the
 idempotency key and the causation lookup of a renamed step use its original id, lease rows follow a renamed step, and
-the startup check also refuses orphaned types. Settled as G70-G80. Part C is the gate below: E1 on two instances.
+the startup check also refuses orphaned types. Settled as G70-G80. Part C is the gate below: E1 on two instances. C1
+(`ReconciliationFaultGateIT`, about 75 s) runs E1 on two instances sharing one database and passes the first four
+faults: a node crashed in step 2 after a checkpoint (the other node takes the attempt over when its lease runs out and
+resumes at the checkpoint), in step 4 inside a rollback-only chunk, and in step 7 inside the transactional apply before
+it commits, and a database restart in step 7 (every session ended, connections refused for 2 s). Each completes
+`APPLIED` with no chunk applied twice, exact balances and no `global_order` hole. C1 also settled `upgradeAll`'s
+`retryLater` (G76) and fixed the lease re-keying of a swap rename (G81). Settled as G81-G84. C2 is left: a version
+deployed mid-run, a waiting instance upgraded across a renamed step, the same file uploaded on two nodes, and the
+1 M line run.
 
 - Side-by-side registration, routing by the version in `WorkflowStarted`, `start(...)` choosing the highest version
   unless one is named.

@@ -36,11 +36,19 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 public final class PreviewChunkActivity implements Activity<PreviewChunk, ChunkPreview> {
     private final StatefulAggregateRepository<String, AccountEvent, Account> accounts;
     private final EventStoreManagedUnitOfWorkFactory                         unitOfWorkFactory;
+    private final ReconciliationFaults                                       faults;
 
     public PreviewChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
                                 EventStoreManagedUnitOfWorkFactory unitOfWorkFactory) {
+        this(accounts, unitOfWorkFactory, ReconciliationFaults.NONE);
+    }
+
+    public PreviewChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
+                                EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
+                                ReconciliationFaults faults) {
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
+        this.faults = requireNonNull(faults, "No faults provided");
     }
 
     @Override
@@ -57,6 +65,7 @@ public final class PreviewChunkActivity implements Activity<PreviewChunk, ChunkP
             cashDelta = cashDelta.add(command.cashDelta());
             if (account.cash().signum() < 0) negative = true;
         }
+        faults.previewed(ctx.workflowId(), request.chunk());
         return new ChunkPreview(request.chunk(), cashDelta, negative, orders);
     }
 }

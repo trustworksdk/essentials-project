@@ -34,5 +34,22 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   `Accounts` during steps 4-5 (through an `EventLogObserver` passed to `ReconciliationApp.builder`), no
   `global_order` hole anywhere in the `Accounts` event table, every balance in the caught-up view, and a fixed pool of
   12 never exhausted. `-Dreconciliation.gate.lines=...` changes the
-  size. Kills and a second instance are phase 7.
+  size.
+- `ReconciliationFaultGateIT` is phase 7's fault gate, first half (C1; Docker, about 75 s): two `ReconciliationApp`
+  nodes (`nodeName` recon-node-a/b) share one database, each with its own pool, event log, queues and engine, on a
+  100 000 line file (`-Dreconciliation.faults.lines=...`). One fault per test: a node crashed in step 2 after a
+  checkpoint (the other resumes at the checkpoint, asserted through the attempts' start lines), in step 4 inside a
+  rollback-only preview, in step 7 inside the apply before its commit, and a database restart in step 7. Each checks
+  completion, no chunk applied twice (account events = openings + applied commands), the report, exact balances in
+  the caught-up view, and no `global_order` hole. C2 (a version deployed mid-run, upgrading a waiting instance, the
+  same file on two nodes, the 1 M line run) is still to come.
+- Faults are placed through `ReconciliationFaults` (`ReconciliationApp.Builder.faults`), points the activities call;
+  `NONE` by default. A crash is `ReconciliationApp.simulateCrash()`: connection requests fail, the node's sessions are
+  ended by `application_name` with `pg_terminate_backend`, then the pool is closed and the components stopped. Never
+  replace it with `close()`: a clean stop is not a crash. The database restart is `ALLOW_CONNECTIONS false` plus
+  ending every session, run from the `postgres` database; a container restart would move the mapped port.
+- Fault-test timings come from the builder: `parseLeaseDuration` (3 s in the fault gate, the engine's 1 minute
+  otherwise; every node sharing a database must use the same) and the queues' `setMessageHandlingTimeout` (5 s, with
+  `setMaxClaimRefreshDuration` so a live node keeps its claims), which is how long a crashed node's claimed messages
+  wait before the other node gets them.
 - Open accounts in bulk with `ReconciliationApp.openAccounts(List<OpeningBalance>)` (one unit of work per call).

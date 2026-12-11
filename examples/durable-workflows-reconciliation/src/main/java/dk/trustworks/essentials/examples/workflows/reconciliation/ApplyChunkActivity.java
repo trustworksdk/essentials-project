@@ -46,6 +46,7 @@ public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkAppli
     private final StatefulAggregateRepository<String, AccountEvent, Account> accounts;
     private final EventStoreManagedUnitOfWorkFactory                         unitOfWorkFactory;
     private final String                                                     lockHeads;
+    private final ReconciliationFaults                                       faults;
 
     /**
      * @param accounts          the account repository
@@ -56,6 +57,17 @@ public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkAppli
     public ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
                               EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
                               String accountHeadTable) {
+        this(accounts, unitOfWorkFactory, accountHeadTable, ReconciliationFaults.NONE);
+    }
+
+    /**
+     * @param faults where a fault test places a crash ({@link ReconciliationFaults#applied})
+     */
+    public ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
+                              EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
+                              String accountHeadTable,
+                              ReconciliationFaults faults) {
+        this.faults = requireNonNull(faults, "No faults provided");
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
         PostgresqlUtil.checkIsValidTableOrColumnName(requireNonNull(accountHeadTable, "No accountHeadTable provided"));
@@ -89,6 +101,7 @@ public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkAppli
             account.adjust(command.cashDelta(), command.positionDeltas(), StagingCommands.reference(workflowId, command.commandNo()));
             StagingCommands.markApplied(handle, workflowId, command.commandNo(), account.eventOrderOfLastAppliedEvent().longValue());
         }
+        faults.applied(ctx.workflowId(), request.chunk());
         return new ChunkApplied(request.chunk(), false);
     }
 }

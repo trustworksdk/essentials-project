@@ -27,8 +27,10 @@ import java.util.*;
  * @param from      the version the instances ran
  * @param to        the version they were upgraded to
  * @param upgraded  the upgraded instances
- * @param refused   per refused instance, the reason ({@link WorkflowUpgradeRefusedException#getMessage()})
- * @param retryLater the refused instances whose refusal was temporary (an attempt was running): upgrade them again later
+ * @param refused   per instance refused for good (until something changes: a missing upgrade, a diverged history), the
+ *                  reason ({@link WorkflowUpgradeRefusedException#getMessage()})
+ * @param retryLater the instances refused only because an activity attempt was running: upgrade them again later. They
+ *                  are not also listed in {@code refused}
  */
 public record UpgradeSummary(WorkflowType from, WorkflowType to, List<WorkflowId> upgraded, Map<WorkflowId, String> refused, Set<WorkflowId> retryLater) {
     public UpgradeSummary {

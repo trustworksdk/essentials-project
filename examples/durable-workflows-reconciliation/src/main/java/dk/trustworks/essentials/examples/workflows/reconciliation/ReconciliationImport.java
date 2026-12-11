@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.util.*;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
+import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * E1, the trade reconciliation file import, written in the step DSL (design § Verification examples, E1).
@@ -43,6 +44,21 @@ public final class ReconciliationImport extends StepWorkflow<ImportFile, ImportR
      */
     static final RetrySchedule PARSE_RETRY = RetrySchedule.defaults().withNonRetryable(MalformedReconciliationFileException.class);
 
+    /** How long a parse attempt may go without a heartbeat before another node takes it over */
+    private final Duration parseLeaseDuration;
+
+    public ReconciliationImport() {
+        this(ActivityOptions.defaults().leaseDuration());
+    }
+
+    /**
+     * @param parseLeaseDuration how long a parse attempt may go without a heartbeat (checkpoint) before its lease runs out
+     *                           and another node takes the attempt over from its last checkpoint
+     */
+    public ReconciliationImport(Duration parseLeaseDuration) {
+        this.parseLeaseDuration = requireNonNull(parseLeaseDuration, "No parseLeaseDuration provided");
+    }
+
     @Override
     public WorkflowType type() {
         return WorkflowType.of("ReconciliationImport", 1);
@@ -52,7 +68,8 @@ public final class ReconciliationImport extends StepWorkflow<ImportFile, ImportR
     protected ImportReport run(ImportFile file, StepContext ctx) {
         // 2. Parse into staging, heartbeating with a line offset checkpoint
         var parsed = ctx.step("parse", new ParseFile(file.fileId(), file.sha256()), Parsed.class,
-                              ActivityOptions.defaults().withStartToCloseTimeout(Duration.ofHours(2)).withRetry(PARSE_RETRY));
+                              ActivityOptions.defaults().withStartToCloseTimeout(Duration.ofHours(2)).withRetry(PARSE_RETRY)
+                                             .withLeaseDuration(parseLeaseDuration));
 
         // 3. Match lines to accounts, build the commands; unmatched lines become breaks
         var matched = ctx.step("match", new MatchLines(parsed.lineCount()), Matched.class);

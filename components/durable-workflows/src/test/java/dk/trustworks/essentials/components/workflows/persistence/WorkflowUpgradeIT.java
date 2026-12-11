@@ -116,6 +116,29 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void a_swap_rename_carries_both_lease_rows_over() {
+        startWorkflows(registry(V1, V2));
+        var id = newId();
+        var a = new ActivityLeases.Key(NAME, id, 0, StepId.of("a"));
+        var b = new ActivityLeases.Key(NAME, id, 0, StepId.of("b"));
+        var swap = dk.trustworks.essentials.components.workflows.upgrade.StepIdMap.builder().rename("a", "b").rename("b", "a").build();
+        jdbi.useTransaction(handle -> {
+            ActivityLeases.claim(handle, a, 3, "w", java.time.Instant.now());
+            ActivityLeases.fence(handle, a, 3, "{\"step\":\"a\"}");
+            ActivityLeases.claim(handle, b, 5, "w", java.time.Instant.now());
+            ActivityLeases.fence(handle, b, 5, "{\"step\":\"b\"}");
+            // renaming one row at a time would hit the primary key here
+            ActivityLeases.carryOver(handle, NAME, id, 0, swap);
+        });
+        var rows = jdbi.withHandle(handle -> handle.createQuery("SELECT step_id, attempt, checkpoint->>'step' AS was FROM " + ACTIVITY_LEASES_TABLE +
+                                                                        " WHERE workflow_id = :id ORDER BY step_id")
+                                                  .bind("id", id.toString())
+                                                  .map((rs, ctx) -> rs.getString("step_id") + "/" + rs.getInt("attempt") + "/" + rs.getString("was"))
+                                                  .list());
+        assertThat(rows).containsExactly("a/5/b", "b/3/a");
+    }
+
+    @Test
     void an_upgrade_is_refused_while_an_attempt_runs_and_succeeds_once_it_completed() {
         var workflows = startWorkflows(registry(V1, V2));
         var id = newId();
@@ -282,8 +305,8 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         assertThat(summary.from()).isEqualTo(V1.type());
         assertThat(summary.to()).isEqualTo(V2_PICKY.type());
         assertThat(summary.upgraded()).containsExactlyInAnyOrderElementsOf(plain);
-        // a refusal for a running attempt is listed with its reason and also in retryLater
-        assertThat(summary.refused()).as(summary.toString()).containsOnlyKeys(legacy, running);
+        // a refusal for a running attempt is listed in retryLater only, not also in refused (G76)
+        assertThat(summary.refused()).as(summary.toString()).containsOnlyKeys(legacy);
         assertThat(summary.retryLater()).containsExactly(running);
         plain.forEach(id -> assertThat(workflows.status(NAME, id).orElseThrow().type()).isEqualTo(V2_PICKY.type()));
         assertThat(workflows.status(NAME, legacy).orElseThrow().type()).isEqualTo(V1.type());

@@ -128,10 +128,23 @@ final class ActivityLeases {
         for (var dropped : stepIds.dropped()) {
             delete(handle, new Key(type, workflowId, generation, dropped));
         }
+        // two passes: a swap (a->b, b->a) is a valid map (G73 refuses only a merge), and renaming one row straight onto
+        // another row's id would hit the primary key; the first pass parks each row under an id no step has
+        var parkedPrefix = "carry-over-" + java.util.UUID.randomUUID() + ":";
         for (var renamed : stepIds.renamed().entrySet()) {
             bindKey(handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE + " SET step_id = :to" + WHERE_KEY), new Key(type, workflowId, generation, renamed.getKey()))
-                    .bind("to", renamed.getValue().toString())
+                    .bind("to", parkedPrefix + renamed.getValue())
                     .execute();
+        }
+        for (var target : stepIds.renamed().values()) {
+            handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE + " SET step_id = :to" +
+                                        " WHERE type_name = :type AND workflow_id = :id AND generation = :generation AND step_id = :parked")
+                  .bind("type", type.toString())
+                  .bind("id", workflowId.toString())
+                  .bind("generation", generation)
+                  .bind("parked", parkedPrefix + target)
+                  .bind("to", target.toString())
+                  .execute();
         }
     }
 

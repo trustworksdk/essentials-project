@@ -40,16 +40,23 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 public final class ParseFileActivity implements Activity<ParseFile, Parsed> {
     static final int BATCH_SIZE = 10_000;
 
-    private final Jdbi jdbi;
+    private final Jdbi                 jdbi;
+    private final ReconciliationFaults faults;
 
     public ParseFileActivity(Jdbi jdbi) {
+        this(jdbi, ReconciliationFaults.NONE);
+    }
+
+    public ParseFileActivity(Jdbi jdbi, ReconciliationFaults faults) {
         this.jdbi = requireNonNull(jdbi, "No jdbi provided");
+        this.faults = requireNonNull(faults, "No faults provided");
     }
 
     @Override
     public Parsed execute(ParseFile request, ActivityContext ctx) throws Exception {
         var  workflowId = ctx.workflowId().toString();
         long from       = ctx.lastCheckpoint(ParseCheckpoint.class).map(ParseCheckpoint::lineOffset).orElse(0L);
+        faults.parseStarted(ctx.workflowId(), from);
         var content = jdbi.withHandle(h -> h.createQuery("SELECT content FROM recon_files WHERE file_id = :id")
                                             .bind("id", request.fileId())
                                             .map((rs, c) -> rs.getBytes(1))
@@ -90,7 +97,9 @@ public final class ParseFileActivity implements Activity<ParseFile, Parsed> {
             }
             insert.execute();
         });
-        ctx.heartbeat(new ParseCheckpoint(batch.getLast().lineNo() + 1));
+        long next = batch.getLast().lineNo() + 1;
+        ctx.heartbeat(new ParseCheckpoint(next));
         batch.clear();
+        faults.parseCheckpointed(ctx.workflowId(), next);
     }
 }

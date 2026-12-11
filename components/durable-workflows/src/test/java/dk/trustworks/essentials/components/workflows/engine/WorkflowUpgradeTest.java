@@ -214,6 +214,26 @@ class WorkflowUpgradeTest {
                 .isInstanceOf(WorkflowUpgradeRefusedException.class).hasMessageContaining("merge two steps");
     }
 
+    /**
+     * A swap rename (a->b, b->a) of two steps the history both has is a one-to-one map, not a merge, so the replay's
+     * merge refusal (G73) lets it through. The lease rows are therefore re-keyed in two passes
+     * ({@code ActivityLeases.carryOver}), or the first rename would land on the other row's primary key; that half is
+     * {@code WorkflowUpgradeIT.a_swap_rename_carries_both_lease_rows_over}.
+     */
+    @Test
+    void a_swap_rename_is_not_a_merge_and_the_replay_accepts_it() {
+        started();
+        loop.transition(V1, ID, new Fact.ActivityCompleted(StepId.of("reserve-stock"), "r-1"), T0);
+        var swapped = new Flow(2, "ship", "reserve:", true, "reserve-stock");
+        var swap = StepIdMap.builder().rename("reserve-stock", "ship").rename("ship", "reserve-stock").build();
+
+        loop.upgrade(swapped, upgrade(V1, swapped, swap), ID, T0, history());
+
+        // the history reads through the swap: the reserve step is now "ship", the old "ship" is now "reserve-stock"
+        assertThat(UpgradedHistory.originalStep(history(), StepId.of("ship")).toString()).isEqualTo("reserve-stock");
+        assertThat(UpgradedHistory.originalStep(history(), StepId.of("reserve-stock")).toString()).isEqualTo("ship");
+    }
+
     void diverged() {
         started();
         var result = loop.transition(V1_BUGGY, ID, new Fact.ActivityCompleted(StepId.of("reserve-stock"), "r-1"), T0.plusSeconds(5));

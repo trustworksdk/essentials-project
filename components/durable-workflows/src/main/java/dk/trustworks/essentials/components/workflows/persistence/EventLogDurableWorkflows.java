@@ -423,13 +423,15 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 upgrade(from.name(), id, toVersion);
                 upgraded.add(id);
             } catch (WorkflowUpgradeRefusedException e) {
-                refused.put(id, e.getMessage());
+                // an instance refused only because an attempt is running is listed in retryLater only (G76)
                 if (e.retryLater()) {
                     retryLater.add(id);
+                } else {
+                    refused.put(id, e.getMessage());
                 }
             }
         }
-        log.info("Upgraded {} instance(s) of {} from version {} to {}; {} refused", upgraded.size(), from.name(), from.version(), toVersion, refused.size());
+        log.info("Upgraded {} instance(s) of {} from version {} to {}; {} refused, {} to retry later", upgraded.size(), from.name(), from.version(), toVersion, refused.size(), retryLater.size());
         return new UpgradeSummary(from, target, upgraded, refused, retryLater);
     }
 
