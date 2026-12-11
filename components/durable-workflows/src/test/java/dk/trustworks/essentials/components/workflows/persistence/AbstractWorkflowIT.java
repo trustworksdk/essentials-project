@@ -139,7 +139,8 @@ abstract class AbstractWorkflowIT {
                                               .setEventStore(eventStore)
                                               .setDurableQueues(durableQueues)
                                               .setParallelConsumers(2)
-                                              .setRedeliveryPolicy(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(100), 50));
+                                              .setRedeliveryPolicy(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(100), 50))
+                                              .setShutdownGracePeriod(Duration.ofSeconds(1));
         customizer.accept(builder);
         workflows = builder.build();
         workflows.start();

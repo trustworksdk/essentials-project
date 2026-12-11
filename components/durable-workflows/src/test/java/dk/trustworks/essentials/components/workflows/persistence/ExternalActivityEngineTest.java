@@ -122,8 +122,61 @@ class ExternalActivityEngineTest {
         assertThat(ran.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(thread.get().isVirtual()).isTrue();
         await(() -> executor.availablePermits() == 3);
-        executor.stop();
+        executor.stop(Duration.ZERO);
         assertThat(executor.isRunning()).isFalse();
+    }
+
+    @Test
+    void stop_lets_an_attempt_finish_within_the_grace_period() throws Exception {
+        var executor = new ActivityExecutor(2);
+        executor.start();
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        executor.submit(executor.tryAcquire("A", 1).orElseThrow(), () -> {
+            running.countDown();
+            try {
+                release.await();
+                finished.countDown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertThat(running.await(5, TimeUnit.SECONDS)).isTrue();
+        var stopper = Thread.ofVirtual().start(() -> executor.stop(Duration.ofSeconds(30)));
+        // stop() has shut the executor down: no new attempt is taken during the grace period
+        await(() -> !executor.isRunning());
+        assertThat(stopper.isAlive()).as("stop() waits for the running attempt").isTrue();
+        assertThat(executor.submit(executor.tryAcquire("B", 1).orElseThrow(), () -> {})).isFalse();
+        release.countDown();
+        stopper.join(Duration.ofSeconds(10));
+        assertThat(stopper.isAlive()).isFalse();
+        assertThat(finished.getCount()).as("finished, not interrupted").isZero();
+        assertThat(executor.isAbandoned()).isFalse();
+        assertThat(executor.availablePermits()).isEqualTo(2);
+    }
+
+    @Test
+    void stop_interrupts_an_attempt_still_running_after_the_grace_period_and_abandons_it() throws Exception {
+        var executor = new ActivityExecutor(2);
+        executor.start();
+        var running = new CountDownLatch(1);
+        var interrupted = new CountDownLatch(1);
+        executor.submit(executor.tryAcquire("A", 1).orElseThrow(), () -> {
+            running.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+                interrupted.countDown();
+            }
+        });
+        assertThat(running.await(5, TimeUnit.SECONDS)).isTrue();
+        executor.stop(Duration.ofMillis(50));
+        assertThat(interrupted.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(executor.isAbandoned()).isTrue();
+        executor.start();
+        assertThat(executor.isAbandoned()).as("a restarted executor records results again").isFalse();
+        executor.stop(Duration.ZERO);
     }
 
     @Test

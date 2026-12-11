@@ -214,6 +214,25 @@ cost is new: the `wf_instance_heads` row lock, one extra statement per transitio
 resumes from its checkpoint; no pooled connection is held while an activity runs (assert on the pool's active count
 during a long activity).
 
+**Status: done 2026-12-11.** Built as designed, with two departures settled as G33-G45 in the design document: the
+heartbeat deadline is its own queue message, `ActivityDeadline` (G33), not a `FireTimer`; and asynchronous completion
+needs no `pending()` call: an `AsyncActivity`'s `begin()` returns, and the result arrives through `completeActivity`/
+`failActivity` or the start-to-close timeout runs out (G41). `failActivity`/`completeActivity` refuse a step whose
+activity is not asynchronous (G44). `stop()` gives running attempts a grace period, 30 s by default (G45).
+Package-private: `ActivityLeases` (all lease SQL), `ActivityExecutor`, `ActivityAttempts`, `ExternalActivityContext`;
+seam points `LEASE_WRITTEN` and `CLAIM_COMMITTED`. Tests: `ExternalActivityEngineTest` (attempt rules, permits,
+heartbeat throttling, shutdown grace) and `ExternalActivityIT` on PostgreSQL: the zombie attempt (its heartbeat fails, its
+late result is `FactIgnored`), a worker killed after its claim (times out, attempt 2 runs), a resume from a checkpoint
+(a throttled one included), no unit of work and no pooled connection beyond the pool's idle floor while an activity
+runs, an `IllegalArgumentException` retried per `RetrySchedule` with no dead letter, asynchronous completion, stale and
+late results, `failActivity` by class name and the start-to-close timeout, the claim killed at each seam point, the
+completion killed at each point (retried in-process) and killed on every try (left to the deadline), and both shutdown
+cases. Lease timestamps are stored to the microsecond, `ActivityStarted.leaseUntil` to the nanosecond; the deadline
+reads the row, so the difference is at most 1 us and harmless.
+Deferred: per-instance throughput and latency of external activities (phase 11's measurements); a heartbeat-only
+`ActivityDeadline` re-arm still costs one queue message per lease period; an interrupted attempt that ignores its
+interrupt keeps its virtual thread until it returns (its result is still not recorded).
+
 ## Phase 5: compensation, cancellation, fan-out, the domain dry-run
 
 - Compensation execution: `<step>#compensate` steps in reverse completion order, each with retries, then `Fail`.

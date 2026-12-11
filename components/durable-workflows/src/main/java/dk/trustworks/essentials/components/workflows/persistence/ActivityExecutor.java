@@ -18,6 +18,7 @@ package dk.trustworks.essentials.components.workflows.persistence;
 
 import org.slf4j.*;
 
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -35,6 +36,7 @@ final class ActivityExecutor {
     private final Semaphore                            global;
     private final ConcurrentHashMap<String, Semaphore> perType = new ConcurrentHashMap<>();
     private volatile ExecutorService                   executor;
+    private volatile boolean                           abandoned;
 
     ActivityExecutor(int maxConcurrentActivities) {
         if (maxConcurrentActivities < 1) {
@@ -46,18 +48,43 @@ final class ActivityExecutor {
 
     synchronized void start() {
         if (executor == null) {
+            abandoned = false;
             executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("wf-activity-", 0).factory());
         }
     }
 
     /**
-     * Interrupts the running attempts; their results are not recorded, so each attempt times out at its deadline.
+     * Stops taking attempts and gives the running ones {@code gracePeriod} to finish and record their results
+     * (decision G45). Attempts still running after it are interrupted and {@link #isAbandoned() abandoned}: their
+     * results are not recorded, so each times out at its deadline.
      */
-    synchronized void stop() {
-        if (executor != null) {
-            executor.shutdownNow();
-            executor = null;
+    synchronized void stop(Duration gracePeriod) {
+        var current = executor;
+        if (current == null) {
+            return;
         }
+        current.shutdown();
+        try {
+            if (!gracePeriod.isZero() && !gracePeriod.isNegative() && current.awaitTermination(gracePeriod.toMillis(), TimeUnit.MILLISECONDS)) {
+                executor = null;
+                return;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        abandoned = true;
+        var running = current.shutdownNow();
+        log.info("Interrupted the activity attempts still running after the shutdown grace period of {}; they time out at their deadlines ({} not started)",
+                 gracePeriod, running.size());
+        executor = null;
+    }
+
+    /**
+     * @return true once {@link #stop(Duration)} has interrupted the attempts still running after its grace period;
+     * their results are not recorded
+     */
+    boolean isAbandoned() {
+        return abandoned;
     }
 
     boolean isRunning() {

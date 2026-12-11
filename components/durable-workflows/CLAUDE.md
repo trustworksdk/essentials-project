@@ -8,10 +8,15 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `DurableWorkflows`, `WorkflowRegistry`), `activity`, `dsl` (step DSL), `upgrade`, `shadow`, `engine` (transition loop,
   `HistoryStore`, history records), `persistence` (`EventLogDurableWorkflows`, `EventLogHistoryStore`, `WorkflowJson`,
   `DurableWorkflowsSchemaContributor`, the queue messages).
-- State after phase 3: the in-memory loop, shadow runner, registration checks, step DSL and determinism guards, plus
-  persistence: history on the event log, `wf:<name>` queues, transactional activities, timers, start/signal/cancel/
-  terminate/status. External, asynchronous and rollback-only activities are refused by `EventLogDurableWorkflows.start()`;
-  everything else not built throws `UnsupportedOperationException` naming its phase.
+- State after phase 4: the in-memory loop, shadow runner, registration checks, step DSL and determinism guards, plus
+  persistence: history on the event log, `wf:<name>` queues, transactional, external and asynchronous activities
+  (claim, lease rows in `wf_activity_leases`, heartbeats, `ActivityDeadline`, `completeActivity`/`failActivity`, G33-G45),
+  timers, start/signal/cancel/terminate/status. Only rollback-only activities are refused by
+  `EventLogDurableWorkflows.start()` (phase 5); everything else not built throws `UnsupportedOperationException` naming
+  its phase.
+- External activities run with no unit of work: a heartbeat and the completion each take a connection only for their own
+  statement. Lease SQL lives only in `ActivityLeases`. `stop()` waits up to the shutdown grace period (G45); test
+  engines use 1 s (`AbstractWorkflowIT`), so a test must release every latch an activity waits on.
 - `StepJournal` is mutated in place by `evolve`; never share one between folds (the double run folds twice).
 - **The history is a JSON contract.** `engine.HistoryEvent` records, the `Fact` kinds and the `persistence` queue
   messages each have a golden document in `src/test/resources/workflow-golden` (`HistoryJsonGoldenTest`). Never
@@ -23,7 +28,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
 - Every persistent transition runs in a savepoint and locks its `wf_instance_heads` row first (G25). JDBI forgets a
   savepoint once rolled back to it: never `release` after `rollbackToSavepoint`. Queue messages are plain `Message`s,
   not `OrderedMessage`s (G26). The crash-point seams are `persistence.TransitionSeams` (package-private).
-- ITs (`*IT`, Docker): `TransitionCrashPointIT` is the phase-3 gate; E2 runs on both queue engines
+- ITs (`*IT`, Docker): `TransitionCrashPointIT` is the phase-3 gate, `ExternalActivityIT` (on `ExternalFlow`) phase 4's; E2 runs on both queue engines
   (`OrderLifecycleOn*IT`). `EventLogEventStore` needs `spring-tx` at run time even without Spring (a test dependency
   here; reported upstream as a gap).
 - The verification examples E1 (reconciliation import) and E2 (trading order lifecycle, withdrawal) live in

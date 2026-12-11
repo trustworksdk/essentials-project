@@ -106,6 +106,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final ActivityExecutor                                       executor;
     private final String                                                 workerId;
     private final Duration                                               backpressureDelay;
+    private final Duration                                               shutdownGracePeriod;
     private final ClaimCallback                                          claimCallback = new ClaimCallback();
     private final Map<WorkflowName, DurableQueueConsumer>                consumers = new ConcurrentHashMap<>();
     private volatile TransitionSeams                                     seams     = TransitionSeams.NONE;
@@ -124,6 +125,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.executor = new ActivityExecutor(builder.maxConcurrentActivities);
         this.workerId = requireNonNull(builder.workerId, "No workerId provided");
         this.backpressureDelay = requireNonNull(builder.backpressureDelay, "No backpressureDelay provided");
+        this.shutdownGracePeriod = requireNonNull(builder.shutdownGracePeriod, "No shutdownGracePeriod provided");
         this.loop = new TransitionLoop(historyStore, registry, RequestEquality.json(WorkflowJson.mapper()),
                                        requireNonNull(builder.determinism, "No determinism provided"));
         if (requireNonNull(builder.schemaOwnership, "No schemaOwnership provided") == SchemaOwnership.COMPONENT) {
@@ -184,12 +186,22 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         log.info("Started durable workflows for {}", consumers.keySet());
     }
 
+    /**
+     * Stops the queue consumers, then gives running external and asynchronous attempts the shutdown grace period to
+     * finish and record their results (G45); attempts still running after it are interrupted, their results are not
+     * recorded, and each times out at its deadline.
+     */
     @Override
     public synchronized void stop() {
         consumers.values().forEach(DurableQueueConsumer::cancel);
         consumers.clear();
-        executor.stop();
+        executor.stop(shutdownGracePeriod);
         started = false;
+    }
+
+    /** Test seam: false once {@link #stop()} has shut the activity executor down, during its grace period too */
+    boolean isTakingActivities() {
+        return executor.isRunning();
     }
 
     @Override
@@ -308,7 +320,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * work or a new one, for the instance's current generation. A result for an attempt that is not the current,
      * claimed one, or for a closed step or a stopped instance, is recorded as ignored.
      *
-     * @throws IllegalStateException when the instance does not exist
+     * @throws IllegalStateException when the instance does not exist, or the step's activity is not an
+     *                               {@code AsyncActivity} (G44)
      */
     @Override
     public void completeActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Object result) {
@@ -320,7 +333,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * {@link #completeActivity}. It follows the step's retry schedule; a failure whose exception type is one of the
      * schedule's non-retryable types (or a loadable subclass of one) fails the step at once.
      *
-     * @throws IllegalStateException when the instance does not exist
+     * @throws IllegalStateException when the instance does not exist, or the step's activity is not an
+     *                               {@code AsyncActivity} (G44)
      */
     @Override
     public void failActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Failure failure) {
@@ -336,8 +350,23 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         requireNonNull(step, "No step provided");
         inUnitOfWork(() -> transition(type, id, false, Optional.empty(), tx -> {
             requireExisting(type, id, tx);
+            requireAsyncActivity(type, id, tx.view, step);
             settle(type, id, tx, step, attempt, outcome.apply(tx.view), null);
             return null;
+        }));
+    }
+
+    /**
+     * Decision G44: only an {@link AsyncActivity}'s result arrives from outside; the engine records the result of every
+     * other activity itself.
+     */
+    private void requireAsyncActivity(WorkflowName type, WorkflowId id, HistoryView view, StepId step) {
+        view.scheduled(step).ifPresent(scheduled -> registry.activity(scheduled.activityType()).ifPresent(activity -> {
+            if (!(activity.activity() instanceof AsyncActivity<?>)) {
+                throw new IllegalStateException("Step '" + step + "' of workflow " + type + "/" + id + " runs activity type '" + scheduled.activityType() +
+                                                "', which is not an " + AsyncActivity.class.getSimpleName() +
+                                                "; only an asynchronous activity's result is recorded by completeActivity/failActivity");
+            }
         }));
     }
 
@@ -496,6 +525,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             failure = e;
         } finally {
             claim.permit().release();
+        }
+        if (executor.isAbandoned()) {
+            // G45: interrupted after the shutdown grace period; the attempt times out at its deadline
+            log.debug("Attempt {} of {} was interrupted by stop(); its outcome is not recorded and it times out at its deadline", claim.attempt(), key);
+            return;
         }
         if (async && failure == null) {
             // the result arrives through completeActivity / failActivity, or the start-to-close timeout runs out
@@ -985,6 +1019,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private DeterminismVerification                                         determinism           = DeterminismVerification.off();
         private int                                                             maxConcurrentActivities = 256;
         private Duration                                                        backpressureDelay     = Duration.ofMillis(500);
+        private Duration                                                        shutdownGracePeriod   = Duration.ofSeconds(30);
         private String                                                          workerId              = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
 
         public Builder setRegistry(WorkflowRegistry registry) {
@@ -1086,6 +1121,21 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
          */
         public Builder setWorkerId(String workerId) {
             this.workerId = workerId;
+            return this;
+        }
+
+        /**
+         * @param shutdownGracePeriod how long {@link #stop()} lets running external and asynchronous attempts finish
+         *                            and record their results before it interrupts them (G45); an interrupted
+         *                            attempt's result is not recorded, so it times out at its deadline. 30 s by
+         *                            default; zero interrupts at once
+         */
+        public Builder setShutdownGracePeriod(Duration shutdownGracePeriod) {
+            requireNonNull(shutdownGracePeriod, "No shutdownGracePeriod provided");
+            if (shutdownGracePeriod.isNegative()) {
+                throw new IllegalArgumentException("shutdownGracePeriod must not be negative");
+            }
+            this.shutdownGracePeriod = shutdownGracePeriod;
             return this;
         }
 
