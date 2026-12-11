@@ -18,8 +18,6 @@ package dk.trustworks.essentials.components.eventlog.processor;
 
 import dk.trustworks.essentials.components.eventlog.EventLog;
 import dk.trustworks.essentials.components.foundation.transaction.UnitOfWork;
-import org.springframework.transaction.support.*;
-
 import java.util.*;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -44,48 +42,15 @@ public final class EventLogCommits {
     }
 
     /**
-     * On the current Spring transaction: one {@link TransactionSynchronization} per transaction and event log calls
+     * On the current Spring transaction: one {@code org.springframework.transaction.support.TransactionSynchronization} per transaction and event log calls
      * {@link EventLog#commitCallback()} with every type registered, after commit. Without an active synchronization
      * (autocommit) it wakes at once.
      */
     public static void afterSpringCommit(EventLog eventLog, String aggregateType) {
         requireNonNull(eventLog, "No eventLog provided");
         requireNonNull(aggregateType, "No aggregateType provided");
-        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
-            eventLog.afterCommit(List.of(aggregateType));
-            return;
-        }
-        var key     = new Key(eventLog);
-        var pending = (Synchronization) TransactionSynchronizationManager.getResource(key);
-        if (pending == null) {
-            pending = new Synchronization(eventLog, key);
-            TransactionSynchronizationManager.bindResource(key, pending);
-            TransactionSynchronizationManager.registerSynchronization(pending);
-        }
-        pending.types.add(aggregateType);
-    }
-
-    private record Key(EventLog eventLog) {
-    }
-
-    private static final class Synchronization implements TransactionSynchronization {
-        private final EventLog          eventLog;
-        private final Key               key;
-        private final Set<String>       types = new LinkedHashSet<>();
-
-        Synchronization(EventLog eventLog, Key key) {
-            this.eventLog = eventLog;
-            this.key = key;
-        }
-
-        @Override
-        public void afterCommit() {
-            eventLog.commitCallback().afterCommit(null, List.copyOf(types));
-        }
-
-        @Override
-        public void afterCompletion(int status) {
-            TransactionSynchronizationManager.unbindResourceIfPossible(key);
-        }
+        // Spring's types live only in SpringCommitSynchronization, loaded on this call: spring-tx is provided, and an application
+        // on foundation's JDBI unit of work, without Spring on its class path, must be able to load and link this class
+        SpringCommitSynchronization.register(eventLog, aggregateType);
     }
 }
