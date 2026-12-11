@@ -1120,11 +1120,13 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
                 onRedeliveryRequested(connection, key, keyOrder, row, request);
                 return;
             }
+            // A dead letter request is a failure that may not be retried - see ShardOwner#onFailure
+            var failure = cause instanceof DeadLetterRequested request ? request.failure() : cause;
             var attempts = countAttempt(connection, row.seq());
-            metrics.observer().deliveryFailed(key, attempts, cause);
-            if (redeliveryPolicy.isExhausted(attempts)) {
+            metrics.observer().deliveryFailed(key, attempts, failure);
+            if (cause instanceof DeadLetterRequested || redeliveryPolicy.isExhausted(attempts)) {
                 var moved = storage.moveToDeadLetterIfOwned(connection, ShardOwnedSchema.ORDERED_TABLE, "ordered", shard,
-                                                            row.seq(), DeliveryErrorText.describe(cause),
+                                                            row.seq(), DeliveryErrorText.describe(failure),
                                                             instanceId, fence);
                 if (!moved && leaseLost(key, row, "dead-letter")) {
                     return;
@@ -1153,7 +1155,7 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
                 // the count with it
                 metrics.deadLettered.increment();
                 metrics.observer().deadLettered(new MessageId(MessageId.Lane.ORDERED, shard, row.seq()),
-                                                attempts, cause);
+                                                attempts, failure);
                 return;
             }
             var delay = redeliveryPolicy.delayAfter(attempts);

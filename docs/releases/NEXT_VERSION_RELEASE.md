@@ -16,6 +16,8 @@ remove it, instead of keeping it because nobody can tell._
 **So far:**
 
 - Shard-owned queues: `purgeQueue` inside a unit of work commits or rolls back with it (§1.1.1).
+- Shard-owned queues: an `IllegalArgumentException` or another permanent error is dead-lettered on its first
+  delivery, as on `PostgresqlDurableQueues`, instead of being retried until the policy runs out (§1.1.2).
 - A new event store engine, as a **preview** and off by default (`essentials.event-log.enabled`): its modules, a
   Spring Boot starter, admin operations and an admin console view (§2.2-§2.7). Existing event processors must be
   ported to run on it. Its parked aggregates retry by themselves, with meters, bulk admin operations and a health
@@ -76,6 +78,43 @@ that unit of work then rolls back, and its rows stay locked until the unit of wo
 
 **What to do:** nothing, unless you relied on a purge inside a unit of work surviving that unit of work's rollback;
 then call it outside the unit of work.
+
+#### 1.1.2 Shard-owned queues dead-letter permanent errors on the first delivery, as `PostgresqlDurableQueues` does (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
+
+`PostgresqlDurableQueues` dead-letters a message on its first delivery in two cases. The first is when the handler
+throws a type on the built-in permanent-error list, anywhere in the cause chain. The second is when the
+`RedeliveryPolicy`'s `MessageDeliveryErrorHandler` says the error is permanent. The list holds
+`IllegalArgumentException` (including `NumberFormatException`), `ClassCastException`,
+`DurableQueueDeserializationException`, `MismatchedInputException` and `NoClassDefFoundError`.
+`IllegalArgumentException` is the one that matters most, because it is what `FailFast.requireNonNull(...)` /
+`requireTrue(...)` and Kotlin's `require(...)` throw. `ShardOwnedDurableQueues` applied neither case. It retried every
+failure until the policy's `maximumNumberOfRedeliveries` ran out, and only then dead-lettered the message. It now
+classifies a handler's failure with the same rules, in the same order, as the classic consumer
+(`MessageDeliveryClassifier`).
+
+To make that possible, the engine gains `spi.DeadLetterRequested`, the counterpart of `spi.RedeliveryRequested`. A
+`MessageHandler` throws it, wrapping the real failure, to have the message dead-lettered on this attempt. The attempt is
+counted and the `QueueObserver` is told of the failure. The message then goes to the dead letters through the same
+fenced move as an exhausted one, and on the ordered lane its key is blocked behind it. The dead letter's error names
+the wrapped failure, not the request.
+
+**What changes for you:** on the shard-owned engine, a message whose handler throws an `IllegalArgumentException`
+(for example from a `requireNonNull` guard), or anything else the classic queue treats as permanent, now goes to the
+dead letters at once. It used to be retried until the redelivery policy ran out. On the ordered lane, that message's
+key is blocked from that moment, as it already was once the retries ran out. Failures on a consumer that is stopping,
+where the handler thread has been interrupted, are not classified and are retried as before.
+
+To observe it, consume with `RedeliveryPolicy.fixedBackoff(Duration.ofMillis(10), 4)` and a handler that throws
+`new IllegalArgumentException(...)`. Before this release the handler ran five times and then
+`getDeadLetterMessage(id)` was present. Now it runs once and the message is a dead letter straight away, with
+`getLastDeliveryError()` naming the `IllegalArgumentException`.
+
+**What to do:** if a handler throws one of these types for a condition that may become true later, and you relied
+on the retries, keep the old behaviour by opting the type out of the list:
+`RedeliveryPolicy.builder()....setDeliveryErrorHandler(MessageDeliveryErrorHandler.builder().alwaysRetryOn(IllegalArgumentException.class, ClassCastException.class).build())`.
+Only `IllegalArgumentException` and `ClassCastException` can be opted out. `DurableQueueDeserializationException`,
+`MismatchedInputException` and `NoClassDefFoundError` are always permanent, on both engines. Alternatively, throw a
+retryable exception for such a condition. Maintainer decision QP-d1c6d3ae56.
 
 ---
 
