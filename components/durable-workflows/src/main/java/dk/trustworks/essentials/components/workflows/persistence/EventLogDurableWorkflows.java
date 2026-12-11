@@ -16,7 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
-import dk.trustworks.essentials.components.eventlog.processor.EventLogAggregateEventStreamConfiguration;
+import dk.trustworks.essentials.components.eventlog.processor.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.foundation.Lifecycle;
@@ -111,6 +111,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final String                                                 workerId;
     private final Duration                                               backpressureDelay;
     private final Duration                                               shutdownGracePeriod;
+    private final WorkflowInstancesView                                  instancesView;
+    private final DurableWorkflowsQueries                                queries;
     private final ClaimCallback                                          claimCallback = new ClaimCallback();
     private final Map<WorkflowName, DurableQueueConsumer>                consumers = new ConcurrentHashMap<>();
     private volatile TransitionSeams                                     seams     = TransitionSeams.NONE;
@@ -138,6 +140,18 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         if (requireNonNull(builder.schemaOwnership, "No schemaOwnership provided") == SchemaOwnership.COMPONENT) {
             PostgresqlCreateSchemaApplier.applyOwnSchema(unitOfWorkFactory, new DurableWorkflowsSchemaContributor());
         }
+        this.queries = new DurableWorkflowsQueries(unitOfWorkFactory);
+        if (builder.instancesView) {
+            var eventLog = builder.eventLog != null ? builder.eventLog
+                                                    : builder.eventStore instanceof EventLogEventStore eventLogEventStore ? eventLogEventStore.eventLog() : null;
+            if (eventLog == null) {
+                throw new IllegalArgumentException("The workflow instances view needs the EventLog: call setEventLog(...) when the event store is not an " +
+                                                   "EventLogEventStore, or setInstancesView(false)");
+            }
+            this.instancesView = new WorkflowInstancesView(eventLog, historyStore, unitOfWorkFactory);
+        } else {
+            this.instancesView = null;
+        }
     }
 
     public static Builder builder() {
@@ -160,11 +174,27 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         return historyStore;
     }
 
+    /**
+     * @return the instances view this engine starts and stops; empty when disabled with
+     * {@link Builder#setInstancesView(boolean)}
+     */
+    public Optional<WorkflowInstancesView> instancesView() {
+        return Optional.ofNullable(instancesView);
+    }
+
+    /**
+     * @return lists and counts of instances from the instances view; the view may be run by another instance of the
+     * application (it is exclusive), so these work with this engine's view disabled too
+     */
+    public DurableWorkflowsQueries queries() {
+        return queries;
+    }
+
     // ------------------------------------------------------------------------------------------------ lifecycle
 
     /**
      * Starts the activity executor, registers every registered workflow type's {@code wf_<name>} aggregate type and
-     * starts a consumer on its queue.
+     * starts a consumer on its queue, then starts the instances view over those types unless it is disabled.
      */
     @Override
     public synchronized void start() {
@@ -186,6 +216,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                                                .setQueueMessageHandler(message -> handle(name, message))
                                                                                .build()));
         }
+        if (instancesView != null) {
+            instancesView.start(registry.types().stream().map(WorkflowType::name).distinct().toList());
+        }
         started = true;
         log.info("Started durable workflows for {}", consumers.keySet());
     }
@@ -197,6 +230,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      */
     @Override
     public synchronized void stop() {
+        if (instancesView != null) {
+            instancesView.stop();
+        }
         consumers.values().forEach(DurableQueueConsumer::cancel);
         consumers.clear();
         executor.stop(shutdownGracePeriod);
@@ -305,13 +341,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             if (generation.isEmpty()) {
                 return Optional.empty();
             }
-            var view = HistoryView.of(historyStore.load(type, id));
-            if (view.type().isEmpty()) {
-                return Optional.empty();
-            }
-            var current = view.openSteps().stream().findFirst().map(ActivityScheduled::step).orElse(null);
-            return Optional.of(new WorkflowStatus(view.type().get(), id, generation.get(), view.status(), current,
-                                                  view.startedAt().orElse(null), view.lastTransitionAt().orElse(null)));
+            return HistoryView.of(historyStore.load(type, id)).toStatus(id, generation.get());
         });
     }
 
@@ -1099,6 +1129,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private int                                                             maxScheduledPerTransition = TransitionLimits.DEFAULT_MAX_SCHEDULED_PER_TRANSITION;
         private int                                                             maxPayloadBytes       = TransitionLimits.DEFAULT_MAX_PAYLOAD_BYTES;
         private String                                                          workerId              = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
+        private boolean                                                         instancesView         = true;
+        private dk.trustworks.essentials.components.eventlog.EventLog           eventLog;
 
         public Builder setRegistry(WorkflowRegistry registry) {
             this.registry = registry;
@@ -1157,7 +1189,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
 
         /**
-         * @param schemaOwnership {@link SchemaOwnership#COMPONENT} (default) creates {@code wf_instance_heads} when the
+         * @param schemaOwnership {@link SchemaOwnership#COMPONENT} (default) creates the module's tables ({@code wf_instance_heads}, {@code wf_activity_leases}, {@code wf_instances}) when the
          *                        engine is built; {@link SchemaOwnership#HARNESS} leaves it to the schema harness, with
          *                        {@link DurableWorkflowsSchemaContributor} registered there
          */
@@ -1245,6 +1277,24 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 throw new IllegalArgumentException("maxPayloadBytes must be 1 or higher");
             }
             this.maxPayloadBytes = maxPayloadBytes;
+            return this;
+        }
+
+        /**
+         * @param instancesView true (default) to start and stop the {@link WorkflowInstancesView} with the engine; false
+         *                      when another instance of the application runs it or the view is not wanted
+         */
+        public Builder setInstancesView(boolean instancesView) {
+            this.instancesView = instancesView;
+            return this;
+        }
+
+        /**
+         * @param eventLog the event log the instances view subscribes to; only needed when the event store is not an
+         *                 {@link EventLogEventStore}, whose event log is used otherwise
+         */
+        public Builder setEventLog(dk.trustworks.essentials.components.eventlog.EventLog eventLog) {
+            this.eventLog = eventLog;
             return this;
         }
 

@@ -19,21 +19,32 @@ package dk.trustworks.essentials.components.workflows;
 import java.time.Instant;
 
 /**
- * One workflow instance as the instances view reports it.
+ * One workflow instance as {@code status(...)} and the instances view ({@code wf_instances}) report it. Both derive it
+ * from the instance's history the same way ({@code HistoryView#toStatus}); {@code status(...)} reads the history itself,
+ * so it includes the caller's own writes, while the view follows the history asynchronously.
  *
  * @param type        the type and the version the instance runs
  * @param id          the instance's id
  * @param generation  0, or the number of times it continued as new
  * @param status      the status
- * @param currentStep the step it waits for, or {@code null}
+ * @param currentStep the first open step in scheduling order, or {@code null}
+ * @param attempt     the attempt of {@code currentStep} that runs next or runs now; 0 without a current step
+ * @param lastError   the newest recorded error (a failed attempt or step, a {@code Fail} or divergence reason), or
+ *                    {@code null}
+ * @param nextTimer   the earliest due instant of the pending timers, or {@code null}
  * @param startedAt   when the instance was started
  * @param updatedAt   when the instance's last transition committed
+ * @param businessKey the optional business key, or {@code null}; nothing records one yet
  */
 public record WorkflowStatus(WorkflowType type,
                              WorkflowId id,
                              int generation,
                              WorkflowInstanceStatus status,
                              StepId currentStep,
+                             int attempt,
+                             String lastError,
+                             Instant nextTimer,
                              Instant startedAt,
-                             Instant updatedAt) {
+                             Instant updatedAt,
+                             String businessKey) {
 }

@@ -134,7 +134,7 @@ class CompensationAndCancelIT extends AbstractWorkflowIT {
     @Test
     void a_cancel_while_waiting_for_a_signal_with_nothing_to_compensate_fails_at_once() {
         var id = start("cancelWaiting");
-        awaitStatus(NAME, id, WorkflowInstanceStatus.RUNNING);
+        awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL);
 
         workflows.cancel(NAME, id, "not needed");
 

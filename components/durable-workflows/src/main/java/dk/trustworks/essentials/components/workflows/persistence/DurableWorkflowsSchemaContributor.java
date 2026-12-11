@@ -33,6 +33,9 @@ import java.util.List;
  *     current attempt, its worker, its lease ({@code NULL} once fenced) and the step's latest checkpoint, which
  *     survives the step's attempts. Written by the claim, a heartbeat and a deadline check; deleted when the step
  *     closes or the instance stops.</li>
+ *     <li>{@value #INSTANCES_TABLE}: the instances view, one row per instance, primary key ({@code type_name},
+ *     {@code workflow_id}), written only by {@link WorkflowInstancesView}. Indexed for listing by type, version and
+ *     status and by status alone; {@code business_key} is deliberately not indexed (decision P2).</li>
  * </ul>
  * Every statement is safe against an existing object.
  */
@@ -40,6 +43,7 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
     public static final String MODULE_ID            = "durable-workflows";
     public static final String INSTANCE_HEADS_TABLE = "wf_instance_heads";
     public static final String ACTIVITY_LEASES_TABLE = "wf_activity_leases";
+    public static final String INSTANCES_TABLE       = "wf_instances";
 
     @Override
     public String moduleId() {
@@ -75,6 +79,34 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
                                                        "    checkpoint  JSONB       NULL,\n" +
                                                        "    PRIMARY KEY (type_name, workflow_id, generation, step_id)\n" +
                                                        ")")
-                                   .describedAs("Durable workflows: the lease and checkpoint of each claimed external activity step"));
+                                   .describedAs("Durable workflows: the lease and checkpoint of each claimed external activity step"),
+                       SchemaChange.repeatable("instances-table",
+                                               INSTANCES_TABLE,
+                                               "CREATE TABLE IF NOT EXISTS " + INSTANCES_TABLE + " (\n" +
+                                                       "    type_name    TEXT        NOT NULL,\n" +
+                                                       "    workflow_id  TEXT        NOT NULL,\n" +
+                                                       "    version      INT         NOT NULL,\n" +
+                                                       "    generation   INT         NOT NULL,\n" +
+                                                       "    status       TEXT        NOT NULL,\n" +
+                                                       "    current_step TEXT        NULL,\n" +
+                                                       "    attempt      INT         NOT NULL,\n" +
+                                                       "    last_error   TEXT        NULL,\n" +
+                                                       "    next_timer   TIMESTAMPTZ NULL,\n" +
+                                                       "    started_at   TIMESTAMPTZ NOT NULL,\n" +
+                                                       "    updated_at   TIMESTAMPTZ NOT NULL,\n" +
+                                                       "    business_key TEXT        NULL,\n" +
+                                                       "    history_size INT         NOT NULL,\n" +
+                                                       "    PRIMARY KEY (type_name, workflow_id)\n" +
+                                                       ")")
+                                   .describedAs("Durable workflows: the instances view, one row per workflow instance"),
+                       SchemaChange.repeatable("instances-type-version-status-index",
+                                               INSTANCES_TABLE + "_type_version_status",
+                                               "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_type_version_status ON " + INSTANCES_TABLE +
+                                                       " (type_name, version, status)")
+                                   .describedAs("Durable workflows: lists and per-version counts of one workflow type"),
+                       SchemaChange.repeatable("instances-status-index",
+                                               INSTANCES_TABLE + "_status",
+                                               "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_status ON " + INSTANCES_TABLE + " (status, updated_at)")
+                                   .describedAs("Durable workflows: lists of every workflow type by status"));
     }
 }

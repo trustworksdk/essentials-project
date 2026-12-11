@@ -1,0 +1,282 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.persistence;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import org.junit.jupiter.api.*;
+
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static dk.trustworks.essentials.components.workflows.WorkflowInstanceStatus.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * The instances view ({@code wf_instances}) follows each instance's history, is never ahead of it, rebuilds from
+ * scratch, and answers the list and per-version count queries.
+ */
+class WorkflowInstancesViewIT extends AbstractWorkflowIT {
+    private static final WorkflowName NAME = TestFlow.NAME;
+
+    private EventLogDurableWorkflows engine;
+
+    @BeforeEach
+    void startEngine() {
+        TestFlow.StepAActivity.attempts.clear();
+        engine = startWorkflows(TestFlow.registry());
+    }
+
+    private WorkflowStatus awaitRow(WorkflowId id, WorkflowInstanceStatus status) {
+        try {
+            await().atMost(Duration.ofSeconds(20))
+                   .until(() -> engine.queries().find(NAME, id).map(WorkflowStatus::status).orElse(null) == status);
+        } catch (org.awaitility.core.ConditionTimeoutException e) {
+            throw new AssertionError("View row of " + id + " did not reach " + status + ": " + engine.queries().find(NAME, id) +
+                                     "\nhistory: " + history(NAME, id), e);
+        }
+        return engine.queries().find(NAME, id).orElseThrow();
+    }
+
+    /** The view row and the history it says it was built from, read in one transaction */
+    private record Snapshot(WorkflowStatus row, int historySize, List<dk.trustworks.essentials.components.workflows.engine.HistoryEvent> history) {
+    }
+
+    private Optional<Snapshot> snapshot(WorkflowId id) {
+        // Each statement sees the newest commit: read the size before and after the row, and retry until they agree, so
+        // the row is the one built from that size. The history is read last, so it is never shorter than the row's
+        while (true) {
+            var snapshot = unitOfWorkFactory.withUnitOfWork(uow -> {
+                var before = historySize(uow.handle(), id);
+                var row = engine.queries().find(NAME, id);
+                var after = historySize(uow.handle(), id);
+                if (row.isEmpty() || before.isEmpty() || !before.equals(after)) {
+                    return row.isEmpty() ? Optional.<Optional<Snapshot>>of(Optional.empty()) : Optional.<Optional<Snapshot>>empty();
+                }
+                return Optional.of(Optional.of(new Snapshot(row.get(), before.get(), workflows.historyStore().load(NAME, id))));
+            });
+            if (snapshot.isPresent()) {
+                return snapshot.get();
+            }
+        }
+    }
+
+    private static Optional<Integer> historySize(org.jdbi.v3.core.Handle handle, WorkflowId id) {
+        return handle.createQuery("SELECT history_size FROM wf_instances WHERE type_name = :type AND workflow_id = :id")
+                     .bind("type", NAME.toString()).bind("id", id.toString()).mapTo(Integer.class).findOne();
+    }
+
+    /** The row is exactly the status derived from the first {@code history_size} entries, never more than exist */
+    private static void assertNotAhead(Snapshot snapshot) {
+        assertThat(snapshot.historySize()).isLessThanOrEqualTo(snapshot.history().size());
+        var prefix = snapshot.history().subList(0, snapshot.historySize());
+        var derived = HistoryView.of(prefix).toStatus(snapshot.row().id(), 0).orElseThrow();
+        assertThat(snapshot.row()).isEqualTo(roundedToMicros(derived));
+    }
+
+    /** PostgreSQL keeps microseconds, rounded */
+    private static WorkflowStatus roundedToMicros(WorkflowStatus s) {
+        return new WorkflowStatus(s.type(), s.id(), s.generation(), s.status(), s.currentStep(), s.attempt(), s.lastError(), micros(s.nextTimer()),
+                                  micros(s.startedAt()), micros(s.updatedAt()), s.businessKey());
+    }
+
+    private static Instant micros(Instant instant) {
+        if (instant == null) {
+            return null;
+        }
+        return instant.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusNanos((instant.getNano() + 500L) / 1000 * 1000);
+    }
+
+    private void assertRowMatchesHistory(WorkflowId id) {
+        var snapshot = snapshot(id).orElseThrow();
+        assertThat(snapshot.historySize()).isEqualTo(snapshot.history().size());
+        assertNotAhead(snapshot);
+        assertThat(snapshot.row()).isEqualTo(roundedToMicros(workflows.status(NAME, id).orElseThrow()));
+    }
+
+    @Test
+    void the_view_follows_a_signal_wait_and_the_signal_through_to_completion() {
+        var id = WorkflowId.of("signalled");
+        engine.start(TestFlow.class, id, new TestFlow.Input(id.toString(), 0, 3, false, true, null));
+
+        var waiting = awaitRow(id, WAITING_SIGNAL);
+        assertThat(waiting.type()).isEqualTo(new TestFlow().type());
+        assertThat(waiting.generation()).isZero();
+        assertThat((Object) waiting.currentStep()).isNull();
+        assertThat(waiting.startedAt()).isNotNull();
+        assertRowMatchesHistory(id);
+
+        engine.signal(NAME, id, new TestFlow.Go("test"));
+
+        var completed = awaitRow(id, COMPLETED);
+        assertThat(completed.updatedAt()).isAfterOrEqualTo(waiting.updatedAt());
+        assertRowMatchesHistory(id);
+    }
+
+    @Test
+    void the_view_follows_a_pending_timer() {
+        var id = WorkflowId.of("timed");
+        engine.start(TestFlow.class, id, new TestFlow.Input(id.toString(), 0, 3, false, false, Duration.ofHours(1)));
+
+        var waiting = awaitRow(id, WAITING_TIMER);
+        assertThat(waiting.nextTimer()).isAfter(Instant.now().plus(Duration.ofMinutes(59)));
+        assertRowMatchesHistory(id);
+    }
+
+    @Test
+    void the_view_follows_a_scheduled_step_and_its_retries_until_the_instance_is_terminated() {
+        var id = WorkflowId.of("retrying");
+        engine.start(TestFlow.class, id, new TestFlow.Input(id.toString(), 1_000, 1_000, false, false, null));
+
+        await().atMost(Duration.ofSeconds(20))
+               .until(() -> engine.queries().find(NAME, id).filter(row -> row.status() == RUNNING && row.attempt() >= 3).isPresent());
+        var running = engine.queries().find(NAME, id).orElseThrow();
+        assertThat((Object) running.currentStep()).isEqualTo(StepId.of("a"));
+        assertThat(running.lastError()).contains("planned failure");
+
+        engine.terminate(NAME, id, "operator");
+
+        var terminated = awaitRow(id, TERMINATED);
+        assertThat(terminated.lastError()).contains("planned failure");
+        assertRowMatchesHistory(id);
+    }
+
+    @Test
+    void the_view_follows_a_failed_step_and_a_cancel() {
+        var failing = WorkflowId.of("failing");
+        engine.start(TestFlow.class, failing, new TestFlow.Input(failing.toString(), 5, 3, true, false, null));
+        var failed = awaitRow(failing, FAILED);
+        assertThat(failed.lastError()).contains("step a failed");
+        assertRowMatchesHistory(failing);
+
+        var cancelled = WorkflowId.of("cancelled");
+        engine.start(TestFlow.class, cancelled, new TestFlow.Input(cancelled.toString(), 0, 3, false, true, null));
+        awaitRow(cancelled, WAITING_SIGNAL);
+        engine.cancel(NAME, cancelled, "no longer wanted");
+        assertThat(awaitRow(cancelled, FAILED).lastError()).isEqualTo("cancelled: no longer wanted");
+        assertRowMatchesHistory(cancelled);
+    }
+
+    @Test
+    void the_view_is_never_ahead_of_the_history_it_was_built_from() throws Exception {
+        var ids = new ArrayList<WorkflowId>();
+        for (var i = 0; i < 6; i++) {
+            ids.add(WorkflowId.of("contiguous-" + i));
+        }
+        var done = new AtomicBoolean();
+        var violations = new ConcurrentLinkedQueue<Throwable>();
+        var observed = new CountDownLatch(20);
+        var observer = Executors.newSingleThreadExecutor();
+        observer.submit(() -> {
+            while (!done.get()) {
+                for (var id : ids) {
+                    try {
+                        snapshot(id).ifPresent(snapshot -> {
+                            assertNotAhead(snapshot);
+                            observed.countDown();
+                        });
+                    } catch (Throwable e) {
+                        violations.add(e);
+                    }
+                }
+            }
+        });
+        try {
+            for (var id : ids) {
+                engine.start(TestFlow.class, id, new TestFlow.Input(id.toString(), 2, 5, false, false, null));
+            }
+            for (var id : ids) {
+                awaitRow(id, COMPLETED);
+            }
+            assertThat(observed.await(20, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            done.set(true);
+            observer.shutdown();
+            assertThat(observer.awaitTermination(20, TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(violations).isEmpty();
+        ids.forEach(this::assertRowMatchesHistory);
+    }
+
+    @Test
+    void the_view_rebuilds_from_scratch() {
+        var waiting = WorkflowId.of("rebuild-waiting");
+        var completed = WorkflowId.of("rebuild-completed");
+        engine.start(TestFlow.class, waiting, new TestFlow.Input(waiting.toString(), 0, 3, false, true, null));
+        engine.start(TestFlow.class, completed, TestFlow.Input.steps(completed.toString()));
+        awaitRow(waiting, WAITING_SIGNAL);
+        awaitRow(completed, COMPLETED);
+        var before = engine.queries().list(WorkflowInstanceFilter.all());
+        jdbi.useHandle(h -> h.execute("UPDATE wf_instances SET status = 'DIVERGED', last_error = 'corrupted'"));
+
+        assertThat(engine.instancesView().orElseThrow().rebuild()).isTrue();
+
+        await().atMost(Duration.ofSeconds(20)).until(() -> engine.queries().list(WorkflowInstanceFilter.all()).equals(before));
+        assertRowMatchesHistory(waiting);
+        assertRowMatchesHistory(completed);
+    }
+
+    @Test
+    void lists_filter_by_type_status_and_version_and_count_running_instances_per_version() {
+        var waiting1 = WorkflowId.of("count-waiting-1");
+        var waiting2 = WorkflowId.of("count-waiting-2");
+        var completed = WorkflowId.of("count-completed");
+        engine.start(TestFlow.class, waiting1, new TestFlow.Input(waiting1.toString(), 0, 3, false, true, null));
+        engine.start(TestFlow.class, waiting2, new TestFlow.Input(waiting2.toString(), 0, 3, false, true, null));
+        engine.start(TestFlow.class, completed, TestFlow.Input.steps(completed.toString()));
+        awaitRow(waiting1, WAITING_SIGNAL);
+        awaitRow(waiting2, WAITING_SIGNAL);
+        awaitRow(completed, COMPLETED);
+        // A row of another version, as an instance of a version 2 would leave it; the view never touches another id
+        jdbi.useHandle(h -> h.execute("INSERT INTO wf_instances (type_name, workflow_id, version, generation, status, attempt, started_at, updated_at, history_size)" +
+                                      " VALUES ('TestFlow', 'count-v2', 2, 0, 'WAITING_TIMER', 0, now(), now(), 1)"));
+        var queries = engine.queries();
+
+        assertThat(queries.countRunningPerVersion()).containsExactly(Map.entry(WorkflowType.of("TestFlow", 1), 2L),
+                                                                     Map.entry(WorkflowType.of("TestFlow", 2), 1L));
+        assertThat(queries.countRunningPerVersion(NAME)).containsExactly(Map.entry(1, 2L), Map.entry(2, 1L));
+        assertThat(queries.countRunningPerVersion(WorkflowName.of("Other"))).isEmpty();
+        assertThat(queries.countPerVersionAndStatus().get(WorkflowType.of("TestFlow", 1)))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(WAITING_SIGNAL, 2L, COMPLETED, 1L));
+
+        assertThat(queries.count(WorkflowInstanceFilter.all())).isEqualTo(4);
+        assertThat(queries.count(WorkflowInstanceFilter.all().withType(NAME).withVersion(1))).isEqualTo(3);
+        assertThat(queries.count(WorkflowInstanceFilter.all().withType(WorkflowType.of("TestFlow", 2)))).isEqualTo(1);
+        assertThat(queries.count(WorkflowInstanceFilter.all().withType(WorkflowName.of("Other")))).isZero();
+        assertThat(queries.list(WorkflowInstanceFilter.all().withStatuses(WAITING_SIGNAL)).stream().map(WorkflowStatus::id))
+                .containsExactlyInAnyOrder(waiting1, waiting2);
+        assertThat(queries.list(WorkflowInstanceFilter.all().withStatuses(COMPLETED, WAITING_TIMER)).stream().map(WorkflowStatus::id))
+                .containsExactlyInAnyOrder(completed, WorkflowId.of("count-v2"));
+        assertThat(queries.list(WorkflowInstanceFilter.all().page(1, 2))).hasSize(2);
+        assertThat(queries.list(WorkflowInstanceFilter.all().page(3, 2))).hasSize(1);
+    }
+
+    @Test
+    void a_disabled_view_is_not_started_and_writes_nothing() {
+        engine.stop();
+        workflows = engine = startWorkflows(TestFlow.registry(), builder -> builder.setInstancesView(false));
+        var id = WorkflowId.of("unseen");
+        engine.start(TestFlow.class, id, TestFlow.Input.steps(id.toString()));
+        awaitStatus(NAME, id, COMPLETED);
+
+        assertThat(engine.instancesView()).isEmpty();
+        assertThat(engine.queries().find(NAME, id)).isEmpty();
+    }
+}

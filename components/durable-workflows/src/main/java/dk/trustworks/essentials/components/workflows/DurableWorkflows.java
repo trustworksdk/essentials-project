@@ -56,6 +56,12 @@ public interface DurableWorkflows {
      */
     void terminate(WorkflowName type, WorkflowId id, String reason);
 
+    /**
+     * Reads the instance's history in the caller's unit of work (or a new one), so the result includes the caller's own
+     * writes; lists and counts come from the instances view instead, which follows the history asynchronously.
+     *
+     * @return the instance's current status; empty when it does not exist
+     */
     Optional<WorkflowStatus> status(WorkflowName type, WorkflowId id);
 
     Optional<WorkflowStatus> status(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id);

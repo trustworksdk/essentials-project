@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import dk.trustworks.essentials.types.LongRange;
 import dk.trustworks.essentials.components.eventlog.processor.EventLogAggregateEventStreamConfiguration;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
@@ -84,7 +85,19 @@ public final class EventLogHistoryStore implements HistoryStore {
      * @return the instance's history with the event id of each entry; empty when the stream does not exist
      */
     public List<Entry> loadEntries(WorkflowName type, WorkflowId id) {
-        var stream = eventStore.fetchStream(aggregateType(type), streamId(id));
+        return loadEntries(type, streamId(id), LongRange.from(0));
+    }
+
+    /**
+     * @return the history entries of stream {@code streamId} up to and including event order {@code upToEventOrder}, as
+     * the instances view reads them: never past the event it was delivered
+     */
+    List<HistoryEvent> load(WorkflowName type, String streamId, long upToEventOrder) {
+        return loadEntries(type, streamId, LongRange.between(0, upToEventOrder)).stream().map(Entry::event).toList();
+    }
+
+    private List<Entry> loadEntries(WorkflowName type, String streamId, LongRange eventOrders) {
+        var stream = eventStore.fetchStream(aggregateType(type), streamId, eventOrders);
         if (stream.isEmpty()) {
             return List.of();
         }
@@ -94,7 +107,7 @@ public final class EventLogHistoryStore implements HistoryStore {
             try {
                 historyEvent = HistoryEventSerializer.deserialize(event.event());
             } catch (IllegalStateException e) {
-                throw new IllegalStateException("Workflow " + type + "/" + id + " has an event in its history stream that is not a workflow history record: " +
+                throw new IllegalStateException("Workflow " + type + "/" + streamId + " has an event in its history stream that is not a workflow history record: " +
                                                 e.getMessage(), e);
             }
             entries.add(new Entry(historyEvent, event.eventId()));

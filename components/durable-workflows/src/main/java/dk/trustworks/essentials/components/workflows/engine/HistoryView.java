@@ -46,6 +46,7 @@ public final class HistoryView {
     private final Map<StepId, ActivityStarted>       started        = new HashMap<>();
     private Instant                                  startedAt;
     private Instant                                  lastAt;
+    private String                                   lastError;
 
     private HistoryView() {
     }
@@ -74,6 +75,7 @@ public final class HistoryView {
         copy.started.putAll(started);
         copy.startedAt = startedAt;
         copy.lastAt = lastAt;
+        copy.lastError = lastError;
         return copy;
     }
 
@@ -86,7 +88,10 @@ public final class HistoryView {
                 startedAt = started.at();
             }
             case HistoryEvent.ActivityCompleted completed -> closedSteps.add(completed.step());
-            case HistoryEvent.ActivityFailed failed -> closedSteps.add(failed.step());
+            case HistoryEvent.ActivityFailed failed -> {
+                closedSteps.add(failed.step());
+                lastError = describe(failed.failure());
+            }
             case HistoryEvent.TimerFired fired -> pendingTimers.remove(fired.timer());
             case HistoryEvent.SignalReceived ignored -> {
             }
@@ -105,13 +110,18 @@ public final class HistoryView {
             case WorkflowFailed f -> {
                 status = WorkflowInstanceStatus.FAILED;
                 stopReason = f.reason();
+                lastError = f.reason();
             }
             case WorkflowDiverged d -> {
                 status = WorkflowInstanceStatus.DIVERGED;
                 stopReason = d.reason();
+                lastError = d.reason();
             }
             case ActivityStarted s -> started.put(s.step(), s);
-            case ActivityAttemptFailed failed -> failedAttempts.merge(failed.step(), 1, Integer::sum);
+            case ActivityAttemptFailed failed -> {
+                failedAttempts.merge(failed.step(), 1, Integer::sum);
+                lastError = describe(failed.failure());
+            }
             case WorkflowTerminated t -> {
                 status = WorkflowInstanceStatus.TERMINATED;
                 stopReason = t.reason();
@@ -221,6 +231,74 @@ public final class HistoryView {
      */
     public Optional<Instant> lastTransitionAt() {
         return Optional.ofNullable(lastAt);
+    }
+
+    /**
+     * The status the instances view and {@code status(...)} report, derived here so both agree: a stopped or
+     * {@code CANCELLING} instance reports {@link #status()}; a running one reports {@code RUNNING} while a step is open,
+     * else {@code WAITING_TIMER} while a timer is pending, else {@code WAITING_SIGNAL} (nothing it waits for is
+     * scheduled by the engine, so only a signal, a cancel or a termination moves it on).
+     * {@link WorkflowInstanceStatus#VERSION_MISSING} is never derived from the history.
+     *
+     * @return the instance's reported status
+     */
+    public WorkflowInstanceStatus reportedStatus() {
+        if (status != WorkflowInstanceStatus.RUNNING) {
+            return status;
+        }
+        if (scheduled.keySet().stream().anyMatch(step -> !closedSteps.contains(step))) {
+            return WorkflowInstanceStatus.RUNNING;
+        }
+        return pendingTimers.isEmpty() ? WorkflowInstanceStatus.WAITING_SIGNAL : WorkflowInstanceStatus.WAITING_TIMER;
+    }
+
+    /**
+     * @return the earliest due instant of the pending timers; empty when none is pending
+     */
+    public Optional<Instant> nextTimer() {
+        return pendingTimers.values().stream().min(Comparator.naturalOrder());
+    }
+
+    /**
+     * @return the newest error recorded: a failed attempt or step ({@code <exceptionType>: <message>}), or the reason of
+     * a {@code Fail} or a divergence; empty when none was recorded. A later success does not clear it
+     */
+    public Optional<String> lastError() {
+        return Optional.ofNullable(lastError);
+    }
+
+    /**
+     * The one derivation of a {@link WorkflowStatus} from a history, shared by {@code status(...)} and the instances
+     * view: the current step is the first open step in scheduling order, its attempt {@link #currentAttempt(StepId)}.
+     *
+     * @return the status of generation {@code generation} of instance {@code id}; empty before the instance is started
+     */
+    public Optional<WorkflowStatus> toStatus(WorkflowId id, int generation) {
+        requireNonNull(id, "No id provided");
+        if (type == null) {
+            return Optional.empty();
+        }
+        var current = openSteps().stream().findFirst().map(ActivityScheduled::step).orElse(null);
+        return Optional.of(new WorkflowStatus(type, id, generation, reportedStatus(), current,
+                                              current == null ? 0 : currentAttempt(current),
+                                              lastError, nextTimer().orElse(null), startedAt, lastAt, null));
+    }
+
+    private static String describe(Failure failure) {
+        if (failure == null) {
+            return null;
+        }
+        var parts = new ArrayList<String>();
+        if (failure.timedOut()) {
+            parts.add("timed out");
+        }
+        if (failure.exceptionType() != null) {
+            parts.add(failure.exceptionType());
+        }
+        if (failure.message() != null) {
+            parts.add(failure.message());
+        }
+        return String.join(": ", parts);
     }
 
     /**
