@@ -287,7 +287,7 @@ graph. Replay keeps plain Java for that. A builder remains possible later on the
 
 **The determinism surface.** Only the code *between* steps must be deterministic. Inside `run`:
 
-- Read time with `ctx.now()`. It returns the current fact's timestamp, so it is the same on every re-run.
+- Read time with `ctx.now()`. It returns the timestamp of the newest fact the run has consumed at that point (G21), so a line sees the same value on every re-run.
 - Use `ctx.random()` for randomness and `ctx.uuid()` for ids. Both are seeded by the workflow id and the step count.
 - Do not call services, repositories or `Instant.now()` directly. Side effects belong in steps.
 
@@ -862,6 +862,15 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G18 | Activity type names | Unique, like request types: two activities may not share a `@WorkflowActivity` name |
 | G19 | Registering the same (type, version) twice | Refused, even for the same class: two instances of one class can hold different field values |
 | G20 | The engine's history records | Public, but not a JSON contract until phase 3 checks them against *Storage* and writes their golden documents |
+
+## Settled in phase 2 (2026-12-11)
+
+| # | Question | Settled |
+|---|---|---|
+| G21 | `ctx.now()`: "the current fact's timestamp" and "the same on every re-run" cannot both hold, because on a re-run the current fact is a newer one | The run's position: the timestamp of the newest fact that a returning wait has consumed. A line sees the transition's timestamp the first time it runs and the same value on every re-run. `StepHandle.isDone()` follows the same rule |
+| G22 | A signal that arrives before its `awaitSignal` is reached | Buffered: `awaitSignal` takes the oldest unconsumed signal of the requested type, so a fast reply is never lost. A signal that arrives after the wait's timer fired is left for a later wait |
+| G23 | An exception from `run` other than `StepFailedException`, `WorkflowFailedException` or the suspension (a bug) | The transition fails and records nothing. From phase 3 the queue redelivers it and, in the end, dead-letters the message, the same path as G5: deploying a fix and resurrecting the message resumes the instance. Failing the instance instead would make a code bug unrecoverable |
+| G24 | The double run in production | Off by default, opted into per type with `DeterminismVerification.forTypes(...)`; phase 10 maps `essentials.workflows.verify-determinism` onto it. Always on in shadow runs |
 
 ## Later
 
