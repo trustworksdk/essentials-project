@@ -1,0 +1,7 @@
+{
+  "eventName" : "wf.WorkflowResumed",
+  "payload" : {
+    "reason" : "resumed",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
+}

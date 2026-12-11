@@ -48,6 +48,7 @@ public final class HistoryView {
     private String                                   businessKey;
     private Instant                                  lastAt;
     private String                                   lastError;
+    private boolean                                  cancelRequested;
 
     private HistoryView() {
     }
@@ -58,7 +59,9 @@ public final class HistoryView {
     public static HistoryView of(List<HistoryEvent> history) {
         requireNonNull(history, "No history provided");
         var view = new HistoryView();
-        history.forEach(view::apply);
+        // events before an upgrade are read through its step id map (phase 7); size() stays the stored history's size
+        UpgradedHistory.map(history).forEach(view::apply);
+        view.size = history.size();
         return view;
     }
 
@@ -78,6 +81,7 @@ public final class HistoryView {
         copy.businessKey = businessKey;
         copy.lastAt = lastAt;
         copy.lastError = lastError;
+        copy.cancelRequested = cancelRequested;
         return copy;
     }
 
@@ -99,6 +103,7 @@ public final class HistoryView {
             case HistoryEvent.SignalReceived ignored -> {
             }
             case HistoryEvent.CancelRequested ignored -> {
+                cancelRequested = true;
                 if (status == WorkflowInstanceStatus.RUNNING) {
                     status = WorkflowInstanceStatus.CANCELLING;
                 }
@@ -133,12 +138,35 @@ public final class HistoryView {
             case WorkflowContinuedAsNew ignored -> status = WorkflowInstanceStatus.COMPLETED;
             case FactIgnored ignored -> {
             }
+            case WorkflowUpgraded upgraded -> {
+                type = upgraded.to();
+                runAgainIfDiverged();
+            }
+            case WorkflowResumed ignored -> runAgainIfDiverged();
         }
     }
 
     /**
      * @return the type and version recorded at the start; empty before the instance is started
      */
+    private void runAgainIfDiverged() {
+        if (status == WorkflowInstanceStatus.DIVERGED) {
+            status = cancelRequested ? WorkflowInstanceStatus.CANCELLING : WorkflowInstanceStatus.RUNNING;
+            stopReason = null;
+        }
+    }
+
+    /**
+     * @return the attempts that are claimed and not yet finished: an open step whose current attempt has an
+     * {@code ActivityStarted} (an upgrade is refused while there is one)
+     */
+    public List<ActivityStarted> runningAttempts() {
+        return openSteps().stream()
+                          .map(s -> started.get(s.step()))
+                          .filter(s -> s != null && s.attempt() == currentAttempt(s.step()))
+                          .toList();
+    }
+
     public Optional<WorkflowType> type() {
         return Optional.ofNullable(type);
     }
@@ -180,6 +208,11 @@ public final class HistoryView {
     /**
      * @return true when the step is scheduled and has neither completed nor failed
      */
+    /** @return every step id the history scheduled, in scheduling order */
+    public List<StepId> scheduledSteps() {
+        return List.copyOf(scheduled.keySet());
+    }
+
     public boolean isOpen(StepId step) {
         return scheduled.containsKey(step) && !closedSteps.contains(step);
     }

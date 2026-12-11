@@ -166,4 +166,21 @@ class MicrometerWorkflowMetersTest {
             throw new IllegalStateException("registry broken");
         }
     }
+
+    @Test
+    void a_registered_version_reports_zero_for_every_status_it_has_no_instances_in() {
+        var withTypes = new MicrometerWorkflowMeters(registry, () -> Map.of(WorkflowType.of("Old", 1), Map.of(WorkflowInstanceStatus.VERSION_MISSING, 0L),
+                                                                            WorkflowType.of("Order", 1), Map.of(WorkflowInstanceStatus.RUNNING, 3L)),
+                                                     () -> List.of(WorkflowType.of("Order", 1), WorkflowType.of("Order", 2)), Duration.ofHours(1));
+        withTypes.refreshInstances();
+        assertThat(instances("Order", 1, WorkflowInstanceStatus.RUNNING)).isEqualTo(3.0);
+        assertThat(instances("Order", 1, WorkflowInstanceStatus.COMPLETED)).isEqualTo(0.0);
+        for (var status : WorkflowInstanceStatus.values()) {
+            if (status != WorkflowInstanceStatus.VERSION_MISSING) {
+                assertThat(instances("Order", 2, status)).as("Order v2 %s", status).isEqualTo(0.0);
+            }
+        }
+        assertThat(instances("Order", 2, WorkflowInstanceStatus.VERSION_MISSING)).isNull();
+        withTypes.stop();
+    }
 }

@@ -72,8 +72,10 @@ class HistoryEventNamesTest {
                                                    "wf.WorkflowContinuedAsNew",
                                                    "wf.WorkflowDiverged",
                                                    "wf.WorkflowFailed",
+                                                   "wf.WorkflowResumed",
                                                    "wf.WorkflowStarted",
-                                                   "wf.WorkflowTerminated");
+                                                   "wf.WorkflowTerminated",
+                                                   "wf.WorkflowUpgraded");
     }
 
     @Test

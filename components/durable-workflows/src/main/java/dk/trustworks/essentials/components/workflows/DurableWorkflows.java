@@ -72,6 +72,30 @@ public interface DurableWorkflows {
     void terminate(WorkflowName type, WorkflowId id, String reason);
 
     /**
+     * Upgrades one instance to version {@code toVersion} of its type (phase 7, design *Versioning* point 3), through the
+     * {@code WorkflowUpgrade} registered from the instance's current version. One transition: it appends
+     * {@code WorkflowUpgraded}, after replaying the mapped history through the new version; nothing is appended when
+     * it is refused.
+     *
+     * @return the instance's new type and version
+     * @throws IllegalArgumentException         when version {@code toVersion} is not registered
+     * @throws IllegalStateException            when the instance does not exist
+     * @throws dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgradeRefusedException when no upgrade is
+     *         registered from the instance's version, it has stopped (other than diverged), an activity attempt is
+     *         running ({@code retryLater()}: try again once it has finished), or the replay diverged
+     */
+    WorkflowType upgrade(WorkflowName type, WorkflowId id, int toVersion);
+
+    /**
+     * Upgrades every running instance of version {@code from} to {@code toVersion}, each in its own transaction, as
+     * {@link #upgrade(WorkflowName, WorkflowId, int)} would. The instances are read from the instances view, so an
+     * instance started a moment ago may be missed; run it again to pick those up.
+     *
+     * @throws IllegalArgumentException when no upgrade from {@code from} to {@code toVersion} is registered
+     */
+    dk.trustworks.essentials.components.workflows.upgrade.UpgradeSummary upgradeAll(WorkflowType from, int toVersion);
+
+    /**
      * Reads the instance's history in the caller's unit of work (or a new one), so the result includes the caller's own
      * writes; lists and counts come from the instances view instead, which follows the history asynchronously.
      *

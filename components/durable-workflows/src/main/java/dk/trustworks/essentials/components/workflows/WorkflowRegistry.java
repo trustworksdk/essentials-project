@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.workflows;
 import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.engine.ActivityTypeResolver;
 
+import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgrade;
 import java.lang.reflect.*;
 import java.util.*;
 
@@ -51,6 +52,7 @@ public final class WorkflowRegistry implements ActivityTypeResolver {
     private final Map<WorkflowType, WorkflowDefinition<?, ?>> definitions        = new HashMap<>();
     private final Map<Class<?>, RegisteredActivity>          activitiesByRequest = new HashMap<>();
     private final Map<String, RegisteredActivity>            activitiesByType    = new HashMap<>();
+    private final Map<WorkflowType, Map<Integer, WorkflowUpgrade>> upgrades      = new HashMap<>();
 
     /**
      * Instantiates the definition through its no-argument constructor and registers it. The class is checked before
@@ -148,6 +150,57 @@ public final class WorkflowRegistry implements ActivityTypeResolver {
         activitiesByRequest.put(requestType, registered);
         activitiesByType.put(annotation.value(), registered);
         return this;
+    }
+
+    /**
+     * Registers an upgrade from one version of a workflow type to a newer one (phase 7). Register both versions
+     * first.
+     *
+     * @throws WorkflowRegistrationException when {@code from} or {@code to} is not registered, they name different
+     *                                       types, {@code from} is not older than {@code to}, or an upgrade between the
+     *                                       two is already registered
+     */
+    public synchronized WorkflowRegistry registerUpgrade(WorkflowUpgrade upgrade) {
+        requireNonNull(upgrade, "No upgrade provided");
+        var name = upgrade.getClass().getName();
+        var from = upgrade.from();
+        var to = upgrade.to();
+        if (from == null || to == null || upgrade.stepIds() == null) {
+            throw new WorkflowRegistrationException("Upgrade " + name + " returned no from(), to() or stepIds()");
+        }
+        if (!from.name().equals(to.name())) {
+            throw new WorkflowRegistrationException("Upgrade " + name + " goes from type " + from.name() + " to another type " + to.name());
+        }
+        if (from.version() >= to.version()) {
+            throw new WorkflowRegistrationException("Upgrade " + name + " goes from version " + from.version() + " to version " + to.version() +
+                                                    "; it must go to a newer version");
+        }
+        if (!definitions.containsKey(from)) {
+            throw new WorkflowRegistrationException("Upgrade " + name + " goes from " + from.name() + " version " + from.version() + ", which is not registered");
+        }
+        if (!definitions.containsKey(to)) {
+            throw new WorkflowRegistrationException("Upgrade " + name + " goes to " + to.name() + " version " + to.version() + ", which is not registered");
+        }
+        var existing = upgrades.computeIfAbsent(from, k -> new HashMap<>()).putIfAbsent(to.version(), upgrade);
+        if (existing != null) {
+            throw new WorkflowRegistrationException("An upgrade of " + from.name() + " from version " + from.version() + " to " + to.version() +
+                                                    " is already registered by " + existing.getClass().getName());
+        }
+        return this;
+    }
+
+    /** @return the registered upgrade from {@code from} to version {@code toVersion} of the same type */
+    public synchronized Optional<WorkflowUpgrade> upgrade(WorkflowType from, int toVersion) {
+        requireNonNull(from, "No from provided");
+        return Optional.ofNullable(upgrades.getOrDefault(from, Map.of()).get(toVersion));
+    }
+
+    /** @return every registered upgrade */
+    public synchronized List<WorkflowUpgrade> upgrades() {
+        return upgrades.values().stream().flatMap(m -> m.values().stream())
+                       .sorted(Comparator.comparing((WorkflowUpgrade u) -> u.from().name().toString()).thenComparingInt(u -> u.from().version())
+                                         .thenComparingInt(u -> u.to().version()))
+                       .toList();
     }
 
     public synchronized Optional<WorkflowDefinition<?, ?>> definition(WorkflowType type) {

@@ -77,6 +77,7 @@ public final class MicrometerWorkflowMeters implements WorkflowMetrics {
     private final MeterRegistry                                                     registry;
     private final Supplier<Map<WorkflowType, Map<WorkflowInstanceStatus, Long>>>   instanceCounts;
     private final Duration                                                          refreshInterval;
+    private final Supplier<List<WorkflowType>>                                      registeredTypes;
     private final ConcurrentHashMap<List<String>, Counter>                          transitions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<List<String>, Counter>                          attempts    = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Counter>                                retries     = new ConcurrentHashMap<>();
@@ -89,6 +90,16 @@ public final class MicrometerWorkflowMeters implements WorkflowMetrics {
      * @param refreshInterval how often the instances gauge is refreshed while started
      */
     MicrometerWorkflowMeters(MeterRegistry registry, Supplier<Map<WorkflowType, Map<WorkflowInstanceStatus, Long>>> instanceCounts, Duration refreshInterval) {
+        this(registry, instanceCounts, List::of, refreshInterval);
+    }
+
+    /**
+     * @param registeredTypes the registered types and versions: each reports 0 for every status it has no instances
+     *                        in (G74), so its series do not disappear; normally {@code WorkflowRegistry::types}
+     */
+    MicrometerWorkflowMeters(MeterRegistry registry, Supplier<Map<WorkflowType, Map<WorkflowInstanceStatus, Long>>> instanceCounts,
+                             Supplier<List<WorkflowType>> registeredTypes, Duration refreshInterval) {
+        this.registeredTypes = requireNonNull(registeredTypes, "No registeredTypes provided");
         this.registry = requireNonNull(registry, "No registry provided");
         this.instanceCounts = requireNonNull(instanceCounts, "No instanceCounts provided");
         this.refreshInterval = requireNonNull(refreshInterval, "No refreshInterval provided");
@@ -145,13 +156,24 @@ public final class MicrometerWorkflowMeters implements WorkflowMetrics {
     }
 
     /**
-     * Reads the instance counts once and replaces the gauge's rows with them: a (type, version, status) with no
-     * instances left is removed. Called by the refresh thread; never by a scrape.
+     * Reads the instance counts once and replaces the gauge's rows with them: every status of a registered version
+     * reports its count, 0 when it has none (G74); a combination of an unregistered version with no instances left is
+     * removed. Called by the refresh thread; never by a scrape.
      */
     void refreshInstances() {
         try {
             var rows = new ArrayList<MultiGauge.Row<?>>();
-            instanceCounts.get().forEach((type, perStatus) -> perStatus.forEach((status, count) -> rows.add(
+            var counts = new LinkedHashMap<WorkflowType, Map<WorkflowInstanceStatus, Long>>();
+            instanceCounts.get().forEach((type, perStatus) -> counts.put(type, new EnumMap<>(perStatus)));
+            for (var type : registeredTypes.get()) {
+                var perStatus = counts.computeIfAbsent(type, k -> new EnumMap<>(WorkflowInstanceStatus.class));
+                for (var status : WorkflowInstanceStatus.values()) {
+                    if (status != WorkflowInstanceStatus.VERSION_MISSING) {
+                        perStatus.putIfAbsent(status, 0L);
+                    }
+                }
+            }
+            counts.forEach((type, perStatus) -> perStatus.forEach((status, count) -> rows.add(
                     MultiGauge.Row.of(Tags.of(TYPE_TAG, type.name().toString(), VERSION_TAG, Integer.toString(type.version()), STATUS_TAG, status.name()), count))));
             instances.register(rows, true);
         } catch (RuntimeException e) {

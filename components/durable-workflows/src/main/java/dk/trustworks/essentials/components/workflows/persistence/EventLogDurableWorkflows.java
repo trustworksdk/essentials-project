@@ -35,6 +35,7 @@ import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.shadow.ShadowRun;
 import org.slf4j.*;
 
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -119,6 +120,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final Map<WorkflowName, DurableQueueConsumer>                consumers = new ConcurrentHashMap<>();
     private volatile TransitionSeams                                     seams     = TransitionSeams.NONE;
     private volatile boolean                                             started;
+    private final boolean                                                allowMissingVersions;
 
     private EventLogDurableWorkflows(Builder builder) {
         this.registry = requireNonNull(builder.registry, "No registry provided");
@@ -132,6 +134,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.maxTransitionAttempts = builder.maxTransitionAttempts;
         this.executor = new ActivityExecutor(builder.maxConcurrentActivities);
         this.workerId = requireNonNull(builder.workerId, "No workerId provided");
+        this.allowMissingVersions = builder.allowMissingVersions;
         this.backpressureDelay = requireNonNull(builder.backpressureDelay, "No backpressureDelay provided");
         this.shutdownGracePeriod = requireNonNull(builder.shutdownGracePeriod, "No shutdownGracePeriod provided");
         this.limits = TransitionLimits.of(builder.maxScheduledPerTransition, builder.maxPayloadBytes, EventLogDurableWorkflows::jsonSize);
@@ -145,7 +148,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.queries = new DurableWorkflowsQueries(unitOfWorkFactory, registry);
         this.metrics = builder.meterRegistry == null
                        ? WorkflowMetrics.NONE
-                       : new MicrometerWorkflowMeters(builder.meterRegistry, queries::countPerVersionAndStatus,
+                       : new MicrometerWorkflowMeters(builder.meterRegistry, queries::countPerVersionAndStatus, registry::types,
                                                       requireNonNull(builder.instancesGaugeRefreshInterval, "No instancesGaugeRefreshInterval provided"));
         if (builder.instancesView) {
             var eventLog = builder.eventLog != null ? builder.eventLog
@@ -207,6 +210,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         if (started) {
             return;
         }
+        checkMissingVersions();
         executor.start();
         for (var type : registry.types()) {
             if (consumers.containsKey(type.name())) {
@@ -235,6 +239,33 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * finish and record their results (G45); attempts still running after it are interrupted, their results are not
      * recorded, and each times out at its deadline.
      */
+    /**
+     * The missing-version startup check (design *Versioning* point 2, G67): running instances of a version this engine
+     * has not registered are refused at startup, naming type, version and count, unless
+     * {@link Builder#setAllowMissingVersions(boolean)} turns that into a warning.
+     */
+    private void checkMissingVersions() {
+        var registeredNames = registry.types().stream().map(WorkflowType::name).collect(java.util.stream.Collectors.toSet());
+        var missing = new java.util.LinkedHashMap<WorkflowType, Long>();
+        queries.countRunningPerVersion().forEach((type, count) -> {
+            if (registeredNames.contains(type.name()) && registry.definition(type).isEmpty() && count > 0) {
+                missing.put(type, count);
+            }
+        });
+        if (missing.isEmpty()) {
+            return;
+        }
+        var described = missing.entrySet().stream()
+                               .map(e -> e.getKey().name() + " version " + e.getKey().version() + ": " + e.getValue() + " running instance" + (e.getValue() == 1 ? "" : "s"))
+                               .collect(java.util.stream.Collectors.joining("; "));
+        if (!allowMissingVersions) {
+            throw new IllegalStateException("Durable workflows refuse to start: instances are running on versions this deployment does not register (" + described +
+                                            "). Register those versions again, upgrade or finish the instances, or set allow-missing-versions to start anyway");
+        }
+        log.warn("Instances are running on versions this deployment does not register ({}); they are not transitioned until the version is registered " +
+                 "again, and show as VERSION_MISSING", described);
+    }
+
     @Override
     public synchronized void stop() {
         metrics.stop();
@@ -347,6 +378,59 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     @Override
+    public WorkflowType upgrade(WorkflowName type, WorkflowId id, int toVersion) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        var target = new WorkflowType(type, toVersion);
+        var to = registry.definition(target)
+                         .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + type + "' version " + toVersion + " is not registered"));
+        return inUnitOfWork(() -> transition(type, id, false, Optional.empty(), tx -> {
+            requireExisting(type, id, tx);
+            var from = recordedType(tx.view, type, id);
+            var upgrade = registry.upgrade(from, toVersion)
+                                  .orElseThrow(() -> new WorkflowUpgradeRefusedException("Upgrade of workflow " + type + "/" + id + " refused: no upgrade from version " +
+                                                                                         from.version() + " to " + toVersion + " is registered", false));
+            tx.appended(loop.upgrade(to, upgrade, id, tx.at, tx.history));
+            log.info("Upgraded workflow {}/{} from version {} to {}", type, id, from.version(), toVersion);
+            return target;
+        }));
+    }
+
+    @Override
+    public UpgradeSummary upgradeAll(WorkflowType from, int toVersion) {
+        requireNonNull(from, "No from provided");
+        var target = new WorkflowType(from.name(), toVersion);
+        registry.upgrade(from, toVersion)
+                .orElseThrow(() -> new IllegalArgumentException("No upgrade of " + from.name() + " from version " + from.version() + " to " + toVersion + " is registered"));
+        // the ids first: each upgrade moves its row, which would shift a page read between upgrades
+        var ids = new ArrayList<WorkflowId>();
+        var filter = WorkflowInstanceFilter.all().withType(from).withStatuses(DurableWorkflowsQueries.NOT_STOPPED);
+        for (long offset = 0; ; offset += WorkflowInstanceFilter.DEFAULT_LIMIT) {
+            var page = queries.list(filter.page(offset, WorkflowInstanceFilter.DEFAULT_LIMIT));
+            page.forEach(status -> ids.add(status.id()));
+            if (page.size() < WorkflowInstanceFilter.DEFAULT_LIMIT) {
+                break;
+            }
+        }
+        var upgraded = new ArrayList<WorkflowId>();
+        var refused = new LinkedHashMap<WorkflowId, String>();
+        var retryLater = new HashSet<WorkflowId>();
+        for (var id : ids) {
+            try {
+                upgrade(from.name(), id, toVersion);
+                upgraded.add(id);
+            } catch (WorkflowUpgradeRefusedException e) {
+                refused.put(id, e.getMessage());
+                if (e.retryLater()) {
+                    retryLater.add(id);
+                }
+            }
+        }
+        log.info("Upgraded {} instance(s) of {} from version {} to {}; {} refused", upgraded.size(), from.name(), from.version(), toVersion, refused.size());
+        return new UpgradeSummary(from, target, upgraded, refused, retryLater);
+    }
+
+    @Override
     public Optional<WorkflowStatus> status(WorkflowName type, WorkflowId id) {
         requireNonNull(type, "No type provided");
         requireNonNull(id, "No id provided");
@@ -436,11 +520,12 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
     private void handle(WorkflowName name, QueuedMessage message) {
         var payload = message.getMessage().getPayload();
+        var order = historyOrder(message);
         inUnitOfWork(() -> {
             switch (payload) {
-                case RunActivity run -> runActivity(name, run);
-                case FireTimer fire -> fireTimer(name, fire);
-                case ActivityDeadline deadline -> activityDeadline(name, deadline);
+                case RunActivity run -> runActivity(name, run, order);
+                case FireTimer fire -> fireTimer(name, fire, order);
+                case ActivityDeadline deadline -> activityDeadline(name, deadline, order);
                 case Resume resume -> resume(name, resume);
                 default -> throw new IllegalStateException("Queue " + queueName(name) + " carries a message of type " +
                                                            payload.getClass().getName() + ", which is not a workflow message");
@@ -449,15 +534,47 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         });
     }
 
+    private static long historyOrder(QueuedMessage message) {
+        var metaData = message.getMessage().getMetaData();
+        var order = metaData == null ? null : metaData.get(HISTORY_ORDER_METADATA_KEY);
+        if (order == null) {
+            return 0;
+        }
+        try {
+            return Long.parseLong(order);
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * A queued step id read through the upgrades recorded since the message was queued (phase 7); null, after a DEBUG
+     * log and with the transition counted as ignored, when an upgrade dropped the step
+     */
+    private StepId mappedStep(WorkflowName name, Tx tx, long order, StepId step, Object message) {
+        var mapped = UpgradedHistory.mapStep(tx.history, order, step);
+        if (mapped.isEmpty()) {
+            log.debug("Ignoring {} of {}: an upgrade dropped step '{}'", message, name, step);
+            tx.ignored = true;
+            return null;
+        }
+        return mapped.get();
+    }
+
     /**
      * A transactional activity runs inside this transition; an external or asynchronous one is claimed (G35), and the
      * claim hands the attempt to the executor once it has committed.
      */
-    private void runActivity(WorkflowName name, RunActivity run) {
-        var claim = transition(name, run.workflowId(), false, Optional.of(run.generation()), tx -> {
+    private void runActivity(WorkflowName name, RunActivity queued, long order) {
+        var claim = transition(name, queued.workflowId(), false, Optional.of(queued.generation()), tx -> {
             if (tx.ignored) {
                 return null;
             }
+            var step = mappedStep(name, tx, order, queued.stepId(), queued);
+            if (step == null) {
+                return null;
+            }
+            var run = step.equals(queued.stepId()) ? queued : new RunActivity(queued.workflowId(), queued.generation(), step, queued.attempt());
             var view = tx.view;
             if (view.isStopped() || !view.isOpen(run.stepId()) || view.currentAttempt(run.stepId()) != run.attempt()) {
                 log.debug("Ignoring {} of {}: the step is no longer open at this attempt", run, name);
@@ -741,13 +858,17 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * gets its deadline message queued again for the new deadline; one that has run out is fenced and recorded as a
      * timeout, which follows the step's retry schedule.
      */
-    private void activityDeadline(WorkflowName name, ActivityDeadline deadline) {
-        transition(name, deadline.workflowId(), false, Optional.of(deadline.generation()), tx -> {
+    private void activityDeadline(WorkflowName name, ActivityDeadline queued, long order) {
+        transition(name, queued.workflowId(), false, Optional.of(queued.generation()), tx -> {
             if (tx.ignored) {
                 return null;
             }
+            var step = mappedStep(name, tx, order, queued.stepId(), queued);
+            if (step == null) {
+                return null;
+            }
+            var deadline = step.equals(queued.stepId()) ? queued : new ActivityDeadline(queued.workflowId(), queued.generation(), step, queued.attempt());
             var view = tx.view;
-            var step = deadline.stepId();
             if (view.isStopped() || !view.isOpen(step) || ActivityAttempts.staleAttempt(view, step, deadline.attempt()).isPresent()) {
                 log.debug("Ignoring {} of {}: the attempt is no longer current", deadline, name);
                 return null;
@@ -779,11 +900,18 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         });
     }
 
-    private void fireTimer(WorkflowName name, FireTimer fire) {
-        transition(name, fire.workflowId(), false, Optional.of(fire.generation()), tx -> {
+    private void fireTimer(WorkflowName name, FireTimer queued, long order) {
+        transition(name, queued.workflowId(), false, Optional.of(queued.generation()), tx -> {
             if (tx.ignored) {
                 return null;
             }
+            var timer = UpgradedHistory.mapTimer(tx.history, order, queued.timerId());
+            if (timer.isEmpty()) {
+                log.debug("Ignoring {} of {}: an upgrade dropped timer '{}'", queued, name, queued.timerId());
+                tx.ignored = true;
+                return null;
+            }
+            var fire = timer.get().equals(queued.timerId()) ? queued : new FireTimer(queued.workflowId(), queued.generation(), timer.get(), queued.dueAt());
             var view = tx.view;
             var dueAt = view.pendingTimers().get(fire.timerId());
             if (view.isStopped() || dueAt == null || !dueAt.equals(fire.dueAt())) {
@@ -805,6 +933,16 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      */
     private void resume(WorkflowName name, Resume resume) {
         transition(name, resume.workflowId(), false, Optional.of(resume.generation()), tx -> {
+            if (!tx.ignored && tx.view.status() == WorkflowInstanceStatus.DIVERGED) {
+                // G72: decide runs again for the fact that diverged; still diverging leaves the instance as it is
+                try {
+                    tx.appended(loop.resumeDiverged(definitionOf(name, resume.workflowId(), tx.view), resume.workflowId(), "resumed", tx.at, tx.history));
+                } catch (WorkflowUpgradeRefusedException e) {
+                    log.warn("{}", e.getMessage());
+                    tx.ignored = true;
+                }
+                return null;
+            }
             if (tx.ignored || tx.view.isStopped()) {
                 return null;
             }
@@ -872,6 +1010,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 tx.history = tx.entries.stream().map(EventLogHistoryStore.Entry::event).toList();
                 tx.view = HistoryView.of(tx.history);
                 seams.reached(TransitionSeams.Point.HISTORY_LOADED);
+                if (expectedGeneration.isPresent() && !tx.ignored && tx.view.type().isPresent() && registry.definition(tx.view.type().get()).isEmpty()) {
+                    // VERSION_MISSING (allow-missing-versions): an IllegalStateException, so the queue redelivers the message
+                    throw new IllegalStateException("Workflow " + type + "/" + id + " runs version " + tx.view.type().get().version() +
+                                                    ", which is not registered in this deployment; the message waits for redelivery");
+                }
                 var result = body.apply(tx);
                 if (tx.result != null) {
                     seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
@@ -1227,6 +1370,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private int                                                             maxPayloadBytes       = TransitionLimits.DEFAULT_MAX_PAYLOAD_BYTES;
         private String                                                          workerId              = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
         private boolean                                                         instancesView         = true;
+        private boolean                                                         allowMissingVersions;
         private dk.trustworks.essentials.components.eventlog.EventLog           eventLog;
         private io.micrometer.core.instrument.MeterRegistry                     meterRegistry;
         private Duration                                                        instancesGaugeRefreshInterval = Duration.ofSeconds(30); // not MicrometerWorkflowMeters.DEFAULT_...: that would load Micrometer classes without a registry
@@ -1383,6 +1527,16 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
          * @param instancesView true (default) to start and stop the {@link WorkflowInstancesView} with the engine; false
          *                      when another instance of the application runs it or the view is not wanted
          */
+        /**
+         * When true, running instances of versions this deployment does not register only log a WARN at
+         * {@link #start()} instead of refusing the start; their queue messages fail and wait for redelivery until the
+         * version is registered again, and they show as {@code VERSION_MISSING}. Default false.
+         */
+        public Builder setAllowMissingVersions(boolean allowMissingVersions) {
+            this.allowMissingVersions = allowMissingVersions;
+            return this;
+        }
+
         public Builder setInstancesView(boolean instancesView) {
             this.instancesView = instancesView;
             return this;

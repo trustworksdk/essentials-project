@@ -18,6 +18,7 @@ package dk.trustworks.essentials.components.workflows.engine;
 
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 
 import java.time.Instant;
 import java.util.*;
@@ -241,6 +242,128 @@ public final class TransitionLoop {
     }
 
     /**
+     * Upgrades the instance to {@code to}'s version (phase 7, design *Versioning* point 3) in one append:
+     * {@link TimerCancelled} for each pending timer the map drops, then {@link WorkflowUpgraded}, and, for a
+     * {@code DIVERGED} instance, the effects the new version decides for the fact that diverged.
+     * <p>
+     * Before anything is appended, the mapped history is replayed through the new version ({@link UpgradeReplay}); a
+     * divergence refuses the upgrade and nothing is appended. Pending timers and scheduled-but-unstarted steps carry
+     * over under their mapped ids by the reading of the history; nothing is re-scheduled.
+     *
+     * @param to      the definition of the version to upgrade to
+     * @param upgrade the registered upgrade, from the instance's current version to {@code to}'s
+     * @param history the instance's history as {@link HistoryStore#load} returned it in this unit of work
+     * @throws IllegalStateException            when the instance does not exist
+     * @throws WorkflowUpgradeRefusedException when the instance runs another version, has stopped (other than
+     *                                          diverged), has an activity attempt running ({@code retryLater}), or
+     *                                          the replay diverges
+     */
+    public TransitionResult<?> upgrade(WorkflowDefinition<?, ?> to, WorkflowUpgrade upgrade, WorkflowId id, Instant at, List<HistoryEvent> history) {
+        requireNonNull(to, "No to definition provided");
+        requireNonNull(upgrade, "No upgrade provided");
+        requireNonNull(id, "No id provided");
+        requireNonNull(at, "No at provided");
+        requireNonNull(history, "No history provided");
+        var name = to.type().name();
+        if (!upgrade.to().equals(to.type())) {
+            throw new IllegalArgumentException("Upgrade " + upgrade.from() + " -> " + upgrade.to() + " does not lead to definition " + to.type());
+        }
+        if (history.isEmpty()) {
+            throw new IllegalStateException("Workflow " + name + "/" + id + " does not exist");
+        }
+        var view = HistoryView.of(history);
+        var current = view.type().orElseThrow();
+        var where = "Upgrade of workflow " + name + "/" + id + " from version " + upgrade.from().version() + " to " + upgrade.to().version() + " refused: ";
+        if (!current.equals(upgrade.from())) {
+            throw new WorkflowUpgradeRefusedException(where + "it runs version " + current.version(), false);
+        }
+        var diverged = view.status() == WorkflowInstanceStatus.DIVERGED;
+        if (view.isStopped() && !diverged) {
+            throw new WorkflowUpgradeRefusedException(where + "it is " + view.status(), false);
+        }
+        var running = view.runningAttempts();
+        if (!running.isEmpty()) {
+            var attempt = running.getFirst();
+            throw new WorkflowUpgradeRefusedException(where + "attempt " + attempt.attempt() + " of step '" + attempt.step() +
+                                                      "' is running; upgrade it again once the attempt has finished", true);
+        }
+        var map = upgrade.stepIds();
+        var appended = new ArrayList<HistoryEvent>();
+        view.pendingTimers().keySet().stream().filter(timer -> map.map(timer).isEmpty()).forEach(timer -> appended.add(new TimerCancelled(timer, at)));
+        appended.add(new WorkflowUpgraded(upgrade.from(), upgrade.to(), map, at));
+        var candidate = new ArrayList<>(history);
+        candidate.addAll(appended);
+        var mapped = UpgradedHistory.map(candidate);
+        var merged = mergedStep(view, map);
+        if (merged != null) {
+            throw new WorkflowUpgradeRefusedException(where + merged, false);
+        }
+        var replay = UpgradeReplay.replay(to, id, mapped, activityTypes, requestEquality, diverged);
+        if (replay.refusal() != null) {
+            throw new WorkflowUpgradeRefusedException(where + "the history does not replay through version " + to.type().version() + ": " + replay.refusal(), false);
+        }
+        appended.addAll(replay.newEvents());
+        store.append(name, id, history.size(), appended);
+        candidate.addAll(replay.newEvents());
+        return new TransitionResult<>(null, at, appended, List.of(), List.of(), fold(to, id, candidate), HistoryView.of(candidate));
+    }
+
+    /**
+     * Resumes a {@code DIVERGED} instance on its own version after a fix (G30, G72): the history is replayed through
+     * the registered definition as an upgrade would, and {@code decide} runs again for the fact that diverged. When it
+     * matches, {@link WorkflowResumed} and that decision's effects are appended.
+     *
+     * @throws IllegalStateException            when the instance does not exist or has not diverged
+     * @throws WorkflowUpgradeRefusedException when it still diverges; nothing is appended
+     */
+    public TransitionResult<?> resumeDiverged(WorkflowDefinition<?, ?> definition, WorkflowId id, String reason, Instant at, List<HistoryEvent> history) {
+        requireNonNull(definition, "No definition provided");
+        requireNonNull(id, "No id provided");
+        requireNonNull(at, "No at provided");
+        requireNonNull(history, "No history provided");
+        var name = definition.type().name();
+        var view = HistoryView.of(history);
+        if (history.isEmpty() || view.status() != WorkflowInstanceStatus.DIVERGED) {
+            throw new IllegalStateException("Workflow " + name + "/" + id + " has not diverged (" + (history.isEmpty() ? "it does not exist" : view.status()) + ")");
+        }
+        if (!view.type().orElseThrow().equals(definition.type())) {
+            throw new IllegalArgumentException("Workflow " + name + "/" + id + " runs version " + view.type().orElseThrow().version() +
+                                               ", not the given definition's version " + definition.type().version());
+        }
+        var replay = UpgradeReplay.replay(definition, id, UpgradedHistory.map(history), activityTypes, requestEquality, true);
+        if (replay.refusal() != null) {
+            throw new WorkflowUpgradeRefusedException("Resume of diverged workflow " + name + "/" + id + " refused, it still diverges: " + replay.refusal(), false);
+        }
+        var appended = new ArrayList<HistoryEvent>();
+        appended.add(new WorkflowResumed(reason, at));
+        appended.addAll(replay.newEvents());
+        store.append(name, id, history.size(), appended);
+        var full = new ArrayList<>(history);
+        full.addAll(appended);
+        return new TransitionResult<>(null, at, appended, List.of(), List.of(), fold(definition, id, full), HistoryView.of(full));
+    }
+
+    /**
+     * @return why the map would merge two steps of the history into one (a rename onto the id of a step that keeps
+     * it), or null
+     */
+    private static String mergedStep(HistoryView view, StepIdMap map) {
+        var seen = new HashMap<StepId, StepId>();
+        for (var step : view.scheduledSteps()) {
+            var target = map.map(step);
+            if (target.isEmpty()) {
+                continue;
+            }
+            var previous = seen.put(target.get(), step);
+            if (previous != null) {
+                return "the step id map renames step '" + (previous.equals(target.get()) ? step : previous) + "' to '" + target.get() +
+                       "', which the history already has as another step; that would merge two steps";
+            }
+        }
+        return null;
+    }
+
+    /**
      * @return the instance's state folded from its history; empty when the instance does not exist
      */
     public <STATE> Optional<STATE> state(WorkflowDefinition<?, STATE> definition, WorkflowId id) {
@@ -259,7 +382,7 @@ public final class TransitionLoop {
     @SuppressWarnings("unchecked")
     private static <STATE> STATE fold(WorkflowDefinition<?, STATE> definition, WorkflowId id, List<HistoryEvent> history) {
         STATE state = null;
-        for (var event : history) {
+        for (var event : UpgradedHistory.map(history)) {
             if (event instanceof FactEvent factEvent) {
                 if (factEvent instanceof WorkflowStarted started) {
                     state = ((WorkflowDefinition<Object, STATE>) definition).initialState(id, started.input());

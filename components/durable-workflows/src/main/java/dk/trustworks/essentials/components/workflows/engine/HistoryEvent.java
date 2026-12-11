@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.workflows.engine;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.upgrade.StepIdMap;
 
 import java.time.Instant;
 
@@ -183,6 +184,28 @@ public sealed interface HistoryEvent {
      * recorded as {@link FactIgnored}.
      */
     record WorkflowDiverged(String reason, Instant at) implements HistoryEvent {
+    }
+
+    /**
+     * The instance moved from version {@code from} to version {@code to} (phase 7). From here on it is folded and decided
+     * with {@code to}; the events before this one are read through {@code stepIds}, never rewritten. A diverged instance
+     * runs again after it (the upgrade's replay proved the new version matches its history).
+     */
+    record WorkflowUpgraded(WorkflowType from, WorkflowType to, StepIdMap stepIds, Instant at) implements HistoryEvent {
+        public WorkflowUpgraded {
+            requireNonNull(from, "No from provided");
+            requireNonNull(to, "No to provided");
+            requireNonNull(stepIds, "No stepIds provided");
+            requireNonNull(at, "No at provided");
+        }
+    }
+
+    /**
+     * A diverged instance was resumed on the same version after a fix (G30, G72): {@code decide} ran again for the
+     * fact that diverged and matched the history this time. The instance runs again; the new decision's effects follow
+     * this record.
+     */
+    record WorkflowResumed(String reason, Instant at) implements HistoryEvent {
     }
 
     /**

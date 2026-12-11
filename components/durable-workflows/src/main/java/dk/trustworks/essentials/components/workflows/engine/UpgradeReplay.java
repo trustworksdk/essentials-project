@@ -1,0 +1,169 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.engine;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+
+import java.util.*;
+
+/**
+ * The check an upgrade (and the resume of a diverged instance) runs before it commits: the mapped history's facts are
+ * replayed, in order and with their recorded times, through the target version in an in-memory
+ * {@link TransitionLoop}, and after every fact the effects the target version asks for must be the effects the history
+ * recorded after that fact (G73):
+ * <ul>
+ *     <li>a fact the target version would ignore (a result for a step it never asked for, a timer it never started)
+ *     is a divergence;</li>
+ *     <li>a divergence of the replayed transition itself (another request for a recorded step, a request no activity
+ *     handles) is a divergence;</li>
+ *     <li>an effect the target asks for that the history lacks, or one the history has that the target no longer asks
+ *     for, is a divergence. Effects are compared as a set per fact: scheduled steps by id and request
+ *     ({@link RequestEquality}), timers by id, {@code Complete} by result, {@code Fail} by kind.</li>
+ * </ul>
+ * For a diverged instance the fact that diverged is the exception: the history recorded no effects for it, so the
+ * target version's effects for it are not compared but returned, to be appended with the upgrade or resume.
+ * Engine records (attempts, ignored facts, the divergence itself) are not compared.
+ */
+final class UpgradeReplay {
+    record Result(String refusal, List<HistoryEvent> newEvents) {
+    }
+
+    private UpgradeReplay() {
+    }
+
+    static Result replay(WorkflowDefinition<?, ?> definition, WorkflowId id, List<HistoryEvent> mapped, ActivityTypeResolver activityTypes,
+                         RequestEquality equality, boolean diverged) {
+        var store = new InMemoryHistoryStore();
+        var loop = new TransitionLoop(store, activityTypes, equality);
+        var name = definition.type().name();
+        var version = "version " + definition.type().version();
+        var divergingFact = diverged ? lastDivergingFact(mapped) : -1;
+        var newEvents = new ArrayList<HistoryEvent>();
+        for (int i = 0; i < mapped.size(); i++) {
+            if (!(mapped.get(i) instanceof FactEvent fact)) {
+                continue;
+            }
+            TransitionResult<?> result;
+            try {
+                result = loop.transition(definition, id, fact.fact(), fact.at(), store.load(name, id),
+                                         fact instanceof WorkflowStarted started ? started.businessKey() : null);
+            } catch (RuntimeException e) {
+                return refused(version + " failed while replaying " + describe(fact) + ": " + e);
+            }
+            if (result.ignored()) {
+                return refused(version + " does not expect " + describe(fact) + " at that point of the history: " +
+                               ((FactIgnored) result.appended().getFirst()).reason());
+            }
+            var replayed = result.appended().subList(1, result.appended().size());
+            var divergence = replayed.stream().filter(WorkflowDiverged.class::isInstance).map(WorkflowDiverged.class::cast).findFirst();
+            if (divergence.isPresent()) {
+                return refused(version + " diverges at " + describe(fact) + ": " + divergence.get().reason());
+            }
+            if (i == divergingFact) {
+                newEvents.addAll(replayed);
+                continue;
+            }
+            var mismatch = compare(effectsAfter(mapped, i), replayed, equality, version);
+            if (mismatch != null) {
+                return refused("after " + describe(fact) + ", " + mismatch);
+            }
+        }
+        return new Result(null, newEvents);
+    }
+
+    private static Result refused(String reason) {
+        return new Result(reason, List.of());
+    }
+
+    /** @return the index of the fact that the last {@link WorkflowDiverged} answered; -1 when there is none */
+    static int lastDivergingFact(List<HistoryEvent> history) {
+        for (int i = history.size() - 1; i >= 0; i--) {
+            if (history.get(i) instanceof WorkflowDiverged) {
+                for (int j = i - 1; j >= 0; j--) {
+                    if (history.get(j) instanceof FactEvent) {
+                        return j;
+                    }
+                }
+                return -1;
+            }
+        }
+        return -1;
+    }
+
+    private static List<HistoryEvent> effectsAfter(List<HistoryEvent> history, int fact) {
+        var effects = new ArrayList<HistoryEvent>();
+        for (int j = fact + 1; j < history.size() && !(history.get(j) instanceof FactEvent); j++) {
+            var event = history.get(j);
+            if (isEffect(event)) {
+                effects.add(event);
+            }
+        }
+        return effects;
+    }
+
+    private static boolean isEffect(HistoryEvent event) {
+        return event instanceof ActivityScheduled || event instanceof TimerStarted || event instanceof TimerCancelled ||
+               event instanceof WorkflowCompleted || event instanceof WorkflowFailed;
+    }
+
+    private static String compare(List<HistoryEvent> recorded, List<HistoryEvent> replayed, RequestEquality equality, String version) {
+        var left = new ArrayList<>(recorded);
+        for (var event : replayed) {
+            if (!isEffect(event)) {
+                continue;
+            }
+            var match = left.stream().filter(r -> same(r, event, equality)).findFirst();
+            if (match.isEmpty()) {
+                return version + " asks for " + describe(event) + ", which the history does not have";
+            }
+            left.remove(match.get());
+        }
+        if (!left.isEmpty()) {
+            return "the history has " + describe(left.getFirst()) + ", which " + version + " no longer asks for";
+        }
+        return null;
+    }
+
+    private static boolean same(HistoryEvent recorded, HistoryEvent replayed, RequestEquality equality) {
+        return switch (recorded) {
+            case ActivityScheduled r when replayed instanceof ActivityScheduled p -> r.step().equals(p.step()) && equality.equal(r.request(), p.request());
+            case TimerStarted r when replayed instanceof TimerStarted p -> r.timer().equals(p.timer());
+            case TimerCancelled r when replayed instanceof TimerCancelled p -> r.timer().equals(p.timer());
+            case WorkflowCompleted r when replayed instanceof WorkflowCompleted p -> equality.equal(r.result(), p.result());
+            case WorkflowFailed ignored when replayed instanceof WorkflowFailed -> true;
+            default -> false;
+        };
+    }
+
+    static String describe(HistoryEvent event) {
+        return switch (event) {
+            case WorkflowStarted ignored -> "the start";
+            case HistoryEvent.ActivityCompleted e -> "the result of step '" + e.step() + "'";
+            case HistoryEvent.ActivityFailed e -> "the failure of step '" + e.step() + "'";
+            case HistoryEvent.TimerFired e -> "timer '" + e.timer() + "' firing";
+            case HistoryEvent.SignalReceived e -> "signal " + (e.signal() == null ? "null" : e.signal().getClass().getSimpleName());
+            case HistoryEvent.CancelRequested ignored -> "the cancel request";
+            case ActivityScheduled e -> "step '" + e.step() + "' with request " + e.request();
+            case TimerStarted e -> "timer '" + e.timer() + "'";
+            case TimerCancelled e -> "cancelling timer '" + e.timer() + "'";
+            case WorkflowCompleted e -> "completion with " + e.result();
+            case WorkflowFailed e -> "failure '" + e.reason() + "'";
+            default -> event.getClass().getSimpleName();
+        };
+    }
+}

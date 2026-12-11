@@ -83,6 +83,10 @@ class HistoryJsonGoldenTest {
         records.put("WorkflowTerminated", new WorkflowTerminated("operator stopped it", AT));
         records.put("WorkflowContinuedAsNew", new WorkflowContinuedAsNew(new GoldenPayloads.PlaceOrder("o-1", new BigDecimal("10.50"), 40), 1, AT));
         records.put("WorkflowDiverged", new WorkflowDiverged("step 'reserve' is in the history with another request", AT));
+        records.put("WorkflowUpgraded", new HistoryEvent.WorkflowUpgraded(WorkflowType.of("OrderLifecycle", 1), WorkflowType.of("OrderLifecycle", 2),
+                                                                          dk.trustworks.essentials.components.workflows.upgrade.StepIdMap.builder()
+                                                                                  .rename("reserve-stock", "reserve").drop("fraud-check").build(), AT));
+        records.put("WorkflowResumed", new HistoryEvent.WorkflowResumed("resumed", AT));
         records.put("FactIgnored-Started", new FactIgnored(new Fact.Started(new GoldenPayloads.PlaceOrder("o-1", BigDecimal.ONE, 1)), "instance is COMPLETED", AT));
         records.put("FactIgnored-ActivityCompleted", new FactIgnored(new Fact.ActivityCompleted(STEP, new GoldenPayloads.Reserved("r-1")), "step 'reserve' has already completed or failed", AT));
         records.put("FactIgnored-ActivityFailed", new FactIgnored(new Fact.ActivityFailed(STEP, new Failure("java.lang.IllegalStateException", "boom", false)), "instance is FAILED", AT));
