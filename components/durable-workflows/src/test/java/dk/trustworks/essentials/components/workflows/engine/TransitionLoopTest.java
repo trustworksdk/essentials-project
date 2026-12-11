@@ -275,11 +275,74 @@ class TransitionLoopTest {
         assertThat(result.view().status()).isEqualTo(WorkflowInstanceStatus.FAILED);
     }
 
-    @Test
-    void continue_as_new_diverges_until_phase_8() {
-        var definition = new Scripted((s, f) -> List.of(new Effect.ContinueAsNew("next")));
+    /** Continues once from input "in" to "next"; generation "next" schedules a poll */
+    static Scripted continuing() {
+        return new Scripted((s, f) -> f instanceof Started started
+                                      ? started.input().equals("in") ? List.of(new Effect.ContinueAsNew("next")) : List.of(schedule("poll", new Req("x")))
+                                      : List.of());
+    }
 
-        assertThat(loop.start(definition, ID, "in", T0).view().stopReason()).get().asString().contains("phase 8");
+    @Test
+    void continue_as_new_closes_the_generation_and_the_next_one_starts_with_the_new_input_and_business_key() {
+        var definition = continuing();
+
+        var closed = loop.transition(definition, ID, new Started("in"), T0, List.of(), "order-42");
+
+        assertThat(closed.appended().getLast()).isEqualTo(new HistoryEvent.WorkflowContinuedAsNew("next", 1, T0));
+        assertThat(closed.recorded()).containsExactly(new Effect.ContinueAsNew("next"));
+        assertThat(closed.view().isStopped()).isTrue();
+        assertThat(TransitionLoop.continuedAsNew(closed)).isPresent();
+
+        var started = loop.continueAsNew(definition, ID, closed, "order-42");
+
+        assertThat(started.appended()).hasSize(2);
+        assertThat(started.appended().getFirst()).isEqualTo(new WorkflowStarted(WorkflowType.of("Scripted", 1), "next", T0, "order-42"));
+        assertThat(((ActivityScheduled) started.appended().get(1)).step().toString()).isEqualTo("poll");
+        assertThat(TransitionLoop.continuedAsNew(started)).isEmpty();
+        assertThat(loop.generation(1).generation()).isEqualTo(1);
+        assertThat(loop.store().load(WorkflowName.of("Scripted"), ID)).hasSize(2);
+        assertThat(loop.generation(1).store().load(WorkflowName.of("Scripted"), ID)).isEqualTo(started.appended());
+
+        // a later generation continues to the one after it
+        var secondDefinition = new Scripted((s, f) -> f instanceof SignalReceived ? List.of(new Effect.ContinueAsNew("in")) : List.of(schedule("poll", new Req("x"))));
+        var second = loop.generation(1).transition(secondDefinition, ID, new SignalReceived("again"), T0.plusSeconds(1));
+        assertThat(second.appended().getLast()).isEqualTo(new HistoryEvent.WorkflowContinuedAsNew("in", 2, T0.plusSeconds(1)));
+    }
+
+    @Test
+    void a_first_decide_that_continues_as_new_again_is_refused() {
+        var definition = new Scripted((s, f) -> List.of(new Effect.ContinueAsNew("again")));
+        var closed = loop.start(definition, ID, "in", T0);
+
+        assertThatThrownBy(() -> loop.continueAsNew(definition, ID, closed, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("first decide of generation 1");
+    }
+
+    @Test
+    void an_effect_after_continue_as_new_in_the_same_list_diverges() {
+        var definition = new Scripted((s, f) -> List.of(new Effect.ContinueAsNew("next"), schedule("late", new Req("x"))));
+
+        assertThat(loop.start(definition, ID, "in", T0).view().stopReason()).get().asString().contains("after the terminal effect");
+    }
+
+    @Test
+    void continue_as_new_with_another_input_on_the_second_run_is_not_deterministic() {
+        var calls = new int[1];
+        var definition = new Scripted((s, f) -> List.of(new Effect.ContinueAsNew("next-" + calls[0]++)));
+
+        assertThatThrownBy(() -> TransitionLoop.inMemory().start(definition, ID, "in", T0))
+                .isInstanceOf(NonDeterministicWorkflowException.class);
+    }
+
+    @Test
+    void the_same_continue_as_new_on_both_runs_passes_the_double_run() {
+        var inMemory = TransitionLoop.inMemory();
+
+        var closed = inMemory.start(continuing(), ID, "in", T0);
+        var started = inMemory.continueAsNew(continuing(), ID, closed, null);
+
+        assertThat(started.view().status()).isEqualTo(WorkflowInstanceStatus.RUNNING);
     }
 
     @Test

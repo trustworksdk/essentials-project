@@ -185,4 +185,17 @@ public final class WorkflowSnapshots {
               .bind("state", encoded.state())
               .execute();
     }
+
+    /**
+     * Deletes the snapshot rows of the generations before {@code generation} (phase 8): a generation that continued
+     * as new is never read again.
+     */
+    static void deleteBefore(Handle handle, WorkflowName type, WorkflowId id, int generation) {
+        handle.createUpdate("DELETE FROM " + DurableWorkflowsSchemaContributor.SNAPSHOTS_TABLE +
+                                    " WHERE type_name = :type AND workflow_id = :id AND generation < :generation")
+              .bind("type", type.toString())
+              .bind("id", id.toString())
+              .bind("generation", generation)
+              .execute();
+    }
 }

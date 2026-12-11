@@ -28,14 +28,35 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * size like the event log's optimistic append.
  */
 public final class InMemoryHistoryStore implements HistoryStore {
-    private record Key(WorkflowName type, WorkflowId id) {
+    private record Key(WorkflowName type, WorkflowId id, int generation) {
     }
 
-    private final ConcurrentHashMap<Key, List<HistoryEvent>> histories = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Key, List<HistoryEvent>> histories;
+    private final int                                         generation;
+
+    public InMemoryHistoryStore() {
+        this(new ConcurrentHashMap<>(), 0);
+    }
+
+    private InMemoryHistoryStore(ConcurrentHashMap<Key, List<HistoryEvent>> histories, int generation) {
+        this.histories = histories;
+        this.generation = generation;
+    }
+
+    /**
+     * @return a store over the same histories that reads and writes generation {@code generation} (phase 8)
+     */
+    @Override
+    public InMemoryHistoryStore generation(int generation) {
+        if (generation < 0) {
+            throw new IllegalArgumentException("Generation " + generation + " is negative");
+        }
+        return generation == this.generation ? this : new InMemoryHistoryStore(histories, generation);
+    }
 
     @Override
     public List<HistoryEvent> load(WorkflowName type, WorkflowId id) {
-        var history = histories.get(new Key(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided")));
+        var history = histories.get(new Key(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided"), generation));
         if (history == null) {
             return List.of();
         }
@@ -47,7 +68,7 @@ public final class InMemoryHistoryStore implements HistoryStore {
     @Override
     public void append(WorkflowName type, WorkflowId id, int expectedSize, List<HistoryEvent> events) {
         requireNonNull(events, "No events provided");
-        var history = histories.computeIfAbsent(new Key(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided")),
+        var history = histories.computeIfAbsent(new Key(requireNonNull(type, "No type provided"), requireNonNull(id, "No id provided"), generation),
                                                 key -> new ArrayList<>());
         synchronized (history) {
             if (history.size() != expectedSize) {

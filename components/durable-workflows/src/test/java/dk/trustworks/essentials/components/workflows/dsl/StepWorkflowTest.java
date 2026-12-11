@@ -209,12 +209,30 @@ class StepWorkflowTest {
     }
 
     @Test
-    void continue_as_new_is_a_divergence_until_phase_8() {
+    void continue_as_new_ends_the_generation_and_runs_again_with_the_new_input() {
         var result = shadow((in, ctx) -> {
-            throw ctx.continueAsNew("next");
+            var round = in.equals("in") ? 0 : Integer.parseInt(in);
+            var polled = ctx.step("poll", new Req(String.valueOf(round)), String.class);
+            if (round < 3) {
+                throw ctx.continueAsNew(String.valueOf(round + 1));
+            }
+            return "done after " + polled;
         }).run();
 
-        assertThat(result.outcome()).isInstanceOf(ShadowOutcome.Diverged.class);
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("done after ok:3"));
+        // each generation: started (schedule poll), poll completed (continue), ... the last one completes
+        assertThat(effectsOf(result, 1)).containsExactly(new Effect.ContinueAsNew("1"));
+        assertThat(result.trace().get(2).fact()).isEqualTo(new Fact.Started("1"));
+        assertThat(effectsOf(result, 2)).containsExactly(schedule("poll", new Req("1")));
+        assertThat(result.trace()).hasSize(8);
+    }
+
+    @Test
+    void continue_as_new_without_throwing_its_exception_fails_the_transition() {
+        assertThatThrownBy(() -> shadow((in, ctx) -> {
+            ctx.continueAsNew("next");
+            return "done";
+        }).run()).isInstanceOf(IllegalStateException.class).hasMessageContaining("continueAsNew");
     }
 
     // ------------------------------------------------------------------------------------------------ parallel steps

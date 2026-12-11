@@ -61,6 +61,8 @@ public final class MicrometerWorkflowMeters implements WorkflowMetrics {
     public static final String TRANSITION_FAILED   = "failed";
     /** The transition broke a workflow limit ({@code WorkflowLimitExceededException}) and was rolled back */
     public static final String TRANSITION_LIMIT    = "limit";
+    /** The transition closed its generation with {@code WorkflowContinuedAsNew} and started the next one (phase 8) */
+    public static final String TRANSITION_CONTINUED = "continued";
 
     public static final String ATTEMPT_COMPLETED  = "completed";
     /** The attempt failed and its step failed with it: the last attempt, or a non-retryable failure */

@@ -355,8 +355,12 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   question 2 measured and answered (design G96). `ShadowRun.snapshotEvery(n)` and equivalence tests over E1, E2 and a
   64-step DSL flow; `HistorySnapshotsIT` on PostgreSQL, a corrupt row included. Settled as G90-G97. The instances view
   still reads the full history (G95).
-- **8B, next:** `continueAsNew` with the generation scheme from phase 0 (G3): the new generation's head row, stream id
-  `<workflowId>~<n>`, its own snapshot row, the old generation's messages ignored, and the view following the head.
+- **8B, done:** `continueAsNew` with the generation scheme from phase 0 (G3). `Effect.ContinueAsNew` and
+  `ctx.continueAsNew` append `WorkflowContinuedAsNew` to generation n and, in the same transaction, start generation
+  n+1 (stream `<workflowId>~<n+1>`, same version and business key), move the head row, delete the old generation's
+  snapshot and lease rows, and enqueue the new generation's first effects. Old-generation messages are acknowledged
+  and ignored; everything addressed by id reaches the head's generation; the view keeps one row per id. Shadow runs
+  follow continues. Tests: `TransitionLoopTest`, `StepWorkflowTest`, `ContinueAsNewIT`. Settled as G98-G104.
 - **8C, next:** `workflows.shadow(workflowId)` from a live instance.
 
 ## Phase 9: admin API and admin UI

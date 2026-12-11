@@ -120,7 +120,7 @@ final class DefaultShadowRun implements ShadowRun {
      * One run's mutable state, so a configured {@link ShadowRun} can be run more than once.
      */
     private final class Execution {
-        private final TransitionLoop             loop      = TransitionLoop.inMemory();
+        private       TransitionLoop             loop      = TransitionLoop.inMemory();
         private       HistorySnapshot            snapshot;
         private final List<TraceEntry>           trace     = new ArrayList<>();
         private final List<StepId>               unstubbed = new ArrayList<>();
@@ -201,7 +201,7 @@ final class DefaultShadowRun implements ShadowRun {
             List<HistoryEvent> history = snapshot != null
                                          ? new SnapshottedHistory(snapshot, full.subList(snapshot.size(), full.size()), () -> full)
                                          : full;
-            var result = loop.transition(definition, id, fact, now, history);
+            TransitionResult<?> result = loop.transition(definition, id, fact, now, history);
             if (snapshotEvery > 0 && result.view().size() - (snapshot == null ? 0 : snapshot.size()) >= snapshotEvery) {
                 WorkflowSnapshots.encode(definition, result.view(), result.state(), HistorySnapshot.upgradesIn(loop.store().load(definition.type().name(), id), 0))
                                  .flatMap(WorkflowSnapshots::decode)
@@ -209,6 +209,17 @@ final class DefaultShadowRun implements ShadowRun {
             }
             view = result.view();
             trace.add(new TraceEntry(now, fact, result.recorded()));
+            if (TransitionLoop.continuedAsNew(result).isPresent()) {
+                // phase 8: the next generation starts at once; the closed generation's open steps are abandoned
+                var businessKey = view.businessKey().orElse(null);
+                var started = loop.continueAsNew(definition, id, result, businessKey);
+                loop = loop.generation(loop.generation() + 1);
+                snapshot = null;
+                toRun.clear();
+                view = started.view();
+                trace.add(new TraceEntry(now, started.fact(), started.recorded()));
+                result = started;
+            }
             result.appended().stream()
                   .filter(ActivityScheduled.class::isInstance)
                   .map(ActivityScheduled.class::cast)

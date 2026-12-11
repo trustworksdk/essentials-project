@@ -40,4 +40,22 @@ public interface HistoryStore {
      * @throws ConcurrentHistoryAppendException when the history has grown since it was loaded
      */
     void append(WorkflowName type, WorkflowId id, int expectedSize, List<HistoryEvent> events);
+
+    /**
+     * The store of one stream generation (phase 8, decision G3): its {@code load} and {@code append} address
+     * generation {@code generation} of the instance ({@code <workflowId>~<n>} in the event log). Generation 0 is this
+     * store itself.
+     *
+     * @throws UnsupportedOperationException for {@code generation > 0} when the store has no generations
+     * @throws IllegalArgumentException      for a negative generation
+     */
+    default HistoryStore generation(int generation) {
+        if (generation < 0) {
+            throw new IllegalArgumentException("Generation " + generation + " is negative");
+        }
+        if (generation == 0) {
+            return this;
+        }
+        throw new UnsupportedOperationException(getClass().getName() + " has no stream generations");
+    }
 }

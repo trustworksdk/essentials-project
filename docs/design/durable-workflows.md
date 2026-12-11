@@ -687,7 +687,8 @@ bounded:
 - **A hard limit.** `maxHistoryEvents` (default 10 000) fails a transition that would exceed it, with a message that
   points to `continueAsNew`.
 - **`continueAsNew(input)`.** This effect completes the instance and starts a fresh one of the same id with a new
-  stream generation. It is for workflows that loop forever (a subscription renewal, a polling process).
+  stream generation, in the same transaction (phase 8, G98-G104). It is for workflows that loop forever (a
+  subscription renewal, a polling process).
 
 ## Shadow run (dry-run)
 
@@ -1012,6 +1013,13 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G95 | The instances view and snapshots | Unchanged for now: the view still reads each touched instance's history prefix (G60). Moving it to snapshots waits for the phase 11 performance gate |
 | G96 | Design open question 2, where the DSL's journal lives | Rebuilt from the history on each transition, plus snapshots; the numbers are under *Open questions* |
 | G97 | Checking that snapshots do not change behaviour | `ShadowRun.snapshotEvery(n)` runs every transition from a snapshot read back from JSON plus the tail. The equivalence tests run E1 (`ReconciliationImportShadowTest`), E2 (`TradingShadowTest`, through a wrapper that turns `snapshotState` on) and a 64-step DSL flow with a timer and a signal (`HistorySnapshotsTest`) at many intervals and compare outcome and trace with the run from the full history; a unit test also compares the appended entries and the view of single transitions at several snapshot points |
+| G98 | How `continueAsNew` runs (phase 8 B) | `Effect.ContinueAsNew(input)` and `throw ctx.continueAsNew(input)` are terminal like `Complete`: an effect after them in the same list diverges. In one transaction (the transition's savepoint) the engine appends `WorkflowContinuedAsNew(input, n+1)` to generation n, appends `WorkflowStarted` with the new input to stream `<id>~<n+1>`, moves the `wf_instance_heads` row to n+1, runs the new generation's first `decide` and enqueues its effects with generation n+1. A crash anywhere before the commit leaves generation n as it was (`ContinueAsNewIT`). `TransitionLoop.generation(int)` and `HistoryStore.generation(int)` address one generation; the in-memory store and the shadow run support generations too, and a shadow run follows a continue |
+| G99 | The old generation's leftovers | Abandoned, not cancelled entry by entry: no `TimerCancelled` or step closing is appended, because the generation is closed (`COMPLETED` in its own view) and never read again. Its queue messages (activity runs, deadlines, timers, resumes) carry generation n and are acknowledged and ignored on delivery; an activity attempt still running finishes and its result is ignored the same way. Its lease rows and its snapshot rows (every generation before n+1) are deleted in the continue's transaction. Effects before `ContinueAsNew` in the same decide are recorded in generation n but never run |
+| G100 | The new generation's version, business key and first decide | The version generation n ran when it continued (after any upgrade), not the latest registered one: moving to another version stays an explicit upgrade. The business key is carried over. A first `decide` of the new generation that asks for `ContinueAsNew` again is refused (`IllegalStateException`, the whole transition rolls back): it would continue forever without doing anything |
+| G101 | `start` with the same id after a continue | Idempotent against the current generation's `WorkflowStarted`, as the head row names it: the same input (and business key) returns the type, another input, the original generation 0 input included, is refused with a message naming the generation. `signal`, `cancel`, `terminate`, `status`, `upgrade`, `completeActivity` and `failActivity` read the head row and address the current generation |
+| G102 | The instances view across generations | Unchanged machinery from G59-G61: the view parses `<id>~<n>`, keeps one row per type and id, and upserts only from a newer generation or the same generation with at least the stored `history_size`, so a late page of an old generation never overwrites the newer row |
+| G103 | Meters for a continue | The transition that continues is counted once with outcome `continued` (`MicrometerWorkflowMeters.TRANSITION_CONTINUED`) |
+| G104 | `maxHistoryEvents` and generations | Per generation, as G94; its message names `ctx.continueAsNew(input)` and `Effect.ContinueAsNew(input)`. The continue's own two entries count against the closing generation's limit, so a workflow must continue before it reaches the limit |
 
 ## Later
 

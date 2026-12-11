@@ -93,7 +93,8 @@ public final class TransitionLimits {
             throw new WorkflowLimitExceededException("maxHistoryEvents",
                                                      "A transition of workflow " + type + "/" + id + " would grow its history from " + size + " to " +
                                                      ((long) size + added) + " entries, above maxHistoryEvents (" + maxHistoryEvents + "). A workflow " +
-                                                     "that runs for many rounds (a renewal, a polling loop) should end each round with continueAsNew(input), " +
+                                                     "that runs for many rounds (a renewal, a polling loop) should end each round with continueAsNew (ctx.continueAsNew(input) in the " +
+                                                     "step DSL, Effect.ContinueAsNew(input) from decide), " +
                                                      "which starts the instance again with a fresh history under a new generation");
         }
     }

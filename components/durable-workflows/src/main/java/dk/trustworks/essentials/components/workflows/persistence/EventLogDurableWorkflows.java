@@ -316,6 +316,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     /**
      * {@code start} is idempotent by id and input (decision G3): the head row is inserted, and when it already exists
      * the recorded input is compared as JSON (G4) with the given one, and a given business key with the recorded one.
+     * After a {@code continueAsNew} the recorded input is the current generation's (G101).
      */
     private WorkflowType startTransition(WorkflowType type, WorkflowId id, Object input, StartOptions options) {
         requireNonNull(id, "No id provided");
@@ -329,8 +330,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     throw new IllegalStateException("Workflow " + type.name() + "/" + id + " has a head row but no history");
                 }
                 if (!RequestEquality.json(WorkflowJson.mapper()).equal(started.input(), input)) {
-                    throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with a different input: " +
-                                                    started.input() + ", not " + input);
+                    throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with a different input" +
+                                                    (tx.generation > 0 ? " (its current generation " + tx.generation + " continued as new with it)" : "") +
+                                                    ": " + started.input() + ", not " + input);
                 }
                 if (options.businessKey() != null && !options.businessKey().equals(started.businessKey())) {
                     throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with business key " +
@@ -338,7 +340,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 }
                 return started.type();
             }
-            var result = loop.transition(definition, id, new Fact.Started(input), tx.at, tx.history, options.businessKey());
+            var result = tx.loop.transition(definition, id, new Fact.Started(input), tx.at, tx.history, options.businessKey());
             tx.appended(result);
             return type;
         }));
@@ -371,7 +373,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         requireNonNull(id, "No id provided");
         inUnitOfWork(() -> transition(type, id, false, Optional.empty(), tx -> {
             requireExisting(type, id, tx);
-            loop.terminate(type, id, reason, tx.at, tx.history);
+            tx.loop.terminate(type, id, reason, tx.at, tx.history);
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
             if (tx.view.hasClaimedAttempts()) {
                 ActivityLeases.deleteInstance(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id);
@@ -393,7 +395,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             var upgrade = registry.upgrade(from, toVersion)
                                   .orElseThrow(() -> new WorkflowUpgradeRefusedException("Upgrade of workflow " + type + "/" + id + " refused: no upgrade from version " +
                                                                                          from.version() + " to " + toVersion + " is registered", false));
-            tx.appended(loop.upgrade(to, upgrade, id, tx.at, tx.history));
+            tx.appended(tx.loop.upgrade(to, upgrade, id, tx.at, tx.history));
             // no attempt runs (the upgrade refuses then), so a lease row left by a failed attempt only carries its
             // checkpoint: it follows a renamed step and goes with a dropped one
             ActivityLeases.carryOver(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id, tx.generation, upgrade.stepIds());
@@ -447,7 +449,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             if (generation.isEmpty()) {
                 return Optional.empty();
             }
-            return HistoryView.of(historyStore.load(type, id)).toStatus(id, generation.get());
+            return HistoryView.of(historyStore.generation(generation.get()).load(type, id)).toStatus(id, generation.get());
         });
     }
 
@@ -637,7 +639,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             }
             seams.reached(TransitionSeams.Point.ACTIVITY_EXECUTED);
             if (failure == null) {
-                tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), result), tx.at, tx.history));
+                tx.appended(tx.loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), result), tx.at, tx.history));
                 tx.attempt(name, scheduled, MicrometerWorkflowMeters.ATTEMPT_COMPLETED);
                 return;
             }
@@ -671,7 +673,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var recordedFailure = failure;
         CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
             if (recordedFailure == null) {
-                tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), outcome.result()), tx.at, tx.history));
+                tx.appended(tx.loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), outcome.result()), tx.at, tx.history));
                 tx.attempt(name, scheduled, MicrometerWorkflowMeters.ATTEMPT_COMPLETED);
                 return;
             }
@@ -701,7 +703,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             var leaseUntil = tx.at.plus(async ? options.startToCloseTimeout() : options.leaseDuration());
             var started = new ActivityStarted(run.stepId(), run.attempt(), workerId, leaseUntil, tx.at);
             limits.checkHistorySize(name, run.workflowId(), tx.history.size(), 1);
-            CausationContext.where(tx.eventIdOf(scheduled)).run(() -> historyStore.append(name, run.workflowId(), tx.history.size(), List.of(started)));
+            CausationContext.where(tx.eventIdOf(scheduled)).run(() -> tx.store.append(name, run.workflowId(), tx.history.size(), List.of(started)));
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
             var key = new ActivityLeases.Key(name, run.workflowId(), tx.generation, run.stepId());
             var checkpoint = ActivityLeases.claim(unitOfWorkFactory.getRequiredUnitOfWork().handle(), key, run.attempt(), workerId, leaseUntil);
@@ -814,14 +816,14 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var view = tx.view;
         var definition = definitionOf(name, id, view);
         if (view.isStopped() || !view.isOpen(step)) {
-            tx.appended(loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
+            tx.appended(tx.loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
             return;
         }
         var stale = ActivityAttempts.staleAttempt(view, step, attempt);
         if (stale.isPresent()) {
             log.debug("Ignoring the outcome of {}/{} step '{}': {}", name, id, step, stale.get());
             limits.checkHistorySize(name, id, tx.history.size(), 1);
-            historyStore.append(name, id, tx.history.size(), List.of(new FactIgnored(outcome.fact(), stale.get(), tx.at)));
+            tx.store.append(name, id, tx.history.size(), List.of(new FactIgnored(outcome.fact(), stale.get(), tx.at)));
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
             tx.outcome = MicrometerWorkflowMeters.TRANSITION_IGNORED;
             return;
@@ -832,7 +834,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 recordAttemptFailure(name, id, tx, definition, scheduled, attempt, failed.failure(), outcome.nonRetryable(),
                                      new ActivityLeases.Key(name, id, tx.generation, step), pendingCheckpoint, false);
             } else {
-                tx.appended(loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
+                tx.appended(tx.loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
                 tx.attempt(name, scheduled, MicrometerWorkflowMeters.ATTEMPT_COMPLETED);
             }
         });
@@ -849,14 +851,14 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var retry = scheduled.options().retry();
         if (nonRetryable || attempt >= retry.maxAttempts()) {
             // the lease row goes with the closed step, in transition()
-            tx.appended(loop.transition(definition, id, new Fact.ActivityFailed(scheduled.step(), failure), tx.at, tx.history));
+            tx.appended(tx.loop.transition(definition, id, new Fact.ActivityFailed(scheduled.step(), failure), tx.at, tx.history));
             tx.attempt(name, scheduled, timedOut ? MicrometerWorkflowMeters.ATTEMPT_TIMED_OUT : MicrometerWorkflowMeters.ATTEMPT_FAILED);
             return;
         }
         var delay = backoff(retry, attempt);
         var attemptFailed = new ActivityAttemptFailed(scheduled.step(), attempt, failure, tx.at.plus(delay), tx.at);
         limits.checkHistorySize(name, id, tx.history.size(), 1);
-        historyStore.append(name, id, tx.history.size(), List.of(attemptFailed));
+        tx.store.append(name, id, tx.history.size(), List.of(attemptFailed));
         seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
         tx.outcome = MicrometerWorkflowMeters.TRANSITION_APPLIED;
         tx.attempt(name, scheduled, timedOut ? MicrometerWorkflowMeters.ATTEMPT_TIMED_OUT : MicrometerWorkflowMeters.ATTEMPT_RETRIED);
@@ -935,7 +937,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             var definition = definitionOf(name, fire.workflowId(), view);
             var startedEntry = tx.lastEntry(e -> e instanceof TimerStarted s && s.timer().equals(fire.timerId()));
             return CausationContext.where(startedEntry).call(() -> {
-                tx.appended(loop.transition(definition, fire.workflowId(), new Fact.TimerFired(fire.timerId()), tx.at, tx.history));
+                tx.appended(tx.loop.transition(definition, fire.workflowId(), new Fact.TimerFired(fire.timerId()), tx.at, tx.history));
                 return null;
             });
         });
@@ -950,7 +952,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             if (!tx.ignored && tx.view.status() == WorkflowInstanceStatus.DIVERGED) {
                 // G72: decide runs again for the fact that diverged; still diverging leaves the instance as it is
                 try {
-                    tx.appended(loop.resumeDiverged(definitionOf(name, resume.workflowId(), tx.view), resume.workflowId(), "resumed", tx.at, tx.history));
+                    tx.appended(tx.loop.resumeDiverged(definitionOf(name, resume.workflowId(), tx.view), resume.workflowId(), "resumed", tx.at, tx.history));
                 } catch (WorkflowUpgradeRefusedException e) {
                     log.warn("{}", e.getMessage());
                     tx.ignored = true;
@@ -985,7 +987,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 throw new IllegalStateException("Workflow " + type + "/" + id + " is " + tx.view.status() + "; " +
                                                 fact.getClass().getSimpleName() + " refused");
             }
-            tx.appended(loop.transition(definitionOf(type, id, tx.view), id, fact, tx.at, tx.history));
+            tx.appended(tx.loop.transition(definitionOf(type, id, tx.view), id, fact, tx.at, tx.history));
             return null;
         }));
     }
@@ -1013,6 +1015,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                   .bind("id", id.toString())
                                                   .execute() == 1;
                 tx.generation = readGeneration(type, id, true).orElse(-1);
+                tx.loop = loop.generation(Math.max(tx.generation, 0));
+                tx.store = historyStore.generation(Math.max(tx.generation, 0));
                 seams.reached(TransitionSeams.Point.HEAD_LOCKED);
                 if (expectedGeneration.isPresent() && expectedGeneration.get() != tx.generation) {
                     log.debug("Ignoring a message for generation {} of {}/{}: the current generation is {}", expectedGeneration.get(), type, id, tx.generation);
@@ -1033,7 +1037,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                     ", which is not registered in this deployment; the message waits for redelivery");
                 }
                 var result = body.apply(tx);
-                if (tx.result != null) {
+                if (tx.result != null && TransitionLoop.continuedAsNew(tx.result).isPresent()) {
+                    continueAsNew(type, id, tx);
+                } else if (tx.result != null) {
                     snapshotIfDue(type, id, tx);
                     seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
                     dropLeases(type, id, tx);
@@ -1060,6 +1066,42 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
+     * Phase 8 (decisions G3, G9, G98-G100): the transition appended {@code WorkflowContinuedAsNew} to generation n; in
+     * the same savepoint, the old generation's snapshot rows and leases are deleted, the head row moves to n+1, and
+     * generation n+1 starts (stream {@code <id>~<n+1>}, {@code WorkflowStarted} with the new input, the same version
+     * and business key) with its first {@code decide}, whose effects are enqueued for n+1. The old generation's open
+     * steps and pending timers are abandoned: their queue messages carry generation n and are acknowledged and ignored
+     * on delivery.
+     */
+    private void continueAsNew(WorkflowName type, WorkflowId id, Tx tx) {
+        var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
+        var closedView = tx.result.view();
+        var definition = definitionOf(type, id, closedView);
+        var next = new Tx();
+        next.at = tx.at;
+        next.generation = tx.generation + 1;
+        next.loop = loop.generation(next.generation);
+        next.store = historyStore.generation(next.generation);
+        next.entries = List.of();
+        next.history = List.of();
+        next.view = HistoryView.of(List.of());
+        next.appended(tx.loop.continueAsNew(definition, id, tx.result, closedView.businessKey().orElse(null)));
+        seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+        WorkflowSnapshots.deleteBefore(handle, type, id, next.generation);
+        dropLeases(type, id, tx);
+        handle.createUpdate("UPDATE " + DurableWorkflowsSchemaContributor.INSTANCE_HEADS_TABLE +
+                                    " SET generation = :generation WHERE type_name = :type AND workflow_id = :id")
+              .bind("generation", next.generation)
+              .bind("type", type.toString())
+              .bind("id", id.toString())
+              .execute();
+        enqueueEffects(type, id, next);
+        seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
+        tx.continued = true;
+        log.debug("Workflow {}/{} continued as new: generation {} closed, generation {} started", type, id, tx.generation, next.generation);
+    }
+
+    /**
      * Hands a transition's counts to the unit of work, which records them once it commits: a transition rolled back
      * with its unit of work is not counted as applied. Its outcome is taken from what it appended.
      */
@@ -1067,7 +1109,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         if (metrics == WorkflowMetrics.NONE) {
             return;
         }
-        var outcome = tx.result != null
+        var outcome = tx.continued ? MicrometerWorkflowMeters.TRANSITION_CONTINUED
+                      : tx.result != null
                       ? tx.result.ignored() ? MicrometerWorkflowMeters.TRANSITION_IGNORED
                                             : tx.result.appended().stream().anyMatch(e -> e instanceof HistoryEvent.WorkflowDiverged)
                                               ? MicrometerWorkflowMeters.TRANSITION_DIVERGED : MicrometerWorkflowMeters.TRANSITION_APPLIED
@@ -1123,13 +1166,14 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             var row = WorkflowSnapshots.load(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id, tx.generation);
             var snapshot = row.flatMap(r -> WorkflowSnapshots.decode(r.format(), r.size(), r.view(), r.state()));
             if (snapshot.isPresent()) {
-                var fromLast = historyStore.loadEntriesFrom(type, id, snapshot.get().size() - 1);
+                var fromLast = tx.store.loadEntriesFrom(type, id, snapshot.get().size() - 1);
                 var lastAt = snapshot.get().view().lastAt();
                 if (!fromLast.isEmpty() && Objects.equals(fromLast.getFirst().event().at(), lastAt)) {
                     var tail = fromLast.subList(1, fromLast.size());
                     tx.entries = new ArrayList<>(tail);
                     tx.entriesOffset = snapshot.get().size();
-                    tx.loadAllEntries = () -> historyStore.loadEntries(type, id);
+                    var store = tx.store;
+                    tx.loadAllEntries = () -> store.loadEntries(type, id);
                     tx.history = new SnapshottedHistory(snapshot.get(), tail.stream().map(EventLogHistoryStore.Entry::event).toList(), tx::materialize);
                     tx.snapshotSize = snapshot.get().size();
                     metrics.snapshotLoaded(type, true);
@@ -1142,7 +1186,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 metrics.snapshotLoaded(type, false);
             }
         }
-        tx.entries = historyStore.loadEntries(type, id);
+        tx.entries = tx.store.loadEntries(type, id);
         tx.history = tx.entries.stream().map(EventLogHistoryStore.Entry::event).toList();
     }
 
@@ -1281,6 +1325,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         boolean                          inserted;
         boolean                          ignored;
         int                              generation;
+        /** The loop and the store of {@link #generation} (0 while the instance does not exist) */
+        TransitionLoop                   loop;
+        EventLogHistoryStore             store;
+        /** The transition closed its generation and started the next (phase 8) */
+        boolean                          continued;
         /** The history entries from position {@link #entriesOffset} on: all of them, or a snapshot's tail */
         List<EventLogHistoryStore.Entry> entries;
         int                              entriesOffset;

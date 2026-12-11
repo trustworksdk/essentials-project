@@ -172,7 +172,7 @@ public sealed interface HistoryEvent {
 
     /**
      * This generation ended with {@code ContinueAsNew}; generation {@code nextGeneration} starts with {@code input}
-     * (decisions G3, G9). Written from phase 8; until then {@code ContinueAsNew} diverges.
+     * (decisions G3, G9, phase 8). The last entry of its generation, written in the transaction that starts the next.
      */
     record WorkflowContinuedAsNew(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input, int nextGeneration, Instant at) implements HistoryEvent {
     }

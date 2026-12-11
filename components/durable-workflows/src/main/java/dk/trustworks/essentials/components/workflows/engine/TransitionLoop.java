@@ -38,8 +38,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  *     <li>Check the effects against the history: a {@code ScheduleActivity} for a step id already scheduled is dropped
  *     when the request is equal ({@link RequestEquality}) and a divergence when it differs; a request no activity
  *     handles is a divergence (G5); an effect after {@code Complete} or {@code Fail} in the same list is a divergence;
- *     {@code ContinueAsNew} is a divergence until phase 8 builds it. A divergence records the fact and
- *     {@link WorkflowDiverged} only: none of the transition's effects.</li>
+ *     {@code ContinueAsNew} is terminal like {@code Complete} and records {@link WorkflowContinuedAsNew} with the next
+ *     generation (phase 8). A divergence records the fact and {@link WorkflowDiverged} only: none of the transition's
+ *     effects.</li>
  *     <li>Append the fact and the effects in one {@link HistoryStore#append}.</li>
  * </ol>
  * Timers: a {@code StartTimer} for a timer that is already pending is dropped and the timer keeps its due time (a
@@ -53,6 +54,10 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * An exception from {@code initialState}, {@code evolve} or {@code decide} propagates and nothing is appended; so does a
  * {@link WorkflowLimitExceededException} from the {@link TransitionLimits} (none for {@link #inMemory()}).
  * A {@link ConcurrentHistoryAppendException} is not retried here; the persistent engine retries (phase 3).
+ * <p>
+ * Generations (phase 8, decision G3): a loop reads and writes one stream generation of an instance, 0 unless
+ * {@link #generation(int)} chose another. A transition that appends {@link WorkflowContinuedAsNew} closes its
+ * generation; {@link #continueAsNew} then starts the next one with the new input in the caller's unit of work.
  */
 public final class TransitionLoop {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TransitionLoop.class);
@@ -62,6 +67,7 @@ public final class TransitionLoop {
     private final RequestEquality         requestEquality;
     private final DeterminismVerification determinism;
     private final TransitionLimits        limits;
+    private final int                     generation;
 
     /**
      * A loop that does not run the double run ({@link DeterminismVerification#off()}), the production default.
@@ -82,11 +88,77 @@ public final class TransitionLoop {
      */
     public TransitionLoop(HistoryStore store, ActivityTypeResolver activityTypes, RequestEquality requestEquality,
                           DeterminismVerification determinism, TransitionLimits limits) {
+        this(store, activityTypes, requestEquality, determinism, limits, 0);
+    }
+
+    private TransitionLoop(HistoryStore store, ActivityTypeResolver activityTypes, RequestEquality requestEquality,
+                           DeterminismVerification determinism, TransitionLimits limits, int generation) {
         this.limits = requireNonNull(limits, "No limits provided");
         this.store = requireNonNull(store, "No store provided");
         this.activityTypes = requireNonNull(activityTypes, "No activityTypes provided");
         this.requestEquality = requireNonNull(requestEquality, "No requestEquality provided");
         this.determinism = requireNonNull(determinism, "No determinism provided");
+        this.generation = generation;
+    }
+
+    /**
+     * The same loop over stream generation {@code generation} of every instance (phase 8, decision G3): its
+     * {@link #store()} is this loop's store's {@link HistoryStore#generation(int)}, which counts from the instance's
+     * first generation whatever generation the store addresses.
+     *
+     * @throws UnsupportedOperationException when the store has no generations
+     */
+    public TransitionLoop generation(int generation) {
+        return generation == this.generation
+               ? this
+               : new TransitionLoop(store.generation(generation), activityTypes, requestEquality, determinism, limits, generation);
+    }
+
+    /**
+     * @return the stream generation this loop reads and writes; 0 unless {@link #generation(int)} chose another
+     */
+    public int generation() {
+        return generation;
+    }
+
+    /**
+     * Starts the next generation after {@code closed} appended {@link WorkflowContinuedAsNew} (phase 8, decisions G3,
+     * G9): a {@link Fact.Started} transition with the continue's input on generation
+     * {@link WorkflowContinuedAsNew#nextGeneration()}, under the same definition (so the same version) and the business
+     * key of the closed generation. The new generation's first {@code decide} runs here; when it asks for
+     * {@code ContinueAsNew} again the generation is refused, because the instance would continue forever without
+     * doing anything.
+     *
+     * @param closed      the transition of this loop's generation that appended {@link WorkflowContinuedAsNew}
+     * @param businessKey the closed generation's business key, or {@code null}
+     * @return the first transition of the next generation
+     * @throws IllegalArgumentException when {@code closed} did not continue as new
+     * @throws IllegalStateException    when the next generation already has a history, or its first decide continues
+     *                                  as new again
+     */
+    public <STATE> TransitionResult<STATE> continueAsNew(WorkflowDefinition<?, STATE> definition, WorkflowId id, TransitionResult<?> closed, String businessKey) {
+        requireNonNull(definition, "No definition provided");
+        requireNonNull(id, "No id provided");
+        var continued = continuedAsNew(requireNonNull(closed, "No closed transition provided"))
+                .orElseThrow(() -> new IllegalArgumentException("The transition of " + definition.type() + "/" + id + " did not continue as new"));
+        var next = generation(continued.nextGeneration());
+        var type = definition.type().name();
+        var started = next.transition(definition, id, new Fact.Started(continued.input()), continued.at(), next.store.load(type, id), businessKey);
+        if (continuedAsNew(started).isPresent()) {
+            throw new IllegalStateException("Workflow " + definition.type() + "/" + id + " asked for ContinueAsNew again in the first decide of generation " +
+                                            continued.nextGeneration() + "; a generation must do something before it continues as new");
+        }
+        return started;
+    }
+
+    /**
+     * @return the {@link WorkflowContinuedAsNew} {@code result} appended, if it continued as new
+     */
+    public static Optional<WorkflowContinuedAsNew> continuedAsNew(TransitionResult<?> result) {
+        requireNonNull(result, "No result provided");
+        return result.appended().isEmpty() || !(result.appended().getLast() instanceof WorkflowContinuedAsNew continued)
+               ? Optional.empty()
+               : Optional.of(continued);
     }
 
     /**
@@ -302,7 +374,7 @@ public final class TransitionLoop {
         if (merged != null) {
             throw new WorkflowUpgradeRefusedException(where + merged, false);
         }
-        var replay = UpgradeReplay.replay(to, id, mapped, activityTypes, requestEquality, diverged);
+        var replay = UpgradeReplay.replay(to, id, mapped, activityTypes, requestEquality, diverged, generation);
         if (replay.refusal() != null) {
             throw new WorkflowUpgradeRefusedException(where + "the history does not replay through version " + to.type().version() + ": " + replay.refusal(), false);
         }
@@ -335,7 +407,7 @@ public final class TransitionLoop {
             throw new IllegalArgumentException("Workflow " + name + "/" + id + " runs version " + view.type().orElseThrow().version() +
                                                ", not the given definition's version " + definition.type().version());
         }
-        var replay = UpgradeReplay.replay(definition, id, UpgradedHistory.map(history), activityTypes, requestEquality, true);
+        var replay = UpgradeReplay.replay(definition, id, UpgradedHistory.map(history), activityTypes, requestEquality, true, generation);
         if (replay.refusal() != null) {
             throw new WorkflowUpgradeRefusedException("Resume of diverged workflow " + name + "/" + id + " refused, it still diverges: " + replay.refusal(), false);
         }
@@ -545,8 +617,11 @@ public final class TransitionLoop {
                     terminal = effect;
                     event = new WorkflowFailed(fail.reason(), at);
                 }
-                case Effect.ContinueAsNew ignored -> {
-                    return diverged("ContinueAsNew is not supported before phase 8 (history length)");
+                case Effect.ContinueAsNew continueAsNew -> {
+                    terminal = effect;
+                    requireNonNull(continueAsNew.input(), "ContinueAsNew has no input");
+                    limits.checkPayload("input", type, id, continueAsNew.input());
+                    event = new WorkflowContinuedAsNew(continueAsNew.input(), generation + 1, at);
                 }
             }
             working.apply(event);

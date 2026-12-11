@@ -42,7 +42,7 @@ import java.util.*;
  *     reaches for the first time after the cancel is not scheduled. A cancel that arrives while the run is already
  *     compensating a failure changes nothing but the reason: "&lt;failure reason&gt; (cancel requested:
  *     &lt;reason&gt;)"</li>
- *     <li>{@code throw ctx.continueAsNew(input)}: {@code ContinueAsNew} (refused as a divergence until phase 8)</li>
+ *     <li>{@code throw ctx.continueAsNew(input)}: {@code ContinueAsNew}: this generation ends and the next starts {@code run} again with {@code input} (phase 8)</li>
  *     <li>any other exception: the transition fails and nothing is recorded</li>
  *     <li>the run swallowed the engine's {@link StepSuspension}: the transition fails with
  *     {@link SuspensionSwallowedException}</li>

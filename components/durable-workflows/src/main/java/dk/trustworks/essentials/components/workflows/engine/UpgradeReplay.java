@@ -47,9 +47,9 @@ final class UpgradeReplay {
     }
 
     static Result replay(WorkflowDefinition<?, ?> definition, WorkflowId id, List<HistoryEvent> mapped, ActivityTypeResolver activityTypes,
-                         RequestEquality equality, boolean diverged) {
-        var store = new InMemoryHistoryStore();
-        var loop = new TransitionLoop(store, activityTypes, equality);
+                         RequestEquality equality, boolean diverged, int generation) {
+        var loop = new TransitionLoop(new InMemoryHistoryStore(), activityTypes, equality).generation(generation);
+        var store = loop.store();
         var name = definition.type().name();
         var version = "version " + definition.type().version();
         var divergingFact = diverged ? lastDivergingFact(mapped) : -1;

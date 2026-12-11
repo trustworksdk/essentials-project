@@ -33,7 +33,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * The persistent {@link HistoryStore}: one event-log aggregate type {@code wf_<name>} per workflow type, one stream per
- * instance (aggregate id = the workflow id; generation {@code n > 0} will be {@code <workflowId>~<n>}, decision G3),
+ * instance generation (aggregate id = the workflow id for generation 0, {@code <workflowId>~<n>} for generation
+ * {@code n > 0}, decision G3; {@link #generation(int)} picks the generation),
  * one event per {@link HistoryEvent}, serialized with {@link WorkflowJson} under its stable {@link HistoryEventNames event
  * name} {@code wf.<RecordName>} (decision G32), never its class name.
  * <p>
@@ -48,6 +49,7 @@ public final class EventLogHistoryStore implements HistoryStore {
     public static final String AGGREGATE_TYPE_PREFIX = "wf_";
 
     private final ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore;
+    private final int                                                               generation;
 
     /**
      * One entry of a loaded history with the id of the event that stores it, for {@code CausationContext}.
@@ -56,7 +58,24 @@ public final class EventLogHistoryStore implements HistoryStore {
     }
 
     public EventLogHistoryStore(ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore) {
+        this(eventStore, 0);
+    }
+
+    private EventLogHistoryStore(ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore, int generation) {
         this.eventStore = requireNonNull(eventStore, "No eventStore provided");
+        this.generation = generation;
+    }
+
+    /**
+     * @return a store over the same event store that reads and writes stream generation {@code generation}
+     * ({@code <workflowId>~<generation>}, decision G3)
+     */
+    @Override
+    public EventLogHistoryStore generation(int generation) {
+        if (generation < 0) {
+            throw new IllegalArgumentException("Generation " + generation + " is negative");
+        }
+        return generation == this.generation ? this : new EventLogHistoryStore(eventStore, generation);
     }
 
     /**
@@ -85,7 +104,7 @@ public final class EventLogHistoryStore implements HistoryStore {
      * @return the instance's history with the event id of each entry; empty when the stream does not exist
      */
     public List<Entry> loadEntries(WorkflowName type, WorkflowId id) {
-        return loadEntries(type, streamId(id), LongRange.from(0));
+        return loadEntries(type, streamId(id, generation), LongRange.from(0));
     }
 
     /**
@@ -96,7 +115,7 @@ public final class EventLogHistoryStore implements HistoryStore {
      * @return the entries from position {@code fromOrder} (0-based) on; a snapshot's tail (phase 8)
      */
     public List<Entry> loadEntriesFrom(WorkflowName type, WorkflowId id, long fromOrder) {
-        return loadEntries(type, streamId(id), LongRange.from(fromOrder));
+        return loadEntries(type, streamId(id, generation), LongRange.from(fromOrder));
     }
 
     List<HistoryEvent> load(WorkflowName type, String streamId, long upToEventOrder) {
@@ -134,17 +153,19 @@ public final class EventLogHistoryStore implements HistoryStore {
             return;
         }
         try {
-            eventStore.appendToStream(aggregateType(type), streamId(id), Optional.of((long) expectedSize - 1), List.copyOf(events));
+            eventStore.appendToStream(aggregateType(type), streamId(id, generation), Optional.of((long) expectedSize - 1), List.copyOf(events));
         } catch (OptimisticAppendToStreamException e) {
-            throw new ConcurrentHistoryAppendException("History of " + type + "/" + id + " has grown past the " + expectedSize +
+            throw new ConcurrentHistoryAppendException("History of " + type + "/" + streamId(id, generation) + " has grown past the " + expectedSize +
                                                        " entries the transition was computed from", e);
         }
     }
 
     /**
-     * @return the stream's aggregate id; generation 0's, the workflow id itself (decision G3)
+     * @return the aggregate id of the instance's stream of generation {@code generation}: the workflow id itself for
+     * generation 0, {@code <workflowId>~<generation>} after it (decision G3; a workflow id holds no {@code ~}, G68)
      */
-    static String streamId(WorkflowId id) {
-        return requireNonNull(id, "No id provided").toString();
+    public static String streamId(WorkflowId id, int generation) {
+        requireNonNull(id, "No id provided");
+        return generation == 0 ? id.toString() : id + "~" + generation;
     }
 }

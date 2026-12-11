@@ -36,7 +36,14 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   (`HistoryView.of`, the loop's fold, `UpgradedHistory` id mapping) must stay on the snapshot. `Tx.entries` then holds
   only the tail from `Tx.entriesOffset`. Only definitions with `snapshotState()` true are snapshotted (every
   `StepWorkflow`). Equivalence: `ShadowRun.snapshotEvery(n)`; tests `HistorySnapshotsTest`, `HistorySnapshotsIT`.
-  Next: 8B `continueAsNew` with generations, 8C `shadow` from a live instance (design G90-G97).
+- Phase 8 part B (done): `continueAsNew` with stream generations (design G98-G104). A `TransitionLoop` and a
+  `HistoryStore` address one generation (`generation(int)`; generation n > 0 is stream `<workflowId>~<n>`,
+  `EventLogHistoryStore.streamId(id, n)`). In `EventLogDurableWorkflows.transition` every body must use `tx.loop` /
+  `tx.store` (bound to the head row's generation), never the generation 0 `loop` / `historyStore`. A transition whose
+  last appended entry is `WorkflowContinuedAsNew` goes through `continueAsNew(type, id, tx)` instead of the normal
+  tail (snapshot, leases, enqueue). `TransitionLoop.continueAsNew` starts the next generation and refuses a first
+  decide that continues again. Tests `ContinueAsNewIT`.
+  Next: 8C `shadow` from a live instance.
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).
