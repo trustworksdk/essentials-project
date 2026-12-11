@@ -89,6 +89,12 @@ class WorkflowRegistryTest {
         private final Clock clock = Clock.systemUTC();
     }
 
+    static final class ConfigValueFields extends Base {
+        private final BigDecimal threshold = new BigDecimal("1000.00");
+        private final LocalTime  cutOff    = LocalTime.of(17, 0);
+        private final ZoneId     zone      = ZoneId.of("Europe/Copenhagen");
+    }
+
     static final class InstantField extends Base {
         private final Instant at = Instant.EPOCH;
     }
@@ -153,6 +159,11 @@ class WorkflowRegistryTest {
     }
 
     // ------------------------------------------------------------------------------------------------ definitions
+
+    @Test
+    void config_like_value_fields_register() {
+        assertThatCode(() -> registry.register(new ConfigValueFields())).doesNotThrowAnyException();
+    }
 
     @Test
     void the_examples_register() {

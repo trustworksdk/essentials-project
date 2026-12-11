@@ -846,6 +846,23 @@ before the engine is built. Where an earlier section says otherwise, this sectio
 | G9 | `continueAsNew` was described but had no effect type | `Effect.ContinueAsNew(Object input)` |
 | G10 | How a failed step surfaces in the DSL | `ctx.step(...)` throws `StepFailedException` (carrying the `Failure`) when the history records `ActivityFailed` for that step. A `run` that catches it can take another path; one that does not fails the workflow and runs its compensations |
 
+## Settled in phase 1 (2026-12-11)
+
+Questions the in-memory transition loop and shadow runner had to answer. Each is implemented and tested.
+
+| # | Question | Settled |
+|---|---|---|
+| G11 | `StartTimer` for a timer that is already pending | Dropped: the timer keeps its first due time. A re-run computes durations from a later `at`, so a re-issued timer almost never has the same duration; treating that as a conflict would make every re-run diverge. A restart is `CancelTimer` then `StartTimer` |
+| G12 | An effect after `Complete` or `Fail` in the same `decide` list | A divergence, and none of the transition's effects are recorded. Effects before the terminal one are fine (`[schedule refund, Fail]`) |
+| G13 | A fact that no longer applies (a result for a step never scheduled or already closed, a timer that is not pending) | Recorded as ignored, never applied and never an error |
+| G14 | Shadow run: a timer and a scripted signal due at the same instant | The timer first. Activities scheduled by the transition that ends the instance are still resolved (strict mode still catches a missing stub), their results recorded as ignored |
+| G15 | Field types a definition may hold (layer 1) | The design's list plus boxed primitives, `BigDecimal`, `LocalTime` and `ZoneId`. `Instant`, `LocalDate` and `LocalDateTime` stay refused: a definition is built once at start-up, so such a field could hold the start-up time and differ between instances and restarts |
+| G16 | Static fields on a definition | Not checked at registration; left to the ArchUnit rule (layer 2) |
+| G17 | Activity lookup | By the exact request class. An activity registered for a supertype does not take subtype requests. Shadow stubs fall back to a supertype stub |
+| G18 | Activity type names | Unique, like request types: two activities may not share a `@WorkflowActivity` name |
+| G19 | Registering the same (type, version) twice | Refused, even for the same class: two instances of one class can hold different field values |
+| G20 | The engine's history records | Public, but not a JSON contract until phase 3 checks them against *Storage* and writes their golden documents |
+
 ## Later
 
 Built on the same machinery, out of scope now:

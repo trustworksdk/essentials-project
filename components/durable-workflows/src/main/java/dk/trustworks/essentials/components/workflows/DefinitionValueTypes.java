@@ -19,7 +19,10 @@ package dk.trustworks.essentials.components.workflows;
 import dk.trustworks.essentials.types.SingleValueType;
 
 import java.lang.reflect.*;
+import java.math.BigDecimal;
 import java.time.Duration;
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.*;
 
 /**
@@ -31,7 +34,11 @@ import java.util.*;
  */
 final class DefinitionValueTypes {
     private static final Set<Class<?>> SCALARS = Set.of(Boolean.class, Byte.class, Short.class, Integer.class, Long.class, Float.class, Double.class,
-                                                        Character.class, String.class, Duration.class);
+                                                        Character.class, String.class, Duration.class,
+                                                        // Config-like values that cannot capture "now". Instant, LocalDate and LocalDateTime stay
+                                                        // refused: a definition is built once at start-up, so such a field could hold the start-up
+                                                        // time and differ between instances and restarts.
+                                                        BigDecimal.class, LocalTime.class);
 
     private static final Set<Class<?>> COLLECTIONS = Set.of(List.class, Set.class, Collection.class, Map.class);
 
@@ -58,7 +65,7 @@ final class DefinitionValueTypes {
     }
 
     private static String checkClass(Class<?> c, Set<Class<?>> visiting) {
-        if (c.isPrimitive() || SCALARS.contains(c) || isEnum(c) || SingleValueType.class.isAssignableFrom(c)) {
+        if (c.isPrimitive() || SCALARS.contains(c) || isEnum(c) || SingleValueType.class.isAssignableFrom(c) || ZoneId.class.isAssignableFrom(c)) {
             return null;
         }
         if (c.isArray()) {
