@@ -80,6 +80,13 @@ Phases 1 and 2 are pure Java and can be reviewed together. From phase 3 on, each
 **Done when:** the module compiles, the examples compile against the API, and the six gaps are answered in the design
 document.
 
+**Status: done 2026-12-11.** The gaps are settled as G1-G10 in the design document (writing the API found four more:
+calls must name the workflow type, the transition timestamp needs a parameter, `continueAsNew` needs an effect, and a
+failed step needs an exception in the DSL). E1 and E2 live in the module's test sources until phase 5 (E1's own module)
+and phase 11 (the trading demo). Findings from writing them: a definition cannot hold a `BusinessCalendar`, so
+business-calendar instants go in the input (document it in phase 10); matching a timer in the Decider form
+(`timer.equals(TimerId.of("day-close"))`) is clumsy, so phase 1 adds a helper.
+
 ## Phase 1: core types and the in-memory transition loop
 
 - Implement the facts and effects as records, `WorkflowDefinition`, and an in-memory `TransitionLoop`:

@@ -112,11 +112,11 @@ public interface WorkflowDefinition<INPUT, STATE> {
 
     STATE initialState(INPUT input);
 
-    /** Fold a fact into the state. Pure. */
-    STATE evolve(STATE state, Fact fact);
+    /** Fold a fact into the state. Pure. {@code at} is the transition's timestamp (G8). */
+    STATE evolve(STATE state, Fact fact, Instant at);
 
     /** Given the state after a fact, what should happen next. Pure. */
-    List<Effect> decide(STATE state, Fact fact);
+    List<Effect> decide(STATE state, Fact fact, Instant at);
 }
 ```
 
@@ -150,7 +150,7 @@ public final class OrderFulfilment implements WorkflowDefinition<PlaceOrder, Ful
 
     public Fulfilment initialState(PlaceOrder input) { return Fulfilment.from(input); }
 
-    public Fulfilment evolve(Fulfilment s, Fact fact) {
+    public Fulfilment evolve(Fulfilment s, Fact fact, Instant at) {
         return switch (fact) {
             case ActivityCompleted(var step, StockReserved r) -> s.withReservation(r);
             case ActivityCompleted(var step, PaymentCaptured p) -> s.withPayment(p);
@@ -159,7 +159,7 @@ public final class OrderFulfilment implements WorkflowDefinition<PlaceOrder, Ful
         };
     }
 
-    public List<Effect> decide(Fulfilment s, Fact fact) {
+    public List<Effect> decide(Fulfilment s, Fact fact, Instant at) {
         return switch (fact) {
             case Started _                                       -> List.of(schedule("reserve", new ReserveStock(s.lines())));
             case ActivityCompleted(var step, StockReserved _)    -> List.of(schedule("charge", new CapturePayment(s.total())));
@@ -361,7 +361,8 @@ compensation is just more effects; the DSL bookkeeps it.
   type, so all versions of a type share one stream space.
 - **Event payloads are the engine's records** (`WorkflowStarted`, `ActivityScheduled`, `ActivityAttemptFailed`,
   `ActivityCompleted`, `ActivityFailed`, `TimerStarted`, `TimerFired`, `TimerCancelled`, `SignalReceived`,
-  `CancelRequested`, `WorkflowUpgraded`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowDiverged`). Application payloads inside them
+  `CancelRequested`, `WorkflowUpgraded`, `WorkflowCompleted`, `WorkflowFailed`, `WorkflowDiverged`, and, settled in
+  phase 0, `ActivityStarted`, `WorkflowTerminated` and `WorkflowContinuedAsNew`). Application payloads inside them
   (activity requests and results, signals, input, result) are stored as JSON through `EssentialsObjectMappers`. That
   makes them part of the JSON contract like any event payload, including the Jackson 3 constructor parameter
   name rule.
@@ -560,9 +561,9 @@ That is not a dry-run of the workflow. It is a step of the workflow, and it is c
 DurableWorkflows workflows = ...;
 
 workflows.start(OrderFulfilmentFlow.class, WorkflowId.of(order.id()), placeOrder);  // idempotent by id
-workflows.signal(WorkflowId.of(order.id()), new Packed(shipmentId));
-workflows.cancel(WorkflowId.of(order.id()), "customer cancelled");
-WorkflowStatus status = workflows.status(WorkflowId.of(order.id()));
+workflows.signal(OrderFulfilmentFlow.class, WorkflowId.of(order.id()), new Packed(shipmentId));   // the type is named (G7)
+workflows.cancel(OrderFulfilmentFlow.class, WorkflowId.of(order.id()), "customer cancelled");
+Optional<WorkflowStatus> status = workflows.status(OrderFulfilmentFlow.class, WorkflowId.of(order.id()));
 ```
 
 - Each call is a transition and joins the caller's unit of work when there is one, so starting a workflow commits or
@@ -826,6 +827,24 @@ tests and failure behaviour side by side. This is the teaching example and the K
    `evolve`, no unit of work) worth offering for `Decider`-based handlers?
 8. **Where E3 lives.** The webshop is on the `presentation` branch and the classic engine. E3 needs it on the event
    log, which means porting its processors first.
+
+## Settled in phase 0 (2026-12-11)
+
+Gaps found while writing the implementation plan and the API sketch. Each changes a public type, so each was settled
+before the engine is built. Where an earlier section says otherwise, this section wins.
+
+| # | Gap | Settled |
+|---|---|---|
+| G1 | The claim step appends `ActivityStarted`, which the *Storage* list did not name; the admin "terminate" had no event | `ActivityStarted` is a history event. Terminate appends `WorkflowTerminated(reason)`: it stops the instance at once, runs **no** compensation and cancels its timers. That is the difference from `cancel`, which compensates |
+| G2 | `ActivityResult.pending()` did not fit `Activity<REQ, RES>.execute` returning `RES` | A second interface, `AsyncActivity<REQ>`, whose `begin(request, ctx)` returns nothing. Its result arrives through `completeActivity(...)`. `Activity.execute` keeps returning the result, so the common case stays simple |
+| G3 | `continueAsNew` needs "a new stream generation", and an event-log stream is keyed by aggregate id only | Generation 0 is aggregate id `<workflowId>`, generation *n* is `<workflowId>~<n>`. A small `wf_instance_heads` table (`type_name`, `workflow_id`, `generation`; primary key on the first two), written in the same transaction as `start` and `continueAsNew`, is the single place that says which generation is current. Queue messages carry the generation, so a message for an old generation is acknowledged and ignored. `start`'s idempotency check reads the head row, not "no stream" |
+| G4 | "Equal request" for the re-issued-effect rule | Equal request type name and equal JSON, both as written by `EssentialsObjectMappers`. Never `equals()`: a request with a non-value field would make every replay diverge |
+| G5 | An activity type removed while instances still need it | Scheduling a request that has no registered activity is a **divergence** (the definition asks for something the deployment cannot do; the instance can be upgraded away from it). Running a `RunActivity` whose recorded activity type is not registered is an **engine-level failure**: the message goes through the queue's `RedeliveryPolicy` and, in the end, to the dead letters. Deploying the activity again and resurrecting the message resumes the instance |
+| G6 | Design open question 1, inline or queued signals | Inline only. A queued variant is added only if the performance gate (phase 11) shows the need |
+| G7 | A workflow id is unique only within its workflow type (one aggregate type per workflow type), but `signal(WorkflowId, …)`, `cancel` and `status` named no type. With the business key as the id (decision P2), one order id can be both an `OrderFulfilment` and an `OrderReturn` | Every call that addresses an existing instance names the workflow type: `signal(WorkflowName, WorkflowId, signal)`, with an overload taking the definition class. The admin API's paths carry the type too |
+| G8 | The core said "each fact carries the timestamp of its transition", but the `Fact` records had no timestamp | `evolve` and `decide` take the transition's timestamp as a third parameter, `Instant at`. The fact records stay small enough to deconstruct in a `switch` |
+| G9 | `continueAsNew` was described but had no effect type | `Effect.ContinueAsNew(Object input)` |
+| G10 | How a failed step surfaces in the DSL | `ctx.step(...)` throws `StepFailedException` (carrying the `Failure`) when the history records `ActivityFailed` for that step. A `run` that catches it can take another path; one that does not fails the workflow and runs its compensations |
 
 ## Later
 

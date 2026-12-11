@@ -1,0 +1,55 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.activity;
+
+import dk.trustworks.essentials.components.workflows.*;
+
+import java.util.Optional;
+
+/**
+ * What an activity attempt knows about itself.
+ */
+public interface ActivityContext {
+    WorkflowType workflowType();
+
+    WorkflowId workflowId();
+
+    StepId stepId();
+
+    /**
+     * The attempt number, starting at 1. It is the attempt's fencing token.
+     */
+    int attempt();
+
+    /**
+     * {@code <workflowId>:<stepId>}, the same on every attempt of the step.
+     */
+    String idempotencyKey();
+
+    /**
+     * Extends the attempt's lease and stores an optional progress checkpoint. Throttled: at most one write per
+     * heartbeat interval.
+     *
+     * @throws ActivityLeaseLostException when another attempt has started
+     */
+    void heartbeat(Object checkpoint);
+
+    /**
+     * The last checkpoint stored by an earlier attempt of this step, so a retried attempt can resume.
+     */
+    <T> Optional<T> lastCheckpoint(Class<T> checkpointType);
+}

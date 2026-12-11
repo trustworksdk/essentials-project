@@ -1,0 +1,49 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows;
+
+import java.time.Instant;
+import java.util.List;
+
+/**
+ * A workflow definition: a pure Decider whose commands are the {@link Fact}s the workflow observes.
+ * <p>
+ * Both methods must be pure. They receive time only as {@code at}, the timestamp of the transition, never through a
+ * clock call, and they must not call services, repositories or anything else with a side effect: side effects belong
+ * in activities. A definition may hold only final fields of value types (checked at registration).
+ *
+ * @param <INPUT> the input the workflow is started with
+ * @param <STATE> the state folded from the history
+ */
+public interface WorkflowDefinition<INPUT, STATE> {
+    /**
+     * @return the workflow type's name and the version this class implements
+     */
+    WorkflowType type();
+
+    STATE initialState(INPUT input);
+
+    /**
+     * Fold a fact into the state. Pure.
+     */
+    STATE evolve(STATE state, Fact fact, Instant at);
+
+    /**
+     * Given the state after a fact, what should happen next. Pure.
+     */
+    List<Effect> decide(STATE state, Fact fact, Instant at);
+}
