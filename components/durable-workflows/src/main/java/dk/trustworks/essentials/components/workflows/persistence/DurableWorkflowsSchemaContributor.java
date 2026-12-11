@@ -44,6 +44,7 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
     public static final String INSTANCE_HEADS_TABLE = "wf_instance_heads";
     public static final String ACTIVITY_LEASES_TABLE = "wf_activity_leases";
     public static final String INSTANCES_TABLE       = "wf_instances";
+    public static final String SNAPSHOTS_TABLE       = "wf_snapshots";
 
     @Override
     public String moduleId() {
@@ -99,6 +100,19 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
                                                        "    PRIMARY KEY (type_name, workflow_id)\n" +
                                                        ")")
                                    .describedAs("Durable workflows: the instances view, one row per workflow instance"),
+                       SchemaChange.repeatable("snapshots-table",
+                                               SNAPSHOTS_TABLE,
+                                               "CREATE TABLE IF NOT EXISTS " + SNAPSHOTS_TABLE + " (\n" +
+                                                       "    type_name    TEXT  NOT NULL,\n" +
+                                                       "    workflow_id  TEXT  NOT NULL,\n" +
+                                                       "    generation   INT   NOT NULL,\n" +
+                                                       "    format       INT   NOT NULL,\n" +
+                                                       "    history_size INT   NOT NULL,\n" +
+                                                       "    view         JSONB NOT NULL,\n" +
+                                                       "    state        JSONB NOT NULL,\n" +
+                                                       "    PRIMARY KEY (type_name, workflow_id, generation)\n" +
+                                                       ")")
+                                   .describedAs("Durable workflows: the latest history snapshot of each workflow instance generation, a cache of its folded state"),
                        SchemaChange.repeatable("instances-type-version-status-index",
                                                INSTANCES_TABLE + "_type_version_status",
                                                "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_type_version_status ON " + INSTANCES_TABLE +

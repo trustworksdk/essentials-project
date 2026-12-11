@@ -1,0 +1,251 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.persistence;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.dsl.*;
+import dk.trustworks.essentials.components.workflows.engine.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
+import dk.trustworks.essentials.components.workflows.shadow.*;
+import dk.trustworks.essentials.components.workflows.upgrade.StepIdMap;
+import org.junit.jupiter.api.Test;
+
+import java.time.*;
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.*;
+
+/**
+ * Phase 8: history snapshots and {@code maxHistoryEvents}, at unit level.
+ */
+class HistorySnapshotsTest {
+    static final Instant    START = Instant.parse("2026-12-11T08:00:00Z");
+    static final WorkflowId ID    = WorkflowId.of("long-1");
+
+    public record Work(int i) {
+    }
+
+    public record Go(String by) {
+    }
+
+    /** {@code n} sequential steps, with a sleep and a signal wait half way */
+    static final class LongFlow extends StepWorkflow<Integer, Integer> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("LongFlow", 1);
+        }
+
+        @Override
+        protected Integer run(Integer n, StepContext ctx) {
+            int sum = 0;
+            for (int i = 0; i < n; i++) {
+                if (i == n / 2) {
+                    ctx.sleep("nap", Duration.ofMinutes(5));
+                    var go = ctx.awaitSignal("go", Go.class, Duration.ofHours(1));
+                    sum += go.isPresent() ? 1000 : 0;
+                }
+                sum += ctx.step("s" + i, new Work(i), Integer.class);
+            }
+            return sum;
+        }
+    }
+
+    ShadowRun longRun(int steps) {
+        return ShadowRun.of(new LongFlow()).startingAt(START).input(steps)
+                        .stub(Work.class, w -> w.i() * 2)
+                        .signal(Duration.ofMinutes(20), new Go("ops"));
+    }
+
+    @Test
+    void a_long_dsl_flow_from_snapshots_gives_the_same_result_and_trace_as_from_the_full_history() {
+        var full = longRun(64).run();
+        assertThat(full.outcome()).isEqualTo(new ShadowOutcome.Completed(1000 + 63 * 64));
+        for (int every = 1; every <= 70; every += (every < 10 ? 1 : 7)) {
+            var snapshotted = longRun(64).snapshotEvery(every).run();
+            assertThat(snapshotted.outcome()).as("snapshot every %d", every).isEqualTo(full.outcome());
+            assertThat(snapshotted.trace()).as("snapshot every %d", every).isEqualTo(full.trace());
+        }
+    }
+
+    /** Runs {@code steps} steps of LongFlow through a loop and returns the loop; the instance then waits for step {@code s<steps-1>} */
+    static TransitionLoop runTo(int completed, int steps) {
+        var loop = TransitionLoop.inMemory();
+        var flow = new LongFlow();
+        var at = START;
+        loop.start(flow, ID, steps, at);
+        for (int i = 0; i < completed; i++) {
+            if (i == steps / 2) {
+                loop.transition(flow, ID, new Fact.TimerFired(TimerId.of("nap")), at = at.plusSeconds(300));
+                loop.transition(flow, ID, new Fact.SignalReceived(new Go("ops")), at = at.plusSeconds(1));
+            }
+            loop.transition(flow, ID, new Fact.ActivityCompleted(StepId.of("s" + i), i * 2), at = at.plusSeconds(1));
+        }
+        return loop;
+    }
+
+    static HistorySnapshot snapshotOf(TransitionLoop loop) {
+        var flow = new LongFlow();
+        var history = loop.store().load(flow.type().name(), ID);
+        var encoded = WorkflowSnapshots.encode(flow, HistoryView.of(history), loop.state(flow, ID).orElseThrow(), HistorySnapshot.upgradesIn(history, 0))
+                                       .orElseThrow();
+        return WorkflowSnapshots.decode(encoded).orElseThrow();
+    }
+
+    @Test
+    void the_snapshot_restores_the_view_and_the_journal_exactly() {
+        var loop = runTo(40, 64);
+        var history = loop.store().load(WorkflowName.of("LongFlow"), ID);
+        var snapshot = snapshotOf(loop);
+
+        assertThat(snapshot.size()).isEqualTo(history.size());
+        assertThat(HistoryView.restore(snapshot.view()).memento()).isEqualTo(HistoryView.of(history).memento());
+        var journal = (StepJournal) snapshot.state().get();
+        assertThat(journal.memento()).isEqualTo(((StepJournal) loop.state(new LongFlow(), ID).orElseThrow()).memento());
+        assertThat(snapshot.state().get()).as("a new copy per call").isNotSameAs(journal);
+    }
+
+    @Test
+    void a_transition_from_snapshot_and_tail_appends_what_one_from_the_full_history_appends_without_loading_the_prefix() {
+        var flow = new LongFlow();
+        for (int at : new int[]{1, 10, 31, 33, 50, 62}) {
+            var base = runTo(at, 64);
+            var snapshot = snapshotOf(base);
+            var tailLoop = runTo(at, 64);
+            for (int i = at; i < at + 2 && i < 64; i++) {
+                if (i == 32) {
+                    continue;
+                }
+                var fact = new Fact.ActivityCompleted(StepId.of("s" + i), i * 2);
+                var when = START.plusSeconds(10_000 + i);
+                var fullHistory = tailLoop.store().load(flow.type().name(), ID);
+                var snapshotted = new SnapshottedHistory(snapshot, fullHistory.subList(snapshot.size(), fullHistory.size()), () -> fullHistory);
+                var fromFull = base.transition(flow, ID, fact, when, base.store().load(flow.type().name(), ID));
+                var fromSnapshot = tailLoop.transition(flow, ID, fact, when, snapshotted);
+                assertThat(fromSnapshot.appended()).as("step %d", i).isEqualTo(fromFull.appended());
+                assertThat(fromSnapshot.recorded()).isEqualTo(fromFull.recorded());
+                assertThat(fromSnapshot.view().memento()).isEqualTo(fromFull.view().memento());
+                assertThat(snapshotted.isMaterialized()).as("the prefix was not loaded").isFalse();
+            }
+        }
+    }
+
+    @Test
+    void a_snapshot_that_cannot_be_read_is_ignored() {
+        var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(runTo(3, 8).store().load(WorkflowName.of("LongFlow"), ID)),
+                                               runTo(3, 8).state(new LongFlow(), ID).orElseThrow(), List.of()).orElseThrow();
+        assertThat(WorkflowSnapshots.decode(WorkflowSnapshots.FORMAT + 1, encoded.size(), encoded.view(), encoded.state())).as("old format").isEmpty();
+        assertThat(WorkflowSnapshots.decode(WorkflowSnapshots.FORMAT, encoded.size(), "{not json", encoded.state())).as("corrupt view").isEmpty();
+        assertThat(WorkflowSnapshots.decode(WorkflowSnapshots.FORMAT, encoded.size(), encoded.view(), "{\"state\":{\"com.acme.Gone\":{}}}")).as("unknown state class").isEmpty();
+        assertThat(WorkflowSnapshots.decode(WorkflowSnapshots.FORMAT, encoded.size() + 1, encoded.view(), encoded.state())).as("size mismatch").isEmpty();
+    }
+
+    @Test
+    void a_definition_that_does_not_opt_in_is_never_snapshotted() {
+        var view = HistoryView.of(runTo(3, 8).store().load(WorkflowName.of("LongFlow"), ID));
+        assertThat(WorkflowSnapshots.encode(new TestFlow(), view, new TestFlow.Input("x", 0, 1, false, false, null), List.of())).isEmpty();
+    }
+
+    @Test
+    void an_upgrade_in_the_tail_or_another_version_makes_the_loop_fold_the_full_history() {
+        var loop = runTo(5, 16);
+        var snapshot = snapshotOf(loop);
+        var full = new ArrayList<>(loop.store().load(WorkflowName.of("LongFlow"), ID));
+        var v1 = new LongFlow().type();
+        full.add(new WorkflowUpgraded(v1, WorkflowType.of("LongFlow", 2), StepIdMap.identity(), START.plusSeconds(99)));
+        var upgraded = new SnapshottedHistory(snapshot, full.subList(snapshot.size(), full.size()), () -> full);
+        assertThat(upgraded.usable()).isFalse();
+        assertThat(HistoryView.of(upgraded).memento()).isEqualTo(HistoryView.of(full).memento());
+        assertThat(upgraded.isMaterialized()).isTrue();
+
+        var unchanged = loop.store().load(WorkflowName.of("LongFlow"), ID);
+        var sameTail = new SnapshottedHistory(snapshot, List.of(), () -> unchanged);
+        assertThat(sameTail.usable()).isTrue();
+        assertThat((Object) UpgradedHistory.originalStep(sameTail, StepId.of("s4"))).isEqualTo(StepId.of("s4"));
+        assertThat(sameTail.isMaterialized()).isFalse();
+    }
+
+    @Test
+    void a_transition_past_max_history_events_fails_and_appends_nothing() {
+        var store = new InMemoryHistoryStore();
+        var loop = new TransitionLoop(store, ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals(), DeterminismVerification.off(),
+                                      TransitionLimits.of(1000, Integer.MAX_VALUE, 6, payload -> 0));
+        var flow = new LongFlow();
+        loop.start(flow, ID, 8, START);
+        loop.transition(flow, ID, new Fact.ActivityCompleted(StepId.of("s0"), 0), START.plusSeconds(1));
+        var size = store.load(flow.type().name(), ID).size();
+        assertThat(size).isEqualTo(4);
+        loop.transition(flow, ID, new Fact.ActivityCompleted(StepId.of("s1"), 2), START.plusSeconds(2));
+        assertThatThrownBy(() -> loop.transition(flow, ID, new Fact.ActivityCompleted(StepId.of("s2"), 4), START.plusSeconds(3)))
+                .isInstanceOf(WorkflowLimitExceededException.class)
+                .hasMessageContaining("maxHistoryEvents (6)")
+                .hasMessageContaining("continueAsNew");
+        assertThat(store.load(flow.type().name(), ID)).hasSize(6);
+        assertThat((Object) loop.terminate(flow.type().name(), ID, "too long", START.plusSeconds(4), store.load(flow.type().name(), ID)).status())
+                .as("a terminate is always allowed").isEqualTo(WorkflowInstanceStatus.TERMINATED);
+    }
+
+    /**
+     * Open question 2: a transition at step 60 of a 60-step DSL workflow, from the full history vs. from a snapshot
+     * plus a short tail. Each round reads the history from JSON (as the event store hands it back) and runs the
+     * transition; numbers are printed, not asserted.
+     */
+    @Test
+    void measure_a_transition_at_step_60_with_and_without_a_snapshot() {
+        var flow = new LongFlow();
+        var loop = runTo(59, 60);
+        var history = loop.store().load(flow.type().name(), ID);
+        var mapper = WorkflowJson.mapper();
+        var rows = history.stream().map(mapper::writeValueAsString).toList();
+        List<Class<? extends HistoryEvent>> classes = history.stream().<Class<? extends HistoryEvent>>map(HistoryEvent::getClass).toList();
+        var snapshotTaken = runTo(50, 60);
+        var snapshotHistory = snapshotTaken.store().load(flow.type().name(), ID);
+        var encoded = WorkflowSnapshots.encode(flow, HistoryView.of(snapshotHistory), snapshotTaken.state(flow, ID).orElseThrow(),
+                                               List.of()).orElseThrow();
+        var fact = new Fact.ActivityCompleted(StepId.of("s59"), 118);
+        long[] fullNanos = new long[2];
+        long[] snapNanos = new long[2];
+        int rounds = 400;
+        for (int round = 0; round < 2 * rounds; round++) {
+            var measured = round >= rounds ? 1 : 0;
+            var store = new InMemoryHistoryStore();
+            store.append(flow.type().name(), ID, 0, history);
+            var target = new TransitionLoop(store, ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals());
+            long t0 = System.nanoTime();
+            var loaded = new ArrayList<HistoryEvent>(rows.size());
+            for (int i = 0; i < rows.size(); i++) {
+                loaded.add((HistoryEvent) mapper.readValue(rows.get(i), classes.get(i)));
+            }
+            var fromFull = target.transition(flow, ID, fact, START.plusSeconds(99_999), loaded);
+            fullNanos[measured] += System.nanoTime() - t0;
+
+            var store2 = new InMemoryHistoryStore();
+            store2.append(flow.type().name(), ID, 0, history);
+            var target2 = new TransitionLoop(store2, ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals());
+            long t1 = System.nanoTime();
+            var snapshot = WorkflowSnapshots.decode(encoded).orElseThrow();
+            var tail = new ArrayList<HistoryEvent>();
+            for (int i = snapshot.size(); i < rows.size(); i++) {
+                tail.add((HistoryEvent) mapper.readValue(rows.get(i), classes.get(i)));
+            }
+            var fromSnapshot = target2.transition(flow, ID, fact, START.plusSeconds(99_999), new SnapshottedHistory(snapshot, tail, () -> history));
+            snapNanos[measured] += System.nanoTime() - t1;
+            assertThat(fromSnapshot.appended()).isEqualTo(fromFull.appended());
+        }
+        System.out.printf("Open question 2, transition at step 60 (%d history entries, snapshot at %d + tail %d): full fold %.1f us, snapshot + tail %.1f us (mean of %d)%n",
+                          history.size(), encoded.size(), history.size() - encoded.size(), fullNanos[1] / 1000.0 / rounds, snapNanos[1] / 1000.0 / rounds, rounds);
+    }
+}

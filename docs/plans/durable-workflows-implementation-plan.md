@@ -346,6 +346,19 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   snapshots. Record the numbers in the design document.
 - `workflows.shadow(workflowId)`: the live history loaded read-only, then continued in shadow.
 
+**Status (2026-12-11).** Split in three parts.
+
+- **8A, done:** snapshots and the history limit. `wf_snapshots` written every `snapshotEvery` entries (default 100)
+  in the transition's transaction, holding the engine's bookkeeping, the prefix's upgrades and the definition's state
+  (the DSL journal; other definitions opt in with `snapshotState()`); a transition loads the snapshot plus the tail and
+  falls back to the full history whenever the snapshot cannot be used. `maxHistoryEvents` (default 10 000). Open
+  question 2 measured and answered (design G96). `ShadowRun.snapshotEvery(n)` and equivalence tests over E1, E2 and a
+  64-step DSL flow; `HistorySnapshotsIT` on PostgreSQL, a corrupt row included. Settled as G90-G97. The instances view
+  still reads the full history (G95).
+- **8B, next:** `continueAsNew` with the generation scheme from phase 0 (G3): the new generation's head row, stream id
+  `<workflowId>~<n>`, its own snapshot row, the old generation's messages ignored, and the view following the head.
+- **8C, next:** `workflows.shadow(workflowId)` from a live instance.
+
 ## Phase 9: admin API and admin UI
 
 - `DurableWorkflowsApi` SPI, its rows in `EssentialsAdminApiSpec`, a controller in `spring-boot-starter-admin-api`,

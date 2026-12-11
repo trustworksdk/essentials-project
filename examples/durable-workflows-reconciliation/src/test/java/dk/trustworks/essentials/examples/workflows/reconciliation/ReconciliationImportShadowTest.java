@@ -68,4 +68,24 @@ class ReconciliationImportShadowTest {
 
         assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(new ImportReport(Outcome.APPLIED, "report-APPLIED")));
     }
+
+    /**
+     * Phase 8: E1's three scenarios run from history snapshots (every 1 to 50 entries, read back from JSON) give the
+     * same outcome and the same trace, transition by transition, as from the full history.
+     */
+    @Test
+    void snapshots_do_not_change_any_scenario() {
+        java.util.List<java.util.function.Supplier<ShadowRun>> scenarios = java.util.List.of(
+                this::base,
+                () -> base().stub(MatchLines.class, r -> new Matched(2_500, 500)).stub(Escalate.class, r -> new Escalated()),
+                () -> base().stub(MatchLines.class, r -> new Matched(2_500, 500)).signal(Duration.ofHours(1), new Approved("ops")));
+        for (var scenario : scenarios) {
+            var full = scenario.get().run();
+            for (int every : new int[]{1, 2, 3, 5, 8, 13, 50}) {
+                var snapshotted = scenario.get().snapshotEvery(every).run();
+                assertThat(snapshotted.outcome()).as("snapshot every %d", every).isEqualTo(full.outcome());
+                assertThat(snapshotted.trace()).as("snapshot every %d", every).isEqualTo(full.trace());
+            }
+        }
+    }
 }

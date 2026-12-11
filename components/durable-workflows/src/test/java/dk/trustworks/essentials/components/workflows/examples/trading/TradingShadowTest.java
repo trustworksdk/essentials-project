@@ -73,4 +73,66 @@ class TradingShadowTest {
 
         assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(WithdrawalOutcome.RETURNED));
     }
+
+    /**
+     * Phase 8: E2 run from history snapshots (every 1 to 13 entries, read back from JSON) gives the same outcome and
+     * trace as from the full history. OrderLifecycle keeps the default {@code snapshotState() == false}, so the run
+     * opts it in through a delegating definition.
+     */
+    @Test
+    void snapshots_do_not_change_either_scenario() {
+        java.util.List<java.util.function.Function<dk.trustworks.essentials.components.workflows.WorkflowDefinition<PlaceOrder, ?>, ShadowRun>> scenarios = java.util.List.of(
+                definition -> ShadowRun.of(definition).startingAt(START).input(ORDER)
+                                       .stub(HoldFunds.class, r -> new Reserved("res-1"))
+                                       .stub(SubmitToExchange.class, r -> new Submitted("x-1"))
+                                       .stub(Settle.class, r -> new Done())
+                                       .signal(Duration.ofHours(1), new Fill("f-1", 60, new BigDecimal("10.00")))
+                                       .signal(Duration.ofHours(2), new Fill("f-2", 40, new BigDecimal("9.50"))),
+                definition -> ShadowRun.of(definition).startingAt(START).input(ORDER)
+                                       .stub(HoldFunds.class, r -> new Reserved("res-1"))
+                                       .stub(SubmitToExchange.class, r -> new Submitted("x-1"))
+                                       .stub(ReleaseReservation.class, r -> new Done()));
+        for (var scenario : scenarios) {
+            var full = scenario.apply(new OrderLifecycle()).run();
+            for (int every : new int[]{1, 2, 3, 5, 8, 13}) {
+                var snapshotted = scenario.apply(new Snapshotted<>(new OrderLifecycle())).snapshotEvery(every).run();
+                assertThat(snapshotted.outcome()).as("snapshot every %d", every).isEqualTo(full.outcome());
+                assertThat(snapshotted.trace()).as("snapshot every %d", every).isEqualTo(full.trace());
+            }
+        }
+    }
+
+    /** A definition with {@code snapshotState()} turned on */
+    record Snapshotted<I, S>(dk.trustworks.essentials.components.workflows.WorkflowDefinition<I, S> delegate)
+            implements dk.trustworks.essentials.components.workflows.WorkflowDefinition<I, S> {
+        @Override
+        public dk.trustworks.essentials.components.workflows.WorkflowType type() {
+            return delegate.type();
+        }
+
+        @Override
+        public S initialState(I input) {
+            return delegate.initialState(input);
+        }
+
+        @Override
+        public S initialState(dk.trustworks.essentials.components.workflows.WorkflowId id, I input) {
+            return delegate.initialState(id, input);
+        }
+
+        @Override
+        public S evolve(S state, dk.trustworks.essentials.components.workflows.Fact fact, Instant at) {
+            return delegate.evolve(state, fact, at);
+        }
+
+        @Override
+        public java.util.List<dk.trustworks.essentials.components.workflows.Effect> decide(S state, dk.trustworks.essentials.components.workflows.Fact fact, Instant at) {
+            return delegate.decide(state, fact, at);
+        }
+
+        @Override
+        public boolean snapshotState() {
+            return true;
+        }
+    }
 }

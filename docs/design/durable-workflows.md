@@ -677,8 +677,13 @@ a running instance's history and look for `WorkflowDiverged` (see *Later* for au
 The DSL re-runs from the top and the core loads the full stream on every transition, so the history must stay
 bounded:
 
-- **Snapshots.** The engine snapshots the folded state every N events (default 100) through the event log's snapshot
-  support, and the DSL snapshots its journal the same way.
+- **Snapshots (phase 8, G90-G93).** A transition that takes the history `snapshotEvery` entries (default 100) past the
+  latest snapshot writes a new one in its own transaction to `wf_snapshots` (one row per type, id and generation): the
+  engine's bookkeeping (`HistoryView.Memento`: steps, timers, attempts, status), the upgrades the covered prefix holds,
+  and the definition's state (for the DSL, its `StepJournal`). The next transition loads the row plus the entries after
+  it. The snapshot is a cache: another format, a row that does not parse, a history that does not reach it, an upgrade
+  in the tail or another version all fall back to the full history. The event store's own snapshot support was not
+  used (G90).
 - **A hard limit.** `maxHistoryEvents` (default 10 000) fails a transition that would exceed it, with a message that
   points to `continueAsNew`.
 - **`continueAsNew(input)`.** This effect completes the instance and starts a fresh one of the same id with a new
@@ -836,6 +841,16 @@ tests and failure behaviour side by side. This is the teaching example and the K
    hot path.
 2. **Where the DSL's journal lives.** The proposal is to rebuild it from the history on each transition, plus
    snapshots. That needs measuring with 50+ step workflows before it is settled.
+   **Answered in phase 8 (2026-12-11, G96): rebuilt from the history, plus snapshots.** Measured at unit level
+   (`HistorySnapshotsTest.measure_a_transition_at_step_60_with_and_without_a_snapshot`, in memory, each history entry
+   read back from its JSON as the event store hands it over, mean of 400 rounds after 400 warm-up rounds, devcontainer):
+   a transition at step 60 of a 60-step DSL workflow (125 history entries) takes **203 µs from the full history** and
+   **236 µs from a snapshot at 107 entries plus an 18-entry tail**. In memory the snapshot does not pay: the DSL's
+   `decide` replays `run` over the whole journal on every transition, which is linear in the steps either way, and the
+   snapshot's JSON (the journal and the bookkeeping) is about as large as the rows it replaces. What a snapshot saves
+   is the event store read of the prefix (here 107 rows against 1 row plus 18); that, and the `maxHistoryEvents`
+   bound, is why snapshots stay on by default. A 60-step workflow does not need a different place for the journal.
+   Re-measure on PostgreSQL in the phase 11 performance gate.
 3. **Business-key lookup.** Many users will know an order id rather than a workflow id. Should the
    `WorkflowId` simply be the business key (the proposal), or should there be a separate indexed key?
 4. **Timer precision under load.** A delayed queue message is due "at or after" its time. The expected lateness under
@@ -984,6 +999,19 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G87 | A new version is its own class | Version 2 of E1 is a separate class (in the tests, `ReconciliationImportV2`), never a subclass or a hook in version 1: `ReconciliationImport` stays `final`. The registry refuses one class registered for two versions, as `start(Class)` and the upgrade checks resolve by class (maintainer, 2026-12-11) |
 | G88 | A version 1-only node in a rolling deploy | It throws `IllegalStateException` on a version 2 transition and the queue redelivers. Accepted: with E1's `fixedBackoff(100 ms, 50)` a message is dead-lettered only if all 51 deliveries, spread over at least 5 s, reach version 1-only nodes: probability p^51 for a share p, 4.4e-16 at p = 1/2. An overlap under 5 s cannot dead-letter at all (maintainer, 2026-12-11). Proven by a test: `ReconciliationUpgradeGateIT.a_version_1_only_node_hands_a_version_2_message_back_for_redelivery_and_the_version_2_node_completes_it` closes the version 2 node so the version 1-only node alone consumes, sees its refusals redelivered with nothing appended, then completes the instance on version 2 |
 | G89 | Renames in an upgrade of a waiting instance | One `StepIdMap` may rename a completed step and the pending signal wait (its timer follows the step id) together; the C2 gate does it for `match` and `approval` (maintainer, 2026-12-11) |
+
+## Settled in phase 8 (2026-12-11)
+
+| # | Question | Settled |
+|---|---|---|
+| G90 | Where snapshots are stored | In `wf_snapshots` (`type_name`, `workflow_id`, `generation`, `format`, `history_size`, `view` JSONB, `state` JSONB; primary key on the first three), created by `DurableWorkflowsSchemaContributor`. Not the event store's snapshot support: `AggregateSnapshotRepository` stores one aggregate object per aggregate id, knows no generation, and cannot hold the engine's bookkeeping beside the definition's state. Written by `EventLogDurableWorkflows` in the transaction of the transition that reached it, so a snapshot never describes a history that was rolled back |
+| G91 | What a snapshot holds | `HistorySnapshot`: the history size it covers, the version, the engine's bookkeeping (`HistoryView.Memento`: scheduled and closed steps, pending timers, failed attempts, the last `ActivityStarted` per step, status, result, business key, timestamps), every `WorkflowUpgraded` of the prefix with its position (so `UpgradedHistory` maps a queued step or timer id without the prefix), and the definition's state. Rebuilding bookkeeping from snapshot plus tail gives the same view as the full history (`HistorySnapshotsTest`) |
+| G92 | Whose state is snapshotted | Only a definition whose `WorkflowDefinition.snapshotState()` is true; false by default, because `evolve` is application code and a snapshot would keep what an older deployment of the same version computed. `StepWorkflow` returns true (final): its state, the `StepJournal`, only records facts and is the engine's own. A state is written only when it and the bookkeeping write and read back to the same JSON; otherwise the instance is not snapshotted |
+| G93 | When a snapshot is not used | A row of another `WorkflowSnapshots.FORMAT`, a row that does not parse or whose state class does not read back, a history whose entry at `history_size - 1` is missing or carries another timestamp than the snapshot's last one, a tail that holds a `WorkflowUpgraded` (an upgrade renames step ids in the entries before it), and a definition of another version than the snapshot's: each falls back to folding the full history (logged as a WARN where the row is broken). `SnapshottedHistory` is the whole history as a `List`; reading an entry the snapshot covers loads the full history once, so the rare paths that need the prefix (an upgrade, the original id of a renamed step, a causation id of a step scheduled before the snapshot) stay correct |
+| G94 | `maxHistoryEvents` | 10 000 by default (`setMaxHistoryEvents`), per generation. Every append except `terminate` checks it: a transition, an upgrade, a resume, and the engine's own `ActivityStarted`, `ActivityAttemptFailed` and stale `FactIgnored`. A breach throws `WorkflowLimitExceededException` (`limit()` = `maxHistoryEvents`) pointing to `continueAsNew`, rolls back the transition and, queued, dead-letters like the other limits (G49); `terminate` is always allowed so an operator can end such an instance |
+| G95 | The instances view and snapshots | Unchanged for now: the view still reads each touched instance's history prefix (G60). Moving it to snapshots waits for the phase 11 performance gate |
+| G96 | Design open question 2, where the DSL's journal lives | Rebuilt from the history on each transition, plus snapshots; the numbers are under *Open questions* |
+| G97 | Checking that snapshots do not change behaviour | `ShadowRun.snapshotEvery(n)` runs every transition from a snapshot read back from JSON plus the tail. The equivalence tests run E1 (`ReconciliationImportShadowTest`), E2 (`TradingShadowTest`, through a wrapper that turns `snapshotState` on) and a 64-step DSL flow with a timer and a signal (`HistorySnapshotsTest`) at many intervals and compare outcome and trace with the run from the full history; a unit test also compares the appended entries and the view of single transitions at several snapshot points |
 
 ## Later
 

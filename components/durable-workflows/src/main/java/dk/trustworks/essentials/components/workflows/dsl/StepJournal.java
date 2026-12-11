@@ -18,8 +18,12 @@ package dk.trustworks.essentials.components.workflows.dsl;
 
 import dk.trustworks.essentials.components.workflows.*;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+
 import java.time.Instant;
 import java.util.*;
+
+import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * The state of a {@link StepWorkflow}: the facts received so far, numbered in history order and indexed by step id.
@@ -146,6 +150,62 @@ public final class StepJournal {
 
     List<Signal> signals() {
         return signals;
+    }
+
+    /**
+     * The journal as plain data, for a history snapshot (phase 8); {@link #of(Memento)} gives back an equal journal.
+     * Not a public JSON contract: a snapshot carries a format number and is ignored when the format changes.
+     */
+    public record Memento(WorkflowId id,
+                          @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input,
+                          List<Instant> timestamps,
+                          List<ClosedStep> closures,
+                          List<FiredTimer> firedTimers,
+                          List<ReceivedSignal> signals,
+                          String cancelReason,
+                          int cancelSeq) {
+    }
+
+    /** A completed or failed step in a {@link Memento} */
+    public record ClosedStep(StepId step, int seq,
+                             @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object result,
+                             Failure failure) {
+    }
+
+    /** A fired timer in a {@link Memento} */
+    public record FiredTimer(TimerId timer, int seq) {
+    }
+
+    /** A received signal in a {@link Memento} */
+    public record ReceivedSignal(int seq, @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object payload) {
+    }
+
+    /**
+     * @return this journal as plain data
+     */
+    public Memento memento() {
+        return new Memento(id, input, List.copyOf(timestamps),
+                           closures.entrySet().stream().sorted(Comparator.comparingInt(e -> e.getValue().seq()))
+                                   .map(e -> new ClosedStep(e.getKey(), e.getValue().seq(), e.getValue().result(), e.getValue().failure())).toList(),
+                           firedTimers.entrySet().stream().sorted(Map.Entry.comparingByValue())
+                                      .map(e -> new FiredTimer(e.getKey(), e.getValue())).toList(),
+                           signals.stream().map(signal -> new ReceivedSignal(signal.seq(), signal.payload())).toList(),
+                           cancelReason, cancelSeq);
+    }
+
+    /**
+     * @return a journal equal to the one {@code memento} was taken from
+     */
+    public static StepJournal of(Memento memento) {
+        requireNonNull(memento, "No memento provided");
+        var journal = new StepJournal(memento.id(), memento.input());
+        journal.timestamps.addAll(memento.timestamps());
+        memento.closures().forEach(c -> journal.closures.put(c.step(), new Closure(c.seq(), c.result(), c.failure())));
+        memento.firedTimers().forEach(t -> journal.firedTimers.put(t.timer(), t.seq()));
+        memento.signals().forEach(signal -> journal.signals.add(new Signal(signal.seq(), signal.payload())));
+        journal.cancelReason = memento.cancelReason();
+        journal.cancelSeq = memento.cancelSeq();
+        return journal;
     }
 
     @Override

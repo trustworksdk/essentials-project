@@ -55,6 +55,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * A {@link ConcurrentHistoryAppendException} is not retried here; the persistent engine retries (phase 3).
  */
 public final class TransitionLoop {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TransitionLoop.class);
+
     private final HistoryStore         store;
     private final ActivityTypeResolver activityTypes;
     private final RequestEquality         requestEquality;
@@ -183,6 +185,7 @@ public final class TransitionLoop {
             var ignoreReason = ignoreReason(view, fact);
             if (ignoreReason != null) {
                 var ignored = new FactIgnored(fact, ignoreReason, at);
+                limits.checkHistorySize(type.name(), id, history.size(), 1);
                 store.append(type.name(), id, history.size(), List.of(ignored));
                 view.apply(ignored);
                 return new TransitionResult<>(fact, at, List.of(ignored), List.of(), List.of(), state, view);
@@ -208,6 +211,7 @@ public final class TransitionLoop {
         } else {
             appended.addAll(plan.events);
         }
+        limits.checkHistorySize(type.name(), id, history.size(), appended.size());
         store.append(type.name(), id, history.size(), appended);
         appended.stream().skip(1).forEach(view::apply);
         return plan.divergence != null
@@ -303,6 +307,7 @@ public final class TransitionLoop {
             throw new WorkflowUpgradeRefusedException(where + "the history does not replay through version " + to.type().version() + ": " + replay.refusal(), false);
         }
         appended.addAll(replay.newEvents());
+        limits.checkHistorySize(name, id, history.size(), appended.size());
         store.append(name, id, history.size(), appended);
         candidate.addAll(replay.newEvents());
         return new TransitionResult<>(null, at, appended, List.of(), List.of(), fold(to, id, candidate), HistoryView.of(candidate));
@@ -337,6 +342,7 @@ public final class TransitionLoop {
         var appended = new ArrayList<HistoryEvent>();
         appended.add(new WorkflowResumed(reason, at));
         appended.addAll(replay.newEvents());
+        limits.checkHistorySize(name, id, history.size(), appended.size());
         store.append(name, id, history.size(), appended);
         var full = new ArrayList<>(history);
         full.addAll(appended);
@@ -381,6 +387,28 @@ public final class TransitionLoop {
 
     @SuppressWarnings("unchecked")
     private static <STATE> STATE fold(WorkflowDefinition<?, STATE> definition, WorkflowId id, List<HistoryEvent> history) {
+        if (history instanceof SnapshottedHistory snapshotted && snapshotted.usable() && snapshotted.snapshot().type().equals(definition.type())) {
+            // phase 8: the snapshot's state, then the tail's facts; a usable snapshot's tail has no upgrade to map
+            STATE state;
+            try {
+                state = (STATE) snapshotted.snapshot().state().get();
+            } catch (RuntimeException e) {
+                log.warn("The snapshot of workflow {}/{} at size {} has a state that cannot be read; folding the full history", definition.type(), id,
+                         snapshotted.snapshot().size(), e);
+                return foldAll(definition, id, snapshotted.full());
+            }
+            for (var event : snapshotted.tail()) {
+                if (event instanceof FactEvent factEvent) {
+                    state = definition.evolve(state, factEvent.fact(), event.at());
+                }
+            }
+            return state;
+        }
+        return foldAll(definition, id, history);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <STATE> STATE foldAll(WorkflowDefinition<?, STATE> definition, WorkflowId id, List<HistoryEvent> history) {
         STATE state = null;
         for (var event : UpgradedHistory.map(history)) {
             if (event instanceof FactEvent factEvent) {

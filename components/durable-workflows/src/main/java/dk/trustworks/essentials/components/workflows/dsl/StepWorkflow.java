@@ -71,6 +71,15 @@ public abstract class StepWorkflow<INPUT, RESULT> implements WorkflowDefinition<
         return new StepJournal(id, input);
     }
 
+    /**
+     * Always true: the step journal records facts only and is the engine's own, so a snapshot of it does not depend
+     * on the deployment's code (phase 8)
+     */
+    @Override
+    public final boolean snapshotState() {
+        return true;
+    }
+
     @Override
     public final StepJournal evolve(StepJournal journal, Fact fact, Instant at) {
         journal.record(fact, at);

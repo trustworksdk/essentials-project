@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.workflows.shadow;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.ActivityScheduled;
+import dk.trustworks.essentials.components.workflows.persistence.WorkflowSnapshots;
 
 import java.time.*;
 import java.util.*;
@@ -93,10 +94,19 @@ final class DefaultShadowRun implements ShadowRun {
     }
 
     @Override
+    public ShadowRun snapshotEvery(int entries) {
+        requireTrue(entries >= 0, "entries must be 0 (no snapshots) or higher");
+        snapshotEvery = entries;
+        return this;
+    }
+
+    @Override
     public ShadowRun lenient() {
         strict = false;
         return this;
     }
+
+    private int snapshotEvery;
 
     @Override
     public ShadowRunResult run() {
@@ -111,6 +121,7 @@ final class DefaultShadowRun implements ShadowRun {
      */
     private final class Execution {
         private final TransitionLoop             loop      = TransitionLoop.inMemory();
+        private       HistorySnapshot            snapshot;
         private final List<TraceEntry>           trace     = new ArrayList<>();
         private final List<StepId>               unstubbed = new ArrayList<>();
         private final ArrayDeque<ActivityScheduled> toRun  = new ArrayDeque<>();
@@ -186,7 +197,16 @@ final class DefaultShadowRun implements ShadowRun {
             if (++transitions > MAX_TRANSITIONS) {
                 throw new IllegalStateException("Shadow run of " + definition.type() + " exceeded " + MAX_TRANSITIONS + " transitions at virtual time " + now);
             }
-            var result = loop.transition(definition, id, fact, now);
+            var full = loop.store().load(definition.type().name(), id);
+            List<HistoryEvent> history = snapshot != null
+                                         ? new SnapshottedHistory(snapshot, full.subList(snapshot.size(), full.size()), () -> full)
+                                         : full;
+            var result = loop.transition(definition, id, fact, now, history);
+            if (snapshotEvery > 0 && result.view().size() - (snapshot == null ? 0 : snapshot.size()) >= snapshotEvery) {
+                WorkflowSnapshots.encode(definition, result.view(), result.state(), HistorySnapshot.upgradesIn(loop.store().load(definition.type().name(), id), 0))
+                                 .flatMap(WorkflowSnapshots::decode)
+                                 .ifPresent(taken -> snapshot = taken);
+            }
             view = result.view();
             trace.add(new TraceEntry(now, fact, result.recorded()));
             result.appended().stream()

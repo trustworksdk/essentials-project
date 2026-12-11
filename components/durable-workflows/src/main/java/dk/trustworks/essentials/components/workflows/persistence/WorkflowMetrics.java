@@ -39,6 +39,14 @@ interface WorkflowMetrics {
     }
 
     /** Starts what runs in the background, such as the instances gauge's refresh */
+    /** A transition found a snapshot row; {@code used}: false when it could not be used and the full history was folded */
+    default void snapshotLoaded(WorkflowName type, boolean used) {
+    }
+
+    /** A transition wrote a snapshot */
+    default void snapshotWritten(WorkflowName type) {
+    }
+
     default void start() {
     }
 

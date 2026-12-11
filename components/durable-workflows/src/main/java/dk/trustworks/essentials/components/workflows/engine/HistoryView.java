@@ -19,6 +19,8 @@ package dk.trustworks.essentials.components.workflows.engine;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+
 import java.time.Instant;
 import java.util.*;
 
@@ -58,10 +60,116 @@ public final class HistoryView {
      */
     public static HistoryView of(List<HistoryEvent> history) {
         requireNonNull(history, "No history provided");
+        if (history instanceof SnapshottedHistory snapshotted && snapshotted.usable()) {
+            // the snapshot's view, then the tail; the tail has no upgrade, so its entries are read as stored (phase 8)
+            var view = restore(snapshotted.snapshot().view());
+            snapshotted.tail().forEach(view::apply);
+            return view;
+        }
         var view = new HistoryView();
         // events before an upgrade are read through its step id map (phase 7); size() stays the stored history's size
         UpgradedHistory.map(history).forEach(view::apply);
         view.size = history.size();
+        return view;
+    }
+
+    /**
+     * The view's bookkeeping as plain data, for a snapshot (phase 8). {@link #restore(Memento)} gives back a view
+     * that behaves exactly as this one.
+     *
+     * @param type            the version the instance runs, null before {@code WorkflowStarted}
+     * @param scheduled       every scheduled step's {@code ActivityScheduled}, in scheduling order, step ids as mapped
+     *                        through the upgrades the snapshot covers
+     * @param closedSteps     the steps that completed or failed
+     * @param pendingTimers   the pending timers and their due times, in start order
+     * @param status          the engine status
+     * @param result          the result of a completed instance
+     * @param stopReason      why the instance stopped
+     * @param size            the history size the view covers
+     * @param failedAttempts  failed attempts per step
+     * @param started         the last {@code ActivityStarted} per step
+     * @param startedAt       when the instance started
+     * @param businessKey     the instance's business key
+     * @param lastAt          when the last entry was recorded
+     * @param lastError       the last error
+     * @param cancelRequested whether a cancel was recorded
+     */
+    public record Memento(WorkflowType type,
+                          List<ActivityScheduled> scheduled,
+                          List<StepId> closedSteps,
+                          List<PendingTimer> pendingTimers,
+                          WorkflowInstanceStatus status,
+                          @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object result,
+                          String stopReason,
+                          int size,
+                          List<StepAttempts> failedAttempts,
+                          List<ActivityStarted> started,
+                          Instant startedAt,
+                          String businessKey,
+                          Instant lastAt,
+                          String lastError,
+                          boolean cancelRequested) {
+        public Memento {
+            scheduled = List.copyOf(requireNonNull(scheduled, "No scheduled provided"));
+            closedSteps = List.copyOf(requireNonNull(closedSteps, "No closedSteps provided"));
+            pendingTimers = List.copyOf(requireNonNull(pendingTimers, "No pendingTimers provided"));
+            requireNonNull(status, "No status provided");
+            failedAttempts = List.copyOf(requireNonNull(failedAttempts, "No failedAttempts provided"));
+            started = List.copyOf(requireNonNull(started, "No started provided"));
+        }
+    }
+
+    /** A pending timer in a {@link Memento} */
+    public record PendingTimer(TimerId timer, Instant dueAt) {
+    }
+
+    /** A step's failed attempts in a {@link Memento} */
+    public record StepAttempts(StepId step, int failed) {
+    }
+
+    /**
+     * @return this view's bookkeeping as plain data
+     */
+    public Memento memento() {
+        return new Memento(type,
+                           List.copyOf(scheduled.values()),
+                           closedSteps.stream().sorted(Comparator.comparing(StepId::toString)).toList(),
+                           pendingTimers.entrySet().stream().map(e -> new PendingTimer(e.getKey(), e.getValue())).toList(),
+                           status,
+                           result,
+                           stopReason,
+                           size,
+                           failedAttempts.entrySet().stream().sorted(Map.Entry.comparingByKey(Comparator.comparing(StepId::toString)))
+                                         .map(e -> new StepAttempts(e.getKey(), e.getValue())).toList(),
+                           started.values().stream().sorted(Comparator.comparing(s -> s.step().toString())).toList(),
+                           startedAt,
+                           businessKey,
+                           lastAt,
+                           lastError,
+                           cancelRequested);
+    }
+
+    /**
+     * @return a view equal to the one {@code memento} was taken from
+     */
+    public static HistoryView restore(Memento memento) {
+        requireNonNull(memento, "No memento provided");
+        var view = new HistoryView();
+        view.type = memento.type();
+        memento.scheduled().forEach(s -> view.scheduled.put(s.step(), s));
+        view.closedSteps.addAll(memento.closedSteps());
+        memento.pendingTimers().forEach(t -> view.pendingTimers.put(t.timer(), t.dueAt()));
+        view.status = memento.status();
+        view.result = memento.result();
+        view.stopReason = memento.stopReason();
+        view.size = memento.size();
+        memento.failedAttempts().forEach(a -> view.failedAttempts.put(a.step(), a.failed()));
+        memento.started().forEach(s -> view.started.put(s.step(), s));
+        view.startedAt = memento.startedAt();
+        view.businessKey = memento.businessKey();
+        view.lastAt = memento.lastAt();
+        view.lastError = memento.lastError();
+        view.cancelRequested = memento.cancelRequested();
         return view;
     }
 

@@ -40,6 +40,9 @@ public final class UpgradedHistory {
     /** @return true when the history records at least one {@link WorkflowUpgraded} */
     public static boolean hasUpgrades(List<HistoryEvent> history) {
         requireNonNull(history, "No history provided");
+        if (history instanceof SnapshottedHistory snapshotted && snapshotted.usable()) {
+            return !snapshotted.snapshot().upgrades().isEmpty();
+        }
         for (var event : history) {
             if (event instanceof WorkflowUpgraded) {
                 return true;
@@ -137,12 +140,20 @@ public final class UpgradedHistory {
      * or never scheduled
      */
     public static StepId originalStep(List<HistoryEvent> history, StepId step) {
+        if (!hasUpgrades(history)) {
+            // no upgrade renamed anything: the step was scheduled under the id it has
+            return requireNonNull(step, "No step provided");
+        }
         var index = scheduledIndex(history, step);
         return index.isPresent() ? ((ActivityScheduled) history.get(index.getAsInt())).step() : step;
     }
 
     private static List<WorkflowUpgraded> upgradesFrom(List<HistoryEvent> history, long fromOrder) {
         requireNonNull(history, "No history provided");
+        if (history instanceof SnapshottedHistory snapshotted && snapshotted.usable()) {
+            // the snapshot records the upgrades of the prefix it covers; a usable snapshot's tail has none
+            return snapshotted.snapshot().upgrades().stream().filter(u -> u.order() >= fromOrder).map(HistorySnapshot.UpgradeAt::upgraded).toList();
+        }
         var upgrades = new ArrayList<WorkflowUpgraded>(1);
         for (int i = (int) Math.max(0, Math.min(fromOrder, history.size())); i < history.size(); i++) {
             if (history.get(i) instanceof WorkflowUpgraded upgraded) {

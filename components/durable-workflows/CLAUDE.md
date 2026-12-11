@@ -29,6 +29,14 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   identity alone (`Tx.eventIdOf` falls back to `UpgradedHistory.scheduledIndex`). A step's idempotency key uses its
   original id (`UpgradedHistory.originalStep`, G78). ITs: `WorkflowUpgradeIT` on `UpgradeFlow`. Part C (done): the E1 gate on two
   instances with faults (`ReconciliationFaultGateIT`, `ReconciliationUpgradeGateIT`); the registry refuses one definition class registered for two versions (G87).
+- Phase 8 part A (done): history snapshots (`engine.HistorySnapshot`, `engine.SnapshottedHistory`,
+  `persistence.WorkflowSnapshots`, table `wf_snapshots`) and `maxHistoryEvents` (`TransitionLimits.checkHistorySize`,
+  checked on every append but `terminate`). A snapshot is a cache: every path that reads an entry the snapshot covers
+  loads the full history through `SnapshottedHistory`, so new code may index the history freely, but the hot paths
+  (`HistoryView.of`, the loop's fold, `UpgradedHistory` id mapping) must stay on the snapshot. `Tx.entries` then holds
+  only the tail from `Tx.entriesOffset`. Only definitions with `snapshotState()` true are snapshotted (every
+  `StepWorkflow`). Equivalence: `ShadowRun.snapshotEvery(n)`; tests `HistorySnapshotsTest`, `HistorySnapshotsIT`.
+  Next: 8B `continueAsNew` with generations, 8C `shadow` from a live instance (design G90-G97).
 - A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
   queues apply no permanent-error list and redeliver it until the redelivery policy is used up
   (`WorkflowLimitsOnShardOwnedQueuesIT`).

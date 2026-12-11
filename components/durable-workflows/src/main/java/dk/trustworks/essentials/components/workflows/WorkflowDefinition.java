@@ -57,4 +57,19 @@ public interface WorkflowDefinition<INPUT, STATE> {
      * Given the state after a fact, what should happen next. Pure.
      */
     List<Effect> decide(STATE state, Fact fact, Instant at);
+
+    /**
+     * Whether the engine may keep this definition's state in a history snapshot (phase 8), so a transition folds only
+     * the entries after the snapshot. Off by default: a snapshot holds what {@link #evolve} computed when it was taken,
+     * so a later deployment that changes {@code evolve} or the state class without a new version would continue from
+     * the old state, where folding the full history would use the new code. Turn it on only for a state that is a plain
+     * record of facts, which JSON writes and reads back exactly (a state that does not is not snapshotted). A
+     * {@link dk.trustworks.essentials.components.workflows.dsl.StepWorkflow}'s state, its step journal, is the
+     * engine's own and always snapshotted.
+     *
+     * @return true when the state may be snapshotted
+     */
+    default boolean snapshotState() {
+        return false;
+    }
 }

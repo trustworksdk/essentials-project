@@ -107,6 +107,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final int                                                    maxTransitionAttempts;
     private final TransitionLoop                                         loop;
     private final TransitionLimits                                       limits;
+    /** Entries between two history snapshots; 0: no snapshots (phase 8) */
+    private final int                                                    snapshotEvery;
     private final RollbackOnlyActivities                                 rollbackOnly;
     private final ActivityExecutor                                       executor;
     private final String                                                 workerId;
@@ -137,7 +139,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.allowMissingVersions = builder.allowMissingVersions;
         this.backpressureDelay = requireNonNull(builder.backpressureDelay, "No backpressureDelay provided");
         this.shutdownGracePeriod = requireNonNull(builder.shutdownGracePeriod, "No shutdownGracePeriod provided");
-        this.limits = TransitionLimits.of(builder.maxScheduledPerTransition, builder.maxPayloadBytes, EventLogDurableWorkflows::jsonSize);
+        this.limits = TransitionLimits.of(builder.maxScheduledPerTransition, builder.maxPayloadBytes, builder.maxHistoryEvents, EventLogDurableWorkflows::jsonSize);
+        this.snapshotEvery = builder.snapshotEvery;
         this.loop = new TransitionLoop(historyStore, registry, RequestEquality.json(WorkflowJson.mapper()),
                                        requireNonNull(builder.determinism, "No determinism provided"), limits);
         this.rollbackOnly = new RollbackOnlyActivities(unitOfWorkFactory);
@@ -697,6 +700,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             var async = activity.activity() instanceof AsyncActivity<?>;
             var leaseUntil = tx.at.plus(async ? options.startToCloseTimeout() : options.leaseDuration());
             var started = new ActivityStarted(run.stepId(), run.attempt(), workerId, leaseUntil, tx.at);
+            limits.checkHistorySize(name, run.workflowId(), tx.history.size(), 1);
             CausationContext.where(tx.eventIdOf(scheduled)).run(() -> historyStore.append(name, run.workflowId(), tx.history.size(), List.of(started)));
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
             var key = new ActivityLeases.Key(name, run.workflowId(), tx.generation, run.stepId());
@@ -816,6 +820,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var stale = ActivityAttempts.staleAttempt(view, step, attempt);
         if (stale.isPresent()) {
             log.debug("Ignoring the outcome of {}/{} step '{}': {}", name, id, step, stale.get());
+            limits.checkHistorySize(name, id, tx.history.size(), 1);
             historyStore.append(name, id, tx.history.size(), List.of(new FactIgnored(outcome.fact(), stale.get(), tx.at)));
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
             tx.outcome = MicrometerWorkflowMeters.TRANSITION_IGNORED;
@@ -850,6 +855,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
         var delay = backoff(retry, attempt);
         var attemptFailed = new ActivityAttemptFailed(scheduled.step(), attempt, failure, tx.at.plus(delay), tx.at);
+        limits.checkHistorySize(name, id, tx.history.size(), 1);
         historyStore.append(name, id, tx.history.size(), List.of(attemptFailed));
         seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
         tx.outcome = MicrometerWorkflowMeters.TRANSITION_APPLIED;
@@ -1012,10 +1018,13 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     log.debug("Ignoring a message for generation {} of {}/{}: the current generation is {}", expectedGeneration.get(), type, id, tx.generation);
                     tx.ignored = true;
                     tx.entries = List.of();
+                    tx.history = List.of();
+                } else if (tx.generation < 0) {
+                    tx.entries = List.of();
+                    tx.history = List.of();
                 } else {
-                    tx.entries = tx.generation < 0 ? List.of() : historyStore.loadEntries(type, id);
+                    loadHistory(type, id, tx);
                 }
-                tx.history = tx.entries.stream().map(EventLogHistoryStore.Entry::event).toList();
                 tx.view = HistoryView.of(tx.history);
                 seams.reached(TransitionSeams.Point.HISTORY_LOADED);
                 if (expectedGeneration.isPresent() && !tx.ignored && tx.view.type().isPresent() && registry.definition(tx.view.type().get()).isEmpty()) {
@@ -1025,6 +1034,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 }
                 var result = body.apply(tx);
                 if (tx.result != null) {
+                    snapshotIfDue(type, id, tx);
                     seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
                     dropLeases(type, id, tx);
                     enqueueEffects(type, id, tx);
@@ -1100,6 +1110,64 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 ActivityLeases.delete(handle, new ActivityLeases.Key(type, id, tx.generation, closed));
             }
         }
+    }
+
+    /**
+     * Loads the instance's history into {@code tx}: its snapshot and the tail after it when a usable snapshot exists
+     * (phase 8), else every entry. The tail is read from the snapshot's last entry on, which must exist and carry the
+     * snapshot's last timestamp; otherwise the snapshot does not describe this history and is ignored.
+     */
+    private void loadHistory(WorkflowName type, WorkflowId id, Tx tx) {
+        tx.snapshotSize = 0;
+        if (snapshotEvery > 0) {
+            var row = WorkflowSnapshots.load(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id, tx.generation);
+            var snapshot = row.flatMap(r -> WorkflowSnapshots.decode(r.format(), r.size(), r.view(), r.state()));
+            if (snapshot.isPresent()) {
+                var fromLast = historyStore.loadEntriesFrom(type, id, snapshot.get().size() - 1);
+                var lastAt = snapshot.get().view().lastAt();
+                if (!fromLast.isEmpty() && Objects.equals(fromLast.getFirst().event().at(), lastAt)) {
+                    var tail = fromLast.subList(1, fromLast.size());
+                    tx.entries = new ArrayList<>(tail);
+                    tx.entriesOffset = snapshot.get().size();
+                    tx.loadAllEntries = () -> historyStore.loadEntries(type, id);
+                    tx.history = new SnapshottedHistory(snapshot.get(), tail.stream().map(EventLogHistoryStore.Entry::event).toList(), tx::materialize);
+                    tx.snapshotSize = snapshot.get().size();
+                    metrics.snapshotLoaded(type, true);
+                    return;
+                }
+                log.warn("Ignoring the history snapshot of {}/{} at size {}: the history does not reach it; the full history is folded instead",
+                         type, id, snapshot.get().size());
+            }
+            if (row.isPresent()) {
+                metrics.snapshotLoaded(type, false);
+            }
+        }
+        tx.entries = historyStore.loadEntries(type, id);
+        tx.history = tx.entries.stream().map(EventLogHistoryStore.Entry::event).toList();
+    }
+
+    /**
+     * Writes a snapshot of the instance's folded state when the transition took its history {@code snapshotEvery}
+     * entries or more past the last snapshot (phase 8); in the transition's own transaction, so it never describes a
+     * history that was rolled back.
+     */
+    private void snapshotIfDue(WorkflowName type, WorkflowId id, Tx tx) {
+        if (snapshotEvery <= 0 || tx.result.view() == null) {
+            return;
+        }
+        var view = tx.result.view();
+        if (view.size() - tx.snapshotSize < snapshotEvery || view.size() != tx.history.size() + tx.result.appended().size() || view.type().isEmpty()) {
+            return;
+        }
+        var definition = registry.definition(view.type().get());
+        if (definition.isEmpty()) {
+            return;
+        }
+        WorkflowSnapshots.encode(definition.get(), view, tx.result.state(), WorkflowSnapshots.upgrades(tx.history, tx.result.appended()))
+                         .ifPresent(encoded -> {
+                             WorkflowSnapshots.save(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id, tx.generation, encoded);
+                             metrics.snapshotWritten(type);
+                         });
     }
 
     private Optional<Integer> readGeneration(WorkflowName type, WorkflowId id, boolean lock) {
@@ -1213,7 +1281,13 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         boolean                          inserted;
         boolean                          ignored;
         int                              generation;
+        /** The history entries from position {@link #entriesOffset} on: all of them, or a snapshot's tail */
         List<EventLogHistoryStore.Entry> entries;
+        int                              entriesOffset;
+        /** Loads every entry when {@link #entries} holds only a snapshot's tail */
+        java.util.function.Supplier<List<EventLogHistoryStore.Entry>> loadAllEntries;
+        /** The size the loaded snapshot covers; 0: none */
+        int                              snapshotSize;
         List<HistoryEvent>               history;
         HistoryView                      view;
         TransitionResult<?>              result;
@@ -1230,6 +1304,15 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             attempts.add(new String[]{type.toString(), String.valueOf(scheduled.activityType()), outcome});
         }
 
+        /** Loads every entry (once), for a lookup the snapshot's tail cannot answer; returns the full history */
+        List<HistoryEvent> materialize() {
+            if (entriesOffset > 0) {
+                entries = loadAllEntries.get();
+                entriesOffset = 0;
+            }
+            return entries.stream().map(EventLogHistoryStore.Entry::event).toList();
+        }
+
         Optional<EventId> eventIdOf(HistoryEvent event) {
             var same = entries.stream().filter(e -> e.event() == event).map(EventLogHistoryStore.Entry::eventId).findFirst();
             if (same.isPresent() || !(event instanceof ActivityScheduled scheduled)) {
@@ -1237,7 +1320,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             }
             // a step an upgrade renamed: the view holds a mapped copy, the stored record keeps the id it was scheduled under
             var index = UpgradedHistory.scheduledIndex(history, scheduled.step());
-            return index.isPresent() ? Optional.of(entries.get(index.getAsInt()).eventId()) : Optional.empty();
+            // a step scheduled before the snapshot: scheduledIndex read the prefix, which loaded every entry
+            return index.isPresent() ? Optional.of(entries.get(index.getAsInt() - entriesOffset).eventId()) : Optional.empty();
         }
 
         /** The step's idempotency key, built from its original id so an upgrade that renames the step does not change it */
@@ -1250,6 +1334,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 if (match.test(entries.get(i).event())) {
                     return Optional.of(entries.get(i).eventId());
                 }
+            }
+            if (entriesOffset > 0 && history instanceof SnapshottedHistory snapshotted) {
+                // not in the snapshot's tail: read the prefix too
+                snapshotted.full();
+                return lastEntry(match);
             }
             return Optional.empty();
         }
@@ -1384,6 +1473,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private Duration                                                        shutdownGracePeriod   = Duration.ofSeconds(30);
         private int                                                             maxScheduledPerTransition = TransitionLimits.DEFAULT_MAX_SCHEDULED_PER_TRANSITION;
         private int                                                             maxPayloadBytes       = TransitionLimits.DEFAULT_MAX_PAYLOAD_BYTES;
+        private int                                                             maxHistoryEvents      = TransitionLimits.DEFAULT_MAX_HISTORY_EVENTS;
+        private int                                                             snapshotEvery         = WorkflowSnapshots.DEFAULT_SNAPSHOT_EVERY;
         private String                                                          workerId              = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
         private boolean                                                         instancesView         = true;
         private boolean                                                         allowMissingVersions;
@@ -1543,6 +1634,34 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
          * @param instancesView true (default) to start and stop the {@link WorkflowInstancesView} with the engine; false
          *                      when another instance of the application runs it or the view is not wanted
          */
+        /**
+         * @param maxHistoryEvents the most entries one instance generation's history may hold (phase 8); 10 000 by
+         *                         default. A transition that would grow the history past it throws
+         *                         {@link WorkflowLimitExceededException}, whose message points to {@code continueAsNew};
+         *                         a terminate is always allowed
+         */
+        public Builder setMaxHistoryEvents(int maxHistoryEvents) {
+            if (maxHistoryEvents < 1) {
+                throw new IllegalArgumentException("maxHistoryEvents must be 1 or higher");
+            }
+            this.maxHistoryEvents = maxHistoryEvents;
+            return this;
+        }
+
+        /**
+         * @param snapshotEvery how many history entries a transition loads at most past the latest snapshot before it
+         *                      writes a new one (phase 8); 100 by default, 0 turns snapshots off. Only definitions whose
+         *                      {@link WorkflowDefinition#snapshotState()} is true are snapshotted (every
+         *                      {@code StepWorkflow})
+         */
+        public Builder setSnapshotEvery(int snapshotEvery) {
+            if (snapshotEvery < 0) {
+                throw new IllegalArgumentException("snapshotEvery must be 0 (off) or higher");
+            }
+            this.snapshotEvery = snapshotEvery;
+            return this;
+        }
+
         /**
          * When true, running instances of versions this deployment does not register only log a WARN at
          * {@link #start()} instead of refusing the start; their queue messages fail and wait for redelivery until the

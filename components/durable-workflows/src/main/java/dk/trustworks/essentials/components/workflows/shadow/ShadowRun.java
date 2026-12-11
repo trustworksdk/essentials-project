@@ -87,6 +87,15 @@ public interface ShadowRun {
     ShadowRun lenient();
 
     /**
+     * Runs every transition the way the engine does with history snapshots (phase 8): a snapshot of the folded state
+     * is written as JSON every {@code entries} history entries and read back, and each later transition starts from
+     * the latest snapshot plus the entries after it. A run with snapshots must give the same result as one without;
+     * use it to check that a definition whose {@code snapshotState()} is true snapshots correctly. 0 (the default):
+     * every transition folds the full history.
+     */
+    ShadowRun snapshotEvery(int entries);
+
+    /**
      * @throws UnstubbedActivityException in strict mode, when the run reaches an activity with no stub
      * @throws IllegalStateException      when no input was given, or the run exceeds {@link #MAX_TRANSITIONS}
      */
