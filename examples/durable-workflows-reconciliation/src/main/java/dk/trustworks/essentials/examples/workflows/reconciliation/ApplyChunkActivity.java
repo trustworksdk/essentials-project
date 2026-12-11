@@ -18,6 +18,7 @@ package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreManagedUnitOfWorkFactory;
+import dk.trustworks.essentials.components.foundation.postgresql.PostgresqlUtil;
 import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
 
@@ -28,19 +29,37 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * Step 7: applies one chunk's commands, in the unit of work that also records the step's completion, so the apply
- * happens exactly once with the workflow's progress. When any account is no longer at the event order the preview
- * saw, nothing is changed and the chunk is reported as drifted. A change landing between the load and the commit
- * fails the append optimistically; the attempt is retried and then reports the drift.
+ * happens exactly once with the workflow's progress.
+ * <p>
+ * Drift is checked before anything is appended: one statement locks the event log's stream head row of every account
+ * in the chunk ({@code SELECT ... FOR UPDATE}, in account order) and compares each head's event order with the one
+ * the preview saw. When any account moved, nothing is changed and the chunk is reported as drifted, without drawing a
+ * {@code global_order}. Otherwise the locks are held until the unit of work commits, so no other writer can move one of
+ * these accounts in between: a concurrent append waits and then loses its own optimistic check, which draws no
+ * {@code global_order} either. Without the lock the appends at commit would be checked one account at a time, and an
+ * account changed late in the chunk would roll back the appends already made to the accounts before it, leaving one
+ * {@code global_order} hole per rolled-back event (each hole holds back every {@code CONTIGUOUS} subscriber of
+ * {@code Accounts} until the reader resolves it).
  */
 @WorkflowActivity(value = "Reconciliation.ApplyChunk", transactional = true, maxConcurrent = 4)
 public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkApplied> {
     private final StatefulAggregateRepository<String, AccountEvent, Account> accounts;
     private final EventStoreManagedUnitOfWorkFactory                         unitOfWorkFactory;
+    private final String                                                     lockHeads;
 
+    /**
+     * @param accounts          the account repository
+     * @param unitOfWorkFactory the unit of work factory the workflow engine runs the activity in
+     * @param accountHeadTable  the event log's stream head table of {@link Account#AGGREGATE_TYPE}
+     *                          ({@code EventLogAggregateEventStreamConfiguration.tables.headTable()})
+     */
     public ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
-                              EventStoreManagedUnitOfWorkFactory unitOfWorkFactory) {
+                              EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
+                              String accountHeadTable) {
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
+        PostgresqlUtil.checkIsValidTableOrColumnName(requireNonNull(accountHeadTable, "No accountHeadTable provided"));
+        this.lockHeads = "SELECT aggregate_id, version FROM " + accountHeadTable + " WHERE aggregate_id = ANY(:ids) ORDER BY aggregate_id FOR UPDATE";
     }
 
     @Override
@@ -48,18 +67,25 @@ public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkAppli
         var workflowId = ctx.workflowId().toString();
         var handle     = unitOfWorkFactory.getRequiredUnitOfWork().handle();
         var commands   = StagingCommands.chunk(handle, workflowId, request.chunk());
-        var loaded     = new ArrayList<Account>(commands.size());
-        for (var command : commands) {
-            var account  = accounts.load(command.accountId());
-            var expected = request.expectedEventOrders().get(command.accountId());
-            if (expected == null || account.eventOrderOfLastRehydratedEvent().longValue() != expected) {
+        var ids        = commands.stream().map(LineMatcher.AccountCommand::accountId).distinct().toArray(String[]::new);
+        // The head row's version is the stream's last event order; locked in account order, so two applies never deadlock
+        var heads = new HashMap<String, Long>(ids.length * 2);
+        handle.createQuery(lockHeads)
+              .bindArray("ids", String.class, (Object[]) ids)
+              .map((rs, c) -> Map.entry(rs.getString(1), rs.getLong(2)))
+              .forEach(e -> heads.put(e.getKey(), e.getValue()));
+        for (var id : ids) {
+            var expected = request.expectedEventOrders().get(id);
+            if (expected == null || !expected.equals(heads.get(id))) {
                 return new ChunkApplied(request.chunk(), true);
             }
-            loaded.add(account);
         }
-        for (int i = 0; i < commands.size(); i++) {
-            var command = commands.get(i);
-            var account = loaded.get(i);
+        for (var command : commands) {
+            var account = accounts.load(command.accountId());
+            if (account.eventOrderOfLastRehydratedEvent().longValue() != request.expectedEventOrders().get(command.accountId())) {
+                // Cannot happen while the head rows are locked; reported as drift rather than appended over
+                return new ChunkApplied(request.chunk(), true);
+            }
             account.adjust(command.cashDelta(), command.positionDeltas(), StagingCommands.reference(workflowId, command.commandNo()));
             StagingCommands.markApplied(handle, workflowId, command.commandNo(), account.eventOrderOfLastAppliedEvent().longValue());
         }

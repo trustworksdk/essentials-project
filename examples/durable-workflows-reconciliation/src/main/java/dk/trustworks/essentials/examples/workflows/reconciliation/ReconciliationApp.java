@@ -111,7 +111,8 @@ public final class ReconciliationApp implements AutoCloseable {
                                              .registerActivity(new ParseFileActivity(jdbi))
                                              .registerActivity(new MatchLinesActivity(jdbi))
                                              .registerActivity(new PreviewChunkActivity(accounts, unitOfWorkFactory))
-                                             .registerActivity(new ApplyChunkActivity(accounts, unitOfWorkFactory))
+                                             .registerActivity(new ApplyChunkActivity(accounts, unitOfWorkFactory,
+                                                                                    eventStore.getAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE).tables.headTable()))
                                              .registerActivity(new EscalateActivity(jdbi))
                                              .registerActivity(new AwaitAccountViewActivity(jdbi))
                                              .registerActivity(new WriteReportActivity(unitOfWorkFactory));

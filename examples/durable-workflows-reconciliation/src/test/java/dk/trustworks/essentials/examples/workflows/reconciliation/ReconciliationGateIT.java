@@ -48,7 +48,7 @@ import static org.awaitility.Awaitility.await;
  *     <li>background load on every tenth account drifts chunks between their preview and their apply; they are previewed and checked again
  *     and applied, or reported as not applied</li>
  *     <li>the rollback-only dry run draws no {@code global_order}: the event log's reader never sees a candidate for
- *     {@code Accounts} during steps 4-5, and the event table has no hole up to step 7</li>
+ *     {@code Accounts} during steps 4-5; and since a drifting apply appends nothing, the event table has no hole at all</li>
  *     <li>every account ends at opening + its applied file delta + its background delta, in the account view</li>
  *     <li>a fixed pool of 12 connections, with the chunk activities at {@code maxConcurrent} 4, is never exhausted</li>
  * </ul>
@@ -219,15 +219,11 @@ class ReconciliationGateIT {
                                                  .map((rs, c) -> new long[]{rs.getLong(1), rs.getLong(2), rs.getLong(3)}).one());
         long appliedCommands = count("SELECT count(*) FROM recon_staging_commands WHERE workflow_id = '" + id + "' AND applied_event_order IS NOT NULL");
         assertThat(orders[0]).as("account events").isEqualTo(ACCOUNTS + appliedCommands + commits.get());
-        // Every account event before step 7 is gap free: opening, background load and the whole dry run. Holes after that are
-        // rolled-back real appends (an apply attempt losing to the background load or to a concurrent transition), which
-        // the event log's reader resolves as candidates like any other
-        long lastBeforeApply = app.jdbi().withHandle(h -> h.createQuery("SELECT max(global_order) FROM " + eventTable + " WHERE timestamp < :to")
-                                                           .bind("to", OffsetDateTime.ofInstant(dryRunTo, ZoneOffset.UTC))
-                                                           .mapTo(Long.class).one());
-        long beforeApply = count("SELECT count(*) FROM " + eventTable + " WHERE global_order <= " + lastBeforeApply);
-        assertThat(lastBeforeApply - orders[1] + 1).as("global_order has no hole before step 7").isEqualTo(beforeApply);
-        long holesAfter = orders[2] - orders[1] + 1 - orders[0];
+        // The whole Accounts table is gap free: opening, background load, the dry run, and step 7. An apply locks its accounts'
+        // stream heads and checks them for drift before it appends anything, so a background change makes the chunk drift (or the
+        // background append lose its own check, which draws nothing) instead of rolling back appends that already drew global_orders
+        long holes = orders[2] - orders[1] + 1 - orders[0];
+        assertThat(holes).as("global_order holes in the Accounts event table").isZero();
 
         // --- final balances: the view has caught up with every account's last event, and each balance adds up
         await().atMost(Duration.ofMinutes(2))
@@ -265,10 +261,10 @@ class ReconciliationGateIT {
 
         long finished = System.nanoTime();
         System.out.printf("E1 gate: %d lines, %d accounts, %d commands, %d chunks, outcome %s (%d applied), %d drifted applies, %d background commits (%d lost a conflict), " +
-                          "%d global_order holes from rolled-back applies, peak pool %d/%d, %d Accounts reads in steps 4-5 (max oldest_candidate_age %s), " +
+                          "%d global_order holes, peak pool %d/%d, %d Accounts reads in steps 4-5 (max oldest_candidate_age %s), " +
                           "open accounts %d s, import %d s, total %d s%n",
                           LINES, ACCOUNTS, commandCount, chunks, report.outcome(), report.chunksApplied(), drifts, commits.get(), conflicts.get(),
-                          holesAfter, peakActive.get(), POOL_SIZE, dryRunReads.size(),
+                          holes, peakActive.get(), POOL_SIZE, dryRunReads.size(),
                           dryRunReads.stream().map(Read::oldestCandidateAge).max(Comparator.naturalOrder()).orElse(Duration.ZERO),
                           Duration.ofNanos(opened - started).toSeconds(), Duration.ofNanos(imported - opened).toSeconds(),
                           Duration.ofNanos(finished - started).toSeconds());
