@@ -24,7 +24,15 @@ import java.util.function.*;
 
 /**
  * The step DSL's view of the engine. Every method that waits takes a step id written by the author, unique within the
- * instance and computed from the input and earlier results only.
+ * instance and computed from the input and earlier results only. Using one id twice in a run fails the transition.
+ * <p>
+ * A method that waits either returns what the history already holds, or records what to schedule and suspends the run
+ * by throwing the engine's {@link StepSuspension} (an {@link Error}). Never catch it: see
+ * {@link SuspensionSwallowedException}.
+ * <p>
+ * The run sees the history as it was when each line first ran: a waiting call that returns moves the run's position to
+ * the fact that let it return, and {@link #now()} and {@link StepHandle#isDone()} answer for that position, not for
+ * the newest fact. That keeps them the same on every re-run.
  */
 public interface StepContext {
     WorkflowId workflowId();
@@ -47,50 +55,70 @@ public interface StepContext {
                Function<? super R, Object> compensation);
 
     /**
-     * Schedules a step without suspending.
+     * Schedules a step without suspending, with {@link ActivityOptions#defaults()}.
      */
     <R> StepHandle<R> async(String id, Object request, Class<R> resultType);
 
     /**
      * Suspends until every handle is done.
+     *
+     * @throws StepFailedException for the first failed handle in argument order, once all are done
      */
     void all(StepHandle<?>... handles);
 
     /**
-     * Suspends until at least one handle is done, and returns the first done in argument order.
+     * Suspends until at least one handle is done. When some are already done at the run's position, returns the first
+     * of those in argument order; otherwise the one whose result arrived first in the history. Its
+     * {@link StepHandle#result()} throws {@link StepFailedException} when the step failed.
      */
     StepHandle<?> any(StepHandle<?>... handles);
 
     /**
-     * Waits for a signal of the given type, at most {@code timeout}. The step id names the wait and its timer.
+     * Waits for a signal of the given type, at most {@code timeout}. The step id names the wait and its timer. The wait
+     * takes the oldest signal of the type that no earlier wait in the run took, including one that arrived before the
+     * wait was reached; a signal that arrives after the timer fired is left for a later wait.
+     *
+     * @return empty when the timer fired first
      */
     <S> Optional<S> awaitSignal(String id, Class<S> signalType, Duration timeout);
 
     <S> S awaitSignal(String id, Class<S> signalType);
 
+    /**
+     * Waits for the timer {@code id} to fire.
+     */
     void sleep(String id, Duration duration);
 
     /**
      * One step per chunk: chunk {@code n} gets step id {@code <id>#chunk-<nnnn>}. At most {@code maxParallel} chunks
      * are in flight; the next are scheduled as earlier ones complete. Returns the results in chunk order.
+     *
+     * @param requestForChunk the request for chunk {@code n}, numbered from 0
+     * @throws StepFailedException for the first chunk that failed, in history order
      */
     <R> List<R> forEachChunk(String id, long totalItems, int chunkSize, int maxParallel,
                              LongFunction<Object> requestForChunk, Class<R> resultType);
 
     /**
-     * The current fact's timestamp: the same on every re-run.
+     * The timestamp of the fact at the run's position: the current fact's timestamp the first time a line runs, and
+     * the same on every re-run (the start's timestamp before the first wait returns).
      */
     Instant now();
 
     /**
-     * Seeded by the workflow id and the step count.
+     * Seeded by the workflow id, the step count and the number of earlier {@code random()} and {@code uuid()} calls,
+     * so the same line gets the same numbers on every re-run.
      */
     Random random();
 
+    /**
+     * A version 4 UUID from the same seed as {@link #random()}.
+     */
     UUID uuid();
 
     /**
-     * Runs the registered compensations in reverse completion order, then fails the workflow. Use as
+     * Runs the registered compensations in reverse completion order as {@code <step>#compensate} steps, then fails
+     * the workflow once every one has completed or failed. Use as
      * {@code throw ctx.failAndCompensate("...")}.
      */
     WorkflowFailedException failAndCompensate(String reason);

@@ -45,25 +45,42 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * restart is a {@code CancelTimer} followed by a {@code StartTimer}); a {@code CancelTimer} for a timer that is not
  * pending is dropped.
  * <p>
+ * Double run (enforcement layer 3): when the {@link DeterminismVerification} applies to the workflow type, step 3 runs
+ * twice on two independently folded states and the transition fails with {@link NonDeterministicWorkflowException}
+ * when the two effect lists differ. {@link #inMemory()} (tests and shadow runs) always verifies.
+ * <p>
  * An exception from {@code initialState}, {@code evolve} or {@code decide} propagates and nothing is appended.
  * A {@link ConcurrentHistoryAppendException} is not retried here; the persistent engine retries (phase 3).
  */
 public final class TransitionLoop {
     private final HistoryStore         store;
     private final ActivityTypeResolver activityTypes;
-    private final RequestEquality      requestEquality;
+    private final RequestEquality         requestEquality;
+    private final DeterminismVerification determinism;
 
+    /**
+     * A loop that does not run the double run ({@link DeterminismVerification#off()}), the production default.
+     */
     public TransitionLoop(HistoryStore store, ActivityTypeResolver activityTypes, RequestEquality requestEquality) {
+        this(store, activityTypes, requestEquality, DeterminismVerification.off());
+    }
+
+    public TransitionLoop(HistoryStore store, ActivityTypeResolver activityTypes, RequestEquality requestEquality,
+                          DeterminismVerification determinism) {
         this.store = requireNonNull(store, "No store provided");
         this.activityTypes = requireNonNull(activityTypes, "No activityTypes provided");
         this.requestEquality = requireNonNull(requestEquality, "No requestEquality provided");
+        this.determinism = requireNonNull(determinism, "No determinism provided");
     }
 
     /**
-     * An in-memory loop that accepts every request type, with phase 1's {@link RequestEquality#typeNameAndEquals()}.
+     * An in-memory loop for tests and shadow runs: accepts every request type, compares requests with phase 1's
+     * {@link RequestEquality#typeNameAndEquals()}, and runs the double run on every transition
+     * ({@link DeterminismVerification#always()}).
      */
     public static TransitionLoop inMemory() {
-        return new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals());
+        return new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals(),
+                                  DeterminismVerification.always());
     }
 
     public HistoryStore store() {
@@ -102,7 +119,7 @@ public final class TransitionLoop {
             if (!history.isEmpty()) {
                 throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started");
             }
-            state = ((WorkflowDefinition<Object, STATE>) definition).initialState(started.input());
+            state = ((WorkflowDefinition<Object, STATE>) definition).initialState(id, started.input());
         } else {
             if (history.isEmpty()) {
                 throw new IllegalStateException("Workflow " + type.name() + "/" + id + " does not exist");
@@ -112,7 +129,7 @@ public final class TransitionLoop {
                 throw new IllegalArgumentException("Workflow " + type.name() + "/" + id + " runs version " + recordedType.version() +
                                                    ", not the given definition's version " + type.version());
             }
-            state = fold(definition, history);
+            state = fold(definition, id, history);
             var ignoreReason = ignoreReason(view, fact);
             if (ignoreReason != null) {
                 var ignored = new FactIgnored(fact, ignoreReason, at);
@@ -127,6 +144,9 @@ public final class TransitionLoop {
         state = definition.evolve(state, fact, at);
         var effects = requireNonNull(definition.decide(state, fact, at),
                                      "Definition " + definition.getClass().getName() + " returned null from decide");
+        if (determinism.appliesTo(type.name())) {
+            verifyDeterminism(definition, id, history, fact, at, effects);
+        }
 
         var plan = plan(view.copy(), effects, at);
         var appended = new ArrayList<HistoryEvent>();
@@ -149,7 +169,7 @@ public final class TransitionLoop {
     public <STATE> Optional<STATE> state(WorkflowDefinition<?, STATE> definition, WorkflowId id) {
         requireNonNull(definition, "No definition provided");
         var history = store.load(definition.type().name(), requireNonNull(id, "No id provided"));
-        return history.isEmpty() ? Optional.empty() : Optional.ofNullable(fold(definition, history));
+        return history.isEmpty() ? Optional.empty() : Optional.ofNullable(fold(definition, id, history));
     }
 
     /**
@@ -160,17 +180,59 @@ public final class TransitionLoop {
     }
 
     @SuppressWarnings("unchecked")
-    private static <STATE> STATE fold(WorkflowDefinition<?, STATE> definition, List<HistoryEvent> history) {
+    private static <STATE> STATE fold(WorkflowDefinition<?, STATE> definition, WorkflowId id, List<HistoryEvent> history) {
         STATE state = null;
         for (var event : history) {
             if (event instanceof FactEvent factEvent) {
                 if (factEvent instanceof WorkflowStarted started) {
-                    state = ((WorkflowDefinition<Object, STATE>) definition).initialState(started.input());
+                    state = ((WorkflowDefinition<Object, STATE>) definition).initialState(id, started.input());
                 }
                 state = definition.evolve(state, factEvent.fact(), event.at());
             }
         }
         return state;
+    }
+
+    /**
+     * The second run of the double run: a state folded again from the history, independently of the first, the same
+     * fact, and {@code decide} again. Its effects must equal the first run's.
+     */
+    @SuppressWarnings("unchecked")
+    private <STATE> void verifyDeterminism(WorkflowDefinition<?, STATE> definition, WorkflowId id, List<HistoryEvent> history,
+                                           Fact fact, Instant at, List<Effect> first) {
+        STATE state = fact instanceof Fact.Started started
+                      ? ((WorkflowDefinition<Object, STATE>) definition).initialState(id, started.input())
+                      : fold(definition, id, history);
+        state = definition.evolve(state, fact, at);
+        var second = requireNonNull(definition.decide(state, fact, at),
+                                    "Definition " + definition.getClass().getName() + " returned null from decide");
+        if (!sameEffects(first, second)) {
+            throw new NonDeterministicWorkflowException("Workflow " + definition.type() + "/" + id + " is not deterministic: decide returned " +
+                                                        "different effects for the same history and fact " + fact + ". First run: " + first +
+                                                        ", second run: " + second + ". Look for a clock, random number, service call or " +
+                                                        "hash-ordered collection between steps");
+        }
+    }
+
+    private boolean sameEffects(List<Effect> first, List<Effect> second) {
+        if (first.size() != second.size()) {
+            return false;
+        }
+        for (int i = 0; i < first.size(); i++) {
+            var a = first.get(i);
+            var b = second.get(i);
+            boolean same = switch (a) {
+                case Effect.ScheduleActivity x when b instanceof Effect.ScheduleActivity y ->
+                        Objects.equals(x.step(), y.step()) && requestEquality.equal(x.request(), y.request()) && Objects.equals(x.options(), y.options());
+                case Effect.Complete x when b instanceof Effect.Complete y -> requestEquality.equal(x.result(), y.result());
+                case Effect.ContinueAsNew x when b instanceof Effect.ContinueAsNew y -> requestEquality.equal(x.input(), y.input());
+                default -> Objects.equals(a, b);
+            };
+            if (!same) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String ignoreReason(HistoryView view, Fact fact) {

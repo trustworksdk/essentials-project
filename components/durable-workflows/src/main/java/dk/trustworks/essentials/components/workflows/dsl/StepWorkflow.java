@@ -25,6 +25,20 @@ import java.util.List;
  * A workflow written as one method, {@link #run}. The engine calls {@code run} again from the top on every
  * transition; each call ends at the first step that has no result yet, or returns the workflow's result. Only the
  * code between steps must be deterministic: read time with {@link StepContext#now()}, never call services directly.
+ * <p>
+ * How a call of {@code run} ends decides the transition's effects:
+ * <ul>
+ *     <li>a step with no result yet: the effects collected up to that step (the engine drops those already in the
+ *     history)</li>
+ *     <li>{@code run} returns: {@code Complete} with the returned value</li>
+ *     <li>{@code throw ctx.failAndCompensate(reason)}, or a {@link StepFailedException} that {@code run} does not
+ *     catch (G10): the registered compensations as {@code <step>#compensate} steps in reverse completion order, then
+ *     {@code Fail} once every one of them has completed or failed</li>
+ *     <li>{@code throw ctx.continueAsNew(input)}: {@code ContinueAsNew} (refused as a divergence until phase 8)</li>
+ *     <li>any other exception: the transition fails and nothing is recorded</li>
+ *     <li>the run swallowed the engine's {@link StepSuspension}: the transition fails with
+ *     {@link SuspensionSwallowedException}</li>
+ * </ul>
  *
  * @param <INPUT>  the input the workflow is started with
  * @param <RESULT> the workflow's result
@@ -35,18 +49,58 @@ public abstract class StepWorkflow<INPUT, RESULT> implements WorkflowDefinition<
      */
     protected abstract RESULT run(INPUT input, StepContext ctx);
 
+    /**
+     * A journal without a workflow id: {@link StepContext#workflowId()} then throws. The engine uses
+     * {@link #initialState(WorkflowId, Object)}.
+     */
     @Override
     public final StepJournal initialState(INPUT input) {
-        throw new UnsupportedOperationException("Built in phase 2");
+        return new StepJournal(null, input);
+    }
+
+    @Override
+    public final StepJournal initialState(WorkflowId id, INPUT input) {
+        return new StepJournal(id, input);
     }
 
     @Override
     public final StepJournal evolve(StepJournal journal, Fact fact, Instant at) {
-        throw new UnsupportedOperationException("Built in phase 2");
+        journal.record(fact, at);
+        return journal;
     }
 
+    /**
+     * Replays {@link #run} against the journal.
+     */
+    @SuppressWarnings("unchecked")
     @Override
     public final List<Effect> decide(StepJournal journal, Fact fact, Instant at) {
-        throw new UnsupportedOperationException("Built in phase 2");
+        var replay = new Replay(journal);
+        RESULT result;
+        try {
+            result = run((INPUT) journal.input(), replay);
+        } catch (StepSuspension suspension) {
+            if (suspension != replay.suspension()) {
+                throw replay.swallowed(suspension);
+            }
+            return replay.effects();
+        } catch (WorkflowFailedException e) {
+            replay.checkNotSuspended(e);
+            if (e.isContinueAsNew()) {
+                return replay.continueAsNewEffects(e.continueAsNewInput());
+            }
+            return replay.compensateAndFail(e.getMessage());
+        } catch (StepFailedException e) {
+            replay.checkNotSuspended(e);
+            return replay.compensateAndFail(e.getMessage());
+        } catch (RuntimeException | Error e) {
+            replay.checkNotSuspended(e);
+            throw e;
+        } catch (Throwable t) {
+            replay.checkNotSuspended(t);
+            throw new IllegalStateException("run of " + getClass().getName() + " threw " + t, t);
+        }
+        replay.checkNotSuspended(null);
+        return replay.complete(result);
     }
 }

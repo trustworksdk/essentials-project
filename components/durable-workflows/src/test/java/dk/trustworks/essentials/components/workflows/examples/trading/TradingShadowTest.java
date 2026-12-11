@@ -62,7 +62,6 @@ class TradingShadowTest {
     }
 
     @Test
-    @Disabled("Phase 0 specification; enabled in phase 2, when the step DSL runs as a shadow run")
     void a_bank_return_after_payout_credits_the_account() {
         var result = ShadowRun.of(new Withdrawal())
                               .input(new Withdraw("w-1", "a-1", new BigDecimal("50.00"), "DK00"))

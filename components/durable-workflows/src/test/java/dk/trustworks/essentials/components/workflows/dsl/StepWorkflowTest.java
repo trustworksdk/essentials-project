@@ -1,0 +1,399 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.dsl;
+
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.engine.NonDeterministicWorkflowException;
+import dk.trustworks.essentials.components.workflows.shadow.*;
+import org.junit.jupiter.api.Test;
+
+import java.time.*;
+import java.util.*;
+import java.util.function.BiFunction;
+
+import static org.assertj.core.api.Assertions.*;
+
+/**
+ * The step DSL, run as shadow runs: the transition loop with the double run on, a stub per request type and a virtual
+ * clock.
+ */
+class StepWorkflowTest {
+    static final Instant START = Instant.parse("2026-12-14T09:00:00Z");
+
+    record Req(String value) {}
+
+    record Undo(String value) {}
+
+    record Ping(String value) {}
+
+    /**
+     * A step workflow whose run is given by the test. Not registrable (a function field), which a shadow run does not
+     * need.
+     */
+    static final class Flow extends StepWorkflow<String, Object> {
+        private final BiFunction<String, StepContext, Object> body;
+
+        Flow(BiFunction<String, StepContext, Object> body) {
+            this.body = body;
+        }
+
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("Flow", 1);
+        }
+
+        @Override
+        protected Object run(String input, StepContext ctx) {
+            return body.apply(input, ctx);
+        }
+    }
+
+    static ShadowRun shadow(BiFunction<String, StepContext, Object> body) {
+        return ShadowRun.of(new Flow(body))
+                        .startingAt(START)
+                        .input("in")
+                        .stub(Req.class, r -> "ok:" + r.value())
+                        .stub(Undo.class, r -> "undone:" + r.value());
+    }
+
+    static List<Effect> effectsOf(ShadowRunResult result, int transition) {
+        return result.trace().get(transition).effects();
+    }
+
+    static Effect.ScheduleActivity schedule(String step, Object request) {
+        return new Effect.ScheduleActivity(StepId.of(step), request, ActivityOptions.defaults());
+    }
+
+    // ------------------------------------------------------------------------------------------------ steps
+
+    @Test
+    void each_transition_replays_run_and_schedules_the_next_step() {
+        var result = shadow((in, ctx) -> {
+            var a = ctx.step("a", new Req(in), String.class);
+            var b = ctx.step("b", new Req(a), String.class);
+            return a + "|" + b;
+        }).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ok:in|ok:ok:in"));
+        assertThat(effectsOf(result, 0)).containsExactly(schedule("a", new Req("in")));
+        assertThat(effectsOf(result, 1)).containsExactly(schedule("b", new Req("ok:in")));
+        assertThat(effectsOf(result, 2)).containsExactly(new Effect.Complete("ok:in|ok:ok:in"));
+        assertThat(result.finalState()).isInstanceOf(StepJournal.class);
+    }
+
+    @Test
+    void now_is_the_timestamp_at_the_runs_position_and_the_same_on_every_re_run() {
+        var result = shadow((in, ctx) -> {
+            var startedAt = ctx.now();
+            ctx.sleep("nap", Duration.ofHours(1));
+            var b = ctx.step("b", new Req(startedAt + "/" + ctx.now()), String.class);
+            ctx.awaitSignal("ping", Ping.class, Duration.ofDays(1));
+            return b;
+        }).signal(Duration.ofHours(5), new Ping("p")).run();
+
+        // the re-runs at +1h (b's result) and +5h (the signal) ask for b with the same request, or they would diverge
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ok:" + START + "/" + START.plus(Duration.ofHours(1))));
+    }
+
+    @Test
+    void a_failed_step_throws_step_failed_exception_which_run_may_catch() {
+        var result = shadow((in, ctx) -> {
+            try {
+                ctx.step("charge", new Ping("card"), String.class);
+                return "charged";
+            } catch (StepFailedException e) {
+                assertThat(e.step().toString()).isEqualTo("charge");
+                return ctx.step("invoice", new Req("instead: " + e.failure().message()), String.class);
+            }
+        }).stub(Ping.class, r -> {throw new IllegalStateException("declined");}).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ok:instead: declined"));
+    }
+
+    @Test
+    void the_same_step_id_twice_in_one_run_fails_the_transition() {
+        assertThatThrownBy(() -> shadow((in, ctx) -> {
+            ctx.step("a", new Req("1"), String.class);
+            return ctx.step("a", new Req("2"), String.class);
+        }).run()).isInstanceOf(IllegalStateException.class).hasMessageContaining("'a' is used twice");
+    }
+
+    @Test
+    void a_result_of_another_type_than_expected_fails_the_transition_naming_the_step() {
+        assertThatThrownBy(() -> shadow((in, ctx) -> ctx.step("a", new Req("1"), Integer.class)).run())
+                .isInstanceOf(ClassCastException.class)
+                .hasMessageContaining("'a'");
+    }
+
+    // ------------------------------------------------------------------------------------------------ compensation
+
+    @Test
+    void fail_and_compensate_schedules_the_compensations_in_reverse_completion_order_then_fails() {
+        var result = shadow((in, ctx) -> {
+            ctx.step("reserve", new Req("r"), String.class, r -> new Undo("release " + r));
+            ctx.step("charge", new Req("c"), String.class, c -> new Undo("refund " + c));
+            ctx.step("no-undo", new Req("n"), String.class);
+            throw ctx.failAndCompensate("warehouse did not pack");
+        }).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Failed("warehouse did not pack"));
+        assertThat(effectsOf(result, 3)).containsExactly(schedule("charge#compensate", new Undo("refund ok:c")),
+                                                         schedule("reserve#compensate", new Undo("release ok:r")));
+        assertThat(effectsOf(result, 4)).isEmpty();
+        assertThat(effectsOf(result, 5)).containsExactly(new Effect.Fail("warehouse did not pack"));
+    }
+
+    @Test
+    void an_uncaught_step_failure_compensates_and_fails_g10() {
+        var result = shadow((in, ctx) -> {
+            ctx.step("reserve", new Req("r"), String.class, r -> new Undo("release"));
+            ctx.step("charge", new Ping("card"), String.class);
+            return "never";
+        }).stub(Ping.class, r -> {throw new IllegalStateException("declined");}).run();
+
+        assertThat(result.outcome()).isInstanceOf(ShadowOutcome.Failed.class);
+        assertThat(((ShadowOutcome.Failed) result.outcome()).reason()).contains("charge").contains("declined");
+        assertThat(effectsOf(result, 2)).containsExactly(schedule("reserve#compensate", new Undo("release")));
+    }
+
+    @Test
+    void a_failed_compensation_is_named_in_the_failure_reason() {
+        var result = shadow((in, ctx) -> {
+            ctx.step("reserve", new Req("r"), String.class, r -> new Undo("release"));
+            throw ctx.failAndCompensate("stop");
+        }).stub(Undo.class, r -> {throw new IllegalStateException("gone");}).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Failed("stop; compensations that failed: reserve#compensate (gone)"));
+    }
+
+    @Test
+    void fail_and_compensate_without_throwing_its_exception_fails_the_transition() {
+        assertThatThrownBy(() -> shadow((in, ctx) -> {
+            ctx.failAndCompensate("forgot the throw");
+            return "done";
+        }).run()).isInstanceOf(IllegalStateException.class).hasMessageContaining("throw ctx.failAndCompensate");
+    }
+
+    @Test
+    void continue_as_new_is_a_divergence_until_phase_8() {
+        var result = shadow((in, ctx) -> {
+            throw ctx.continueAsNew("next");
+        }).run();
+
+        assertThat(result.outcome()).isInstanceOf(ShadowOutcome.Diverged.class);
+    }
+
+    // ------------------------------------------------------------------------------------------------ parallel steps
+
+    @Test
+    void async_steps_go_out_in_one_transition_and_all_waits_for_every_one() {
+        var result = shadow((in, ctx) -> {
+            var a = ctx.async("a", new Req("1"), String.class);
+            var b = ctx.async("b", new Req("2"), String.class);
+            ctx.all(a, b);
+            return a.result() + "+" + b.result();
+        }).run();
+
+        assertThat(effectsOf(result, 0)).containsExactly(schedule("a", new Req("1")), schedule("b", new Req("2")));
+        assertThat(effectsOf(result, 1)).isEmpty();
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ok:1+ok:2"));
+    }
+
+    @Test
+    void any_returns_the_step_whose_result_arrived_first_on_every_re_run() {
+        var result = shadow((in, ctx) -> {
+            var slow = ctx.async("slow", new Ping("s"), String.class);
+            var fast = ctx.async("fast", new Req("f"), String.class);
+            var first = ctx.any(slow, fast);
+            var winner = (String) first.result();
+            assertThat(slow.isDone() && fast.isDone()).isFalse();   // only the first is done at the run's position
+            ctx.awaitSignal("go", Ping.class);                       // a later re-run sees both results in the history
+            return winner;
+        }).stub(Ping.class, r -> "ping").signal(Duration.ofHours(1), new Ping("go")).run();
+
+        // the shadow runner resolves activities in scheduling order, so 'slow' completes first
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ping"));
+    }
+
+    @Test
+    void all_throws_for_a_failed_handle_once_every_handle_is_done() {
+        var result = shadow((in, ctx) -> {
+            var a = ctx.async("a", new Req("1"), String.class);
+            var b = ctx.async("b", new Ping("2"), String.class);
+            try {
+                ctx.all(a, b);
+                return "both";
+            } catch (StepFailedException e) {
+                return "failed:" + e.step() + ",a done:" + a.isDone();
+            }
+        }).stub(Ping.class, r -> {throw new IllegalStateException("x");}).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("failed:b,a done:true"));
+    }
+
+    @Test
+    void for_each_chunk_keeps_at_most_max_parallel_in_flight_and_returns_results_in_chunk_order() {
+        var result = shadow((in, ctx) -> ctx.forEachChunk("apply", 5, 2, 2, chunk -> new Req("chunk " + chunk), String.class)).run();
+
+        assertThat(effectsOf(result, 0)).containsExactly(schedule("apply#chunk-0000", new Req("chunk 0")),
+                                                         schedule("apply#chunk-0001", new Req("chunk 1")));
+        assertThat(effectsOf(result, 1)).containsExactly(schedule("apply#chunk-0002", new Req("chunk 2")));
+        assertThat(effectsOf(result, 2)).isEmpty();
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(List.of("ok:chunk 0", "ok:chunk 1", "ok:chunk 2")));
+    }
+
+    @Test
+    void for_each_chunk_over_no_items_returns_at_once() {
+        var result = shadow((in, ctx) -> ctx.forEachChunk("apply", 0, 10, 4, chunk -> new Req("c"), String.class)).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(List.of()));
+    }
+
+    @Test
+    void a_failed_chunk_throws_step_failed_exception_naming_the_chunk() {
+        var result = shadow((in, ctx) -> {
+            try {
+                return ctx.forEachChunk("apply", 3, 1, 3, chunk -> chunk == 1 ? new Ping("bad") : new Req("c" + chunk), String.class);
+            } catch (StepFailedException e) {
+                return "failed " + e.step();
+            }
+        }).stub(Ping.class, r -> {throw new IllegalStateException("x");}).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("failed apply#chunk-0001"));
+    }
+
+    // ------------------------------------------------------------------------------------------------ signals and timers
+
+    @Test
+    void await_signal_returns_empty_when_its_timer_fires_first() {
+        var result = shadow((in, ctx) -> ctx.awaitSignal("approval", Ping.class, Duration.ofHours(4)).map(Ping::value).orElse("timed out"))
+                .signal(Duration.ofHours(5), new Ping("late")).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("timed out"));
+        assertThat(effectsOf(result, 0)).containsExactly(new Effect.StartTimer(TimerId.of("approval"), Duration.ofHours(4)));
+    }
+
+    @Test
+    void a_signal_before_the_timeout_is_returned_and_cancels_the_timer() {
+        var result = shadow((in, ctx) -> ctx.awaitSignal("approval", Ping.class, Duration.ofHours(4)).map(Ping::value).orElse("timed out"))
+                .signal(Duration.ofHours(1), new Ping("ok")).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ok"));
+        assertThat(effectsOf(result, 1)).containsExactly(new Effect.CancelTimer(TimerId.of("approval")), new Effect.Complete("ok"));
+    }
+
+    @Test
+    void a_signal_that_arrived_before_the_wait_is_kept_for_it() {
+        var result = shadow((in, ctx) -> {
+            ctx.sleep("nap", Duration.ofHours(2));
+            var first = ctx.awaitSignal("first", Ping.class);
+            var second = ctx.awaitSignal("second", Ping.class, Duration.ofHours(1));
+            return first.value() + "," + second.map(Ping::value).orElse("none");
+        }).signal(Duration.ofHours(1), new Ping("early")).run();
+
+        // one signal, two waits: the first takes it, the second times out
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("early,none"));
+    }
+
+    @Test
+    void sleep_waits_on_the_virtual_clock() {
+        var result = shadow((in, ctx) -> {
+            ctx.sleep("cool-off", Duration.ofDays(2));
+            return ctx.now();
+        }).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(START.plus(Duration.ofDays(2))));
+    }
+
+    // ------------------------------------------------------------------------------------------------ determinism
+
+    static Object randomFlow(String in, StepContext ctx) {
+        var id = ctx.uuid();
+        var a = ctx.step("a", new Req(id.toString()), String.class);
+        return a + "/" + ctx.random().nextInt(1_000_000) + "/" + ctx.workflowId();
+    }
+
+    @Test
+    void random_and_uuid_are_the_same_on_every_re_run_and_seeded_by_the_workflow_id() {
+        var first = shadow(StepWorkflowTest::randomFlow).workflowId(WorkflowId.of("wf-1")).run().outcome();
+        var again = shadow(StepWorkflowTest::randomFlow).workflowId(WorkflowId.of("wf-1")).run().outcome();
+        var other = shadow(StepWorkflowTest::randomFlow).workflowId(WorkflowId.of("wf-2")).run().outcome();
+
+        assertThat(first).isInstanceOf(ShadowOutcome.Completed.class).isEqualTo(again).isNotEqualTo(other);
+        var uuid = UUID.fromString(((String) ((ShadowOutcome.Completed) first).result()).substring(3, 39));
+        assertThat(uuid.version()).isEqualTo(4);
+    }
+
+    /**
+     * Guard: {@code Instant.now()} in {@code run} is caught by the double run on the very first transition.
+     */
+    @Test
+    void the_double_run_catches_a_clock_call_in_run() {
+        var result = assertThatThrownBy(() -> shadow((in, ctx) -> {
+            // Wait until the wall clock moves on, so the two runs of one transition cannot read the same instant
+            var read = Instant.now();
+            while (Instant.now().equals(read)) {
+                Thread.onSpinWait();
+            }
+            return ctx.step("stamp", new Req(read.toString()), String.class);
+        }).run());
+
+        result.isInstanceOf(NonDeterministicWorkflowException.class).hasMessageContaining("Flow");
+    }
+
+    /**
+     * Guard: a {@code catch (Throwable)} around a step swallows the suspension; the runner detects it.
+     */
+    @Test
+    void a_run_that_swallows_the_suspension_fails_the_transition_naming_the_step() {
+        assertThatThrownBy(() -> shadow((in, ctx) -> {
+            try {
+                ctx.step("reserve", new Req("r"), String.class);
+            } catch (Throwable t) {
+                // swallowed
+            }
+            return "went on without the result";
+        }).run()).isInstanceOf(SuspensionSwallowedException.class)
+                 .hasMessageContaining("'reserve'")
+                 .hasMessageContaining("returned normally");
+    }
+
+    @Test
+    void a_swallowed_suspension_followed_by_another_exception_is_detected_too() {
+        assertThatThrownBy(() -> shadow((in, ctx) -> {
+            try {
+                ctx.step("reserve", new Req("r"), String.class);
+            } catch (Error e) {
+                throw new IllegalStateException("translated");
+            }
+            return "x";
+        }).run()).isInstanceOf(SuspensionSwallowedException.class).hasMessageContaining("'reserve'").hasMessageContaining("translated");
+    }
+
+    @Test
+    void catch_exception_does_not_swallow_the_suspension() {
+        var result = shadow((in, ctx) -> {
+            try {
+                return ctx.step("reserve", new Req("r"), String.class);
+            } catch (Exception e) {
+                return "not reached";
+            }
+        }).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ok:r"));
+    }
+}

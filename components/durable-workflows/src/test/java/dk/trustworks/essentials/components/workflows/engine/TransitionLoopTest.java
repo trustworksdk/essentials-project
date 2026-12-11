@@ -75,7 +75,10 @@ class TransitionLoopTest {
         }
     }
 
-    TransitionLoop loop = TransitionLoop.inMemory();
+    /**
+     * Without the double run, so a test can count {@code decide} calls; the double run has its own tests below.
+     */
+    TransitionLoop loop = new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals());
 
     @Test
     void started_runs_decide_with_the_transition_timestamp_and_records_the_effects() {
@@ -345,5 +348,63 @@ class TransitionLoopTest {
         assertThat(equality.equal(new Req("a"), new Req("a"))).isTrue();
         assertThat(equality.equal(new Req("a"), new Req("b"))).isFalse();
         assertThat(equality.equal("a", new Req("a"))).isFalse();
+    }
+
+    // ------------------------------------------------------------------------------------------------ double run (layer 3)
+
+    /**
+     * Hides a counter outside the state: each decide asks for a different request.
+     */
+    static Scripted counting(java.util.concurrent.atomic.AtomicInteger counter) {
+        return new Scripted((s, f) -> List.of(schedule("a", new Req("call-" + counter.incrementAndGet()))));
+    }
+
+    @Test
+    void the_double_run_fails_a_transition_whose_decide_is_not_deterministic_and_appends_nothing() {
+        var verifying = TransitionLoop.inMemory();
+        var definition = counting(new java.util.concurrent.atomic.AtomicInteger());
+
+        assertThatThrownBy(() -> verifying.start(definition, ID, "in", T0))
+                .isInstanceOf(NonDeterministicWorkflowException.class)
+                .hasMessageContaining("Scripted")
+                .hasMessageContaining("call-1")
+                .hasMessageContaining("call-2");
+        assertThat(verifying.store().load(definition.type().name(), ID)).isEmpty();
+    }
+
+    @Test
+    void without_the_double_run_the_same_definition_passes_until_a_replay_diverges() {
+        var definition = counting(new java.util.concurrent.atomic.AtomicInteger());
+        loop.start(definition, ID, "in", T0);
+        var next = loop.transition(definition, ID, new SignalReceived("x"), T0.plusSeconds(1));
+
+        assertThat(next.view().status()).isEqualTo(WorkflowInstanceStatus.DIVERGED);
+    }
+
+    @Test
+    void the_double_run_passes_a_deterministic_decide() {
+        var verifying = TransitionLoop.inMemory();
+        var definition = new Scripted((s, f) -> List.of(schedule("a", new Req("x")), startTimer("t", Duration.ofHours(1))));
+
+        var result = verifying.start(definition, ID, "in", T0);
+
+        assertThat(result.recorded()).hasSize(2);
+    }
+
+    @Test
+    void the_production_opt_in_verifies_only_the_named_types() {
+        var setting = DeterminismVerification.forTypes(WorkflowName.of("Other"));
+        assertThat(setting.appliesTo(WorkflowName.of("Scripted"))).isFalse();
+        assertThat(setting.and(WorkflowName.of("Scripted")).appliesTo(WorkflowName.of("Scripted"))).isTrue();
+        assertThat(DeterminismVerification.off().appliesTo(WorkflowName.of("Scripted"))).isFalse();
+        assertThat(DeterminismVerification.always().appliesTo(WorkflowName.of("Scripted"))).isTrue();
+
+        var optedIn = new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals(),
+                                         DeterminismVerification.forTypes(WorkflowName.of("Scripted")));
+        assertThatThrownBy(() -> optedIn.start(counting(new java.util.concurrent.atomic.AtomicInteger()), ID, "in", T0))
+                .isInstanceOf(NonDeterministicWorkflowException.class);
+
+        var notOptedIn = new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals(), setting);
+        assertThat(notOptedIn.start(counting(new java.util.concurrent.atomic.AtomicInteger()), ID, "in", T0).recorded()).hasSize(1);
     }
 }

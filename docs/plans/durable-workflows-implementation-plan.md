@@ -135,6 +135,25 @@ matched by exact request class.
 (`Instant.now()` in `run` caught by the double run, `catch (Throwable)` caught by the runner, a non-final field refused
 at registration).
 
+**Status: done 2026-12-11.** `StepWorkflow` replays `run` against a `StepJournal` (the facts numbered in history order,
+indexed by step id; `evolve` appends in place, `decide` never changes it). Every `StepContext` call is built: `step`
+with options and compensation, `async`/`all`/`any`, `awaitSignal` with and without a timeout, `sleep`,
+`forEachChunk` (`<id>#chunk-<nnnn>`, at most `maxParallel` in flight, results in chunk order), `now`, `random`,
+`uuid`, `failAndCompensate` (compensations as `<step>#compensate` in reverse completion order, then `Fail`), an
+uncaught `StepFailedException` compensating the same way (G10), and `continueAsNew` (still a divergence until phase 8).
+Suspension is `StepSuspension extends Error`; a run that swallows it fails the transition with
+`SuspensionSwallowedException` naming the step. The double run is `DeterminismVerification` on `TransitionLoop`
+(`always()` in `TransitionLoop.inMemory()` and so every shadow run, `off()` by default, `forTypes(...)` as the
+production opt-in) and fails with `NonDeterministicWorkflowException`. `DurableWorkflowRules` is in `foundation-test`,
+matching definitions by class name. E1's three specs and E2's withdrawal spec are enabled and pass unchanged. Additive
+API: `WorkflowDefinition.initialState(WorkflowId, INPUT)` (default delegates; the DSL needs the id for `workflowId()`
+and the `random()` seed), `ShadowRun.workflowId(...)`, a four-argument `TransitionLoop` constructor. Rule chosen: the
+run has a *position*, the newest fact a returning wait consumed; `now()` is that fact's timestamp and
+`StepHandle.isDone()` answers for that position, so both are the same on every re-run (the design's "the current
+fact's timestamp" holds only the first time a line runs). Deferred: `CancelRequested` in the DSL (phase 5, with
+`CANCELLING`; the journal records it, the run ignores it); compensations and chunks use `ActivityOptions.defaults()`;
+the ESS trap entry for a swallowed suspension (text drafted, added with the `LLM/` and plugin version bump in phase 10).
+
 ## Phase 3: persistence
 
 - One event-log aggregate type `wf_<name>` per workflow type (name validated with

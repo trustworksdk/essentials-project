@@ -43,6 +43,7 @@ final class DefaultShadowRun implements ShadowRun {
     private       boolean                                          inputGiven;
     private       boolean                                          strict  = true;
     private       Instant                                          start   = Instant.EPOCH;
+    private       WorkflowId                                       id      = SHADOW_ID;
 
     DefaultShadowRun(WorkflowDefinition<?, ?> definition) {
         this.definition = requireNonNull(definition, "No definition provided");
@@ -52,6 +53,12 @@ final class DefaultShadowRun implements ShadowRun {
     public ShadowRun input(Object input) {
         this.input = input;
         this.inputGiven = true;
+        return this;
+    }
+
+    @Override
+    public ShadowRun workflowId(WorkflowId workflowId) {
+        this.id = requireNonNull(workflowId, "No workflowId provided");
         return this;
     }
 
@@ -179,7 +186,7 @@ final class DefaultShadowRun implements ShadowRun {
             if (++transitions > MAX_TRANSITIONS) {
                 throw new IllegalStateException("Shadow run of " + definition.type() + " exceeded " + MAX_TRANSITIONS + " transitions at virtual time " + now);
             }
-            var result = loop.transition(definition, SHADOW_ID, fact, now);
+            var result = loop.transition(definition, id, fact, now);
             view = result.view();
             trace.add(new TraceEntry(now, fact, result.recorded()));
             result.appended().stream()
@@ -195,7 +202,7 @@ final class DefaultShadowRun implements ShadowRun {
                 case DIVERGED -> new ShadowOutcome.Diverged(view.stopReason().orElse(null));
                 default -> new ShadowOutcome.Waiting();
             };
-            return new ShadowRunResult(outcome, trace, unstubbed, loop.state(definition, SHADOW_ID).orElse(null));
+            return new ShadowRunResult(outcome, trace, unstubbed, loop.state(definition, id).orElse(null));
         }
     }
 }

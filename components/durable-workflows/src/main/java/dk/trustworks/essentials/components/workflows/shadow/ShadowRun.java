@@ -16,7 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.shadow;
 
-import dk.trustworks.essentials.components.workflows.WorkflowDefinition;
+import dk.trustworks.essentials.components.workflows.*;
 
 import java.time.*;
 import java.util.function.Function;
@@ -50,6 +50,12 @@ public interface ShadowRun {
     int MAX_TRANSITIONS = 10_000;
 
     ShadowRun input(Object input);
+
+    /**
+     * The id the shadow instance runs under. Default {@code shadow-run}. The step DSL seeds {@code random()} and
+     * {@code uuid()} with it, so set it to reproduce a live instance's numbers.
+     */
+    ShadowRun workflowId(WorkflowId workflowId);
 
     /**
      * Resolves every step whose request is of {@code requestType}. A stub may throw to fail the attempt. A stub for the

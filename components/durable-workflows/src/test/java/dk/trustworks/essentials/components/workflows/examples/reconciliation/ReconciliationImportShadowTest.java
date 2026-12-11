@@ -27,9 +27,8 @@ import static dk.trustworks.essentials.components.workflows.examples.reconciliat
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * E1 as a specification: written against the phase-0 API, enabled when the step DSL runs (phase 2).
+ * E1 as a specification: written against the phase-0 API, run as shadow runs since phase 2.
  */
-@Disabled("Phase 0 specification; enabled in phase 2, when the step DSL runs as a shadow run")
 class ReconciliationImportShadowTest {
     static final ImportFile FILE = new ImportFile("file-1", 1_000_000, "abc", new Trailer(2_500, new BigDecimal("100.00")));
 

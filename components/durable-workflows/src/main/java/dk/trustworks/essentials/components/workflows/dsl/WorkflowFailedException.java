@@ -18,10 +18,32 @@ package dk.trustworks.essentials.components.workflows.dsl;
 
 /**
  * Ends a {@link StepWorkflow#run} other than by returning: failing with compensation, or continuing as new.
- * Returned by {@link StepContext}, thrown by the author.
+ * Returned by {@link StepContext}, thrown by the author. One constructed directly fails the workflow and runs its
+ * compensations, as {@link StepContext#failAndCompensate(String)} does.
  */
 public final class WorkflowFailedException extends RuntimeException {
+    private final boolean continueAsNew;
+    private final Object  continueAsNewInput;
+
     public WorkflowFailedException(String message) {
+        this(message, false, null);
+    }
+
+    private WorkflowFailedException(String message, boolean continueAsNew, Object continueAsNewInput) {
         super(message);
+        this.continueAsNew = continueAsNew;
+        this.continueAsNewInput = continueAsNewInput;
+    }
+
+    static WorkflowFailedException continuingAsNew(Object input) {
+        return new WorkflowFailedException("continue as new", true, input);
+    }
+
+    boolean isContinueAsNew() {
+        return continueAsNew;
+    }
+
+    Object continueAsNewInput() {
+        return continueAsNewInput;
     }
 }

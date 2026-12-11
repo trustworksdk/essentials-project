@@ -38,6 +38,17 @@ public interface WorkflowDefinition<INPUT, STATE> {
     STATE initialState(INPUT input);
 
     /**
+     * The state the engine starts an instance with. The default ignores the id; a definition that needs the id in its
+     * state (the step DSL's {@code StepContext.workflowId()} and its seeded {@code random()}) overrides this one.
+     *
+     * @param id    the instance's id
+     * @param input the input the instance is started with
+     */
+    default STATE initialState(WorkflowId id, INPUT input) {
+        return initialState(input);
+    }
+
+    /**
      * Fold a fact into the state. Pure.
      */
     STATE evolve(STATE state, Fact fact, Instant at);
