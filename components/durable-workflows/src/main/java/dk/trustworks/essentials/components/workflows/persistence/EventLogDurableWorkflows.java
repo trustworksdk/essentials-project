@@ -78,7 +78,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * longer current is recorded as ignored. An attempt whose lease or start-to-close timeout runs out times out at its
  * deadline (G39). An {@link AsyncActivity}'s attempt ends with {@link #completeActivity} or {@link #failActivity}.
  * Every activity's failures follow its {@code RetrySchedule} ({@code ActivityAttemptFailed}, the next attempt queued
- * with the backoff as delivery delay). A rollback-only activity is refused by {@link #start()} (phase 5).
+ * with the backoff as delivery delay). A rollback-only activity runs in a unit of work of its own that is always rolled
+ * back, in which every event-store append is refused (G50); its result is recorded like a transactional activity's.
+ * Every transition is checked against the {@link TransitionLimits} (G49).
  */
 public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecycle {
     private static final Logger log = LoggerFactory.getLogger(EventLogDurableWorkflows.class);
@@ -103,6 +105,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final int                                                    parallelConsumers;
     private final int                                                    maxTransitionAttempts;
     private final TransitionLoop                                         loop;
+    private final TransitionLimits                                       limits;
+    private final RollbackOnlyActivities                                 rollbackOnly;
     private final ActivityExecutor                                       executor;
     private final String                                                 workerId;
     private final Duration                                               backpressureDelay;
@@ -126,8 +130,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.workerId = requireNonNull(builder.workerId, "No workerId provided");
         this.backpressureDelay = requireNonNull(builder.backpressureDelay, "No backpressureDelay provided");
         this.shutdownGracePeriod = requireNonNull(builder.shutdownGracePeriod, "No shutdownGracePeriod provided");
+        this.limits = TransitionLimits.of(builder.maxScheduledPerTransition, builder.maxPayloadBytes, EventLogDurableWorkflows::jsonSize);
         this.loop = new TransitionLoop(historyStore, registry, RequestEquality.json(WorkflowJson.mapper()),
-                                       requireNonNull(builder.determinism, "No determinism provided"));
+                                       requireNonNull(builder.determinism, "No determinism provided"), limits);
+        this.rollbackOnly = new RollbackOnlyActivities(unitOfWorkFactory);
+        builder.eventStore.addEventStoreInterceptor(rollbackOnly);
         if (requireNonNull(builder.schemaOwnership, "No schemaOwnership provided") == SchemaOwnership.COMPONENT) {
             PostgresqlCreateSchemaApplier.applyOwnSchema(unitOfWorkFactory, new DurableWorkflowsSchemaContributor());
         }
@@ -156,17 +163,14 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     // ------------------------------------------------------------------------------------------------ lifecycle
 
     /**
-     * Refuses activities this phase cannot run, starts the activity executor, registers every registered workflow
-     * type's {@code wf_<name>} aggregate type and starts a consumer on its queue.
-     *
-     * @throws UnsupportedOperationException for a rollback-only activity (phase 5)
+     * Starts the activity executor, registers every registered workflow type's {@code wf_<name>} aggregate type and
+     * starts a consumer on its queue.
      */
     @Override
     public synchronized void start() {
         if (started) {
             return;
         }
-        registry.activities().forEach(EventLogDurableWorkflows::refuseUnsupported);
         executor.start();
         for (var type : registry.types()) {
             if (consumers.containsKey(type.name())) {
@@ -209,10 +213,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         return started;
     }
 
-    private static void refuseUnsupported(RegisteredActivity activity) {
-        if (activity.annotation().rollbackOnly()) {
-            throw new UnsupportedOperationException("Activity '" + activity.activityType() + "' is rollbackOnly, which the durable workflows engine runs from phase 5 on");
-        }
+    /** The size of a payload measured for {@code maxPayloadBytes}: its bytes serialized as JSON by {@link WorkflowJson} */
+    private static int jsonSize(Object payload) {
+        return WorkflowJson.mapper().writeValueAsBytes(payload).length;
     }
 
     // ------------------------------------------------------------------------------------------------ API
@@ -320,11 +323,14 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * work or a new one, for the instance's current generation. A result for an attempt that is not the current,
      * claimed one, or for a closed step or a stopped instance, is recorded as ignored.
      *
-     * @throws IllegalStateException when the instance does not exist, or the step's activity is not an
-     *                               {@code AsyncActivity} (G44)
+     * @throws IllegalStateException          when the instance does not exist, or the step's activity is not an
+     *                                        {@code AsyncActivity} (G44)
+     * @throws WorkflowLimitExceededException when {@code result} is above {@code maxPayloadBytes} (G49); nothing is
+     *                                        recorded
      */
     @Override
     public void completeActivity(WorkflowName type, WorkflowId id, StepId step, int attempt, Object result) {
+        limits.checkPayload("result of step '" + step + "'", type, id, result);
         settleFromOutside(type, id, step, attempt, view -> new Outcome(new Fact.ActivityCompleted(step, result), false));
     }
 
@@ -421,11 +427,14 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                    .orElseThrow(() -> new IllegalStateException("Workflow " + name + "/" + run.workflowId() + " step '" + run.stepId() +
                                                                                 "' needs activity type '" + scheduled.activityType() +
                                                                                 "', which is not registered in this deployment"));
-            refuseUnsupported(activity);
             if (!activity.annotation().transactional()) {
                 return claim(name, run, tx, scheduled, activity);
             }
-            runTransactional(name, run, tx, scheduled, activity);
+            if (activity.annotation().rollbackOnly()) {
+                runRollbackOnly(name, run, tx, scheduled, activity);
+            } else {
+                runTransactional(name, run, tx, scheduled, activity);
+            }
             return null;
         });
         if (claim != null) {
@@ -446,6 +455,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 var executable = (Activity<Object, Object>) activity.activity();
                 result = executable.execute(scheduled.request(), new TransactionalActivityContext(view.type().orElseThrow(), run.workflowId(),
                                                                                                    run.stepId(), run.attempt()));
+                // G49: inside the savepoint, so an oversized result rolls the activity's writes back
+                limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), result);
                 handle.release(ACTIVITY_SAVEPOINT);
             } catch (Exception e) {
                 // JDBI forgets a savepoint once rolled back to; PostgreSQL drops it at commit
@@ -460,6 +471,38 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             log.debug("Step '{}' of {}/{} failed at attempt {}: {}", run.stepId(), name, run.workflowId(), run.attempt(), failure.toString());
             recordAttemptFailure(name, run.workflowId(), tx, definition, scheduled, run.attempt(), Failure.of(failure),
                                  ActivityAttempts.isNonRetryable(scheduled.options().retry(), failure), null, null);
+        });
+    }
+
+    /**
+     * G50: the activity runs in a unit of work of its own that is always rolled back (see {@link RollbackOnlyActivities});
+     * its result or failure is then recorded in this transition like a transactional activity's.
+     */
+    private void runRollbackOnly(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity) {
+        var view = tx.view;
+        var definition = definitionOf(name, run.workflowId(), view);
+        var context = new TransactionalActivityContext(view.type().orElseThrow(), run.workflowId(), run.stepId(), run.attempt());
+        @SuppressWarnings("unchecked")
+        var executable = (Activity<Object, Object>) activity.activity();
+        var outcome = rollbackOnly.run(activity.activityType(), tx.eventIdOf(scheduled), () -> executable.execute(scheduled.request(), context));
+        Exception failure = outcome.failure();
+        if (failure == null) {
+            try {
+                limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), outcome.result());
+            } catch (WorkflowLimitExceededException e) {
+                failure = e;
+            }
+        }
+        seams.reached(TransitionSeams.Point.ACTIVITY_EXECUTED);
+        var recordedFailure = failure;
+        CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
+            if (recordedFailure == null) {
+                tx.appended(loop.transition(definition, run.workflowId(), new Fact.ActivityCompleted(run.stepId(), outcome.result()), tx.at, tx.history));
+                return;
+            }
+            log.debug("Rollback-only step '{}' of {}/{} failed at attempt {}: {}", run.stepId(), name, run.workflowId(), run.attempt(), recordedFailure.toString());
+            recordAttemptFailure(name, run.workflowId(), tx, definition, scheduled, run.attempt(), Failure.of(recordedFailure),
+                                 ActivityAttempts.isNonRetryable(scheduled.options().retry(), recordedFailure), null, null);
         });
     }
 
@@ -520,6 +563,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 @SuppressWarnings("unchecked")
                 var executable = (Activity<Object, Object>) claim.activity().activity();
                 result = executable.execute(claim.scheduled().request(), context);
+                limits.checkPayload("result of step '" + key.step() + "'", key.type(), key.workflowId(), result);   // G49
             }
         } catch (Exception e) {
             failure = e;
@@ -562,7 +606,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 }));
                 return;
             } catch (RuntimeException e) {
-                if (retry >= ActivityAttempts.COMPLETION_RETRY_DELAYS.size() || !executor.isRunning()) {
+                // a broken limit (G49) fails the same way on every try
+                if (e instanceof WorkflowLimitExceededException || retry >= ActivityAttempts.COMPLETION_RETRY_DELAYS.size() || !executor.isRunning()) {
                     log.warn("Recording the outcome of attempt {} of step '{}' of {}/{} failed; left to the attempt's deadline", claim.attempt(), key.step(),
                              key.type(), key.workflowId(), e);
                     return;
@@ -1020,6 +1065,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private int                                                             maxConcurrentActivities = 256;
         private Duration                                                        backpressureDelay     = Duration.ofMillis(500);
         private Duration                                                        shutdownGracePeriod   = Duration.ofSeconds(30);
+        private int                                                             maxScheduledPerTransition = TransitionLimits.DEFAULT_MAX_SCHEDULED_PER_TRANSITION;
+        private int                                                             maxPayloadBytes       = TransitionLimits.DEFAULT_MAX_PAYLOAD_BYTES;
         private String                                                          workerId              = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
 
         public Builder setRegistry(WorkflowRegistry registry) {
@@ -1136,6 +1183,34 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 throw new IllegalArgumentException("shutdownGracePeriod must not be negative");
             }
             this.shutdownGracePeriod = shutdownGracePeriod;
+            return this;
+        }
+
+        /**
+         * @param maxScheduledPerTransition how many new activities one transition may schedule (G49); 1000 by default.
+         *                                  A transition above it throws {@link WorkflowLimitExceededException}: a
+         *                                  queued one is dead-lettered on its first delivery
+         */
+        public Builder setMaxScheduledPerTransition(int maxScheduledPerTransition) {
+            if (maxScheduledPerTransition < 1) {
+                throw new IllegalArgumentException("maxScheduledPerTransition must be 1 or higher");
+            }
+            this.maxScheduledPerTransition = maxScheduledPerTransition;
+            return this;
+        }
+
+        /**
+         * @param maxPayloadBytes the largest workflow input, signal, activity request, activity result or workflow
+         *                        result, in bytes serialized as JSON (G49); 256 KiB by default. A transition above it
+         *                        throws {@link WorkflowLimitExceededException} (a queued one is dead-lettered on its
+         *                        first delivery); an activity result above it fails the step non-retryably; an
+         *                        oversized {@link #completeActivity} result is thrown to the caller
+         */
+        public Builder setMaxPayloadBytes(int maxPayloadBytes) {
+            if (maxPayloadBytes < 1) {
+                throw new IllegalArgumentException("maxPayloadBytes must be 1 or higher");
+            }
+            this.maxPayloadBytes = maxPayloadBytes;
             return this;
         }
 

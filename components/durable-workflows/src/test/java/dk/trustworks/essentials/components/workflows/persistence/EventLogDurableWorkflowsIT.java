@@ -188,19 +188,6 @@ class EventLogDurableWorkflowsIT extends AbstractWorkflowIT {
     }
 
     @Test
-    void a_rollback_only_activity_is_refused_until_phase_5() {
-        @WorkflowActivity(value = "Test.DryRun", transactional = true, rollbackOnly = true)
-        final class DryRun implements Activity<String, String> {
-            @Override
-            public String execute(String request, ActivityContext ctx) {
-                return request;
-            }
-        }
-        var registry = TestFlow.registry().registerActivity(new DryRun());
-        assertThatThrownBy(() -> startWorkflows(registry)).isInstanceOf(UnsupportedOperationException.class).hasMessageContaining("phase 5");
-    }
-
-    @Test
     void the_aggregate_type_name_is_validated() {
         assertThat(EventLogHistoryStore.aggregateType(NAME).toString()).isEqualTo("wf_TestFlow");
         assertThatThrownBy(() -> EventLogHistoryStore.aggregateType(WorkflowName.of("x; DROP TABLE y")))

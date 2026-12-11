@@ -85,10 +85,24 @@ final class Replay implements StepContext {
      * every one has completed or failed.
      */
     List<Effect> compensateAndFail(String reason) {
+        return compensateAndFail(reason, Set.of());
+    }
+
+    /**
+     * After a cancel (G46): drops every effect the run collected, then compensates every step whose compensation the
+     * run registered, in reverse completion order; {@code Fail} once every compensation has closed and none of the
+     * {@code open} steps (scheduled before the cancel, not closed yet) is still running.
+     */
+    List<Effect> cancelAndFail(String reason, Set<StepId> open) {
+        effects.clear();
+        return compensateAndFail(reason, open);
+    }
+
+    private List<Effect> compensateAndFail(String reason, Set<StepId> open) {
         var ordered = new ArrayList<>(compensations);
         ordered.sort(Comparator.comparingInt(Compensation::completedSeq).reversed());
         var failedCompensations = new ArrayList<String>();
-        boolean allClosed = true;
+        boolean allClosed = open.isEmpty();
         for (var compensation : ordered) {
             var id = StepId.of(compensation.step() + "#compensate");
             var closure = journal.closure(id);

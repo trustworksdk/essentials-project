@@ -28,7 +28,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * What the engine knows about an instance from its history, independent of the definition's own state: which steps are
  * scheduled and which of them are still open, which timers are pending, and whether the instance has stopped.
  * <p>
- * It tells apart only {@link WorkflowInstanceStatus#RUNNING} and the stopped states ({@code COMPLETED}, {@code FAILED},
+ * It tells apart only {@link WorkflowInstanceStatus#RUNNING}, {@link WorkflowInstanceStatus#CANCELLING} (a cancel was
+ * recorded and the instance has not stopped; also for a definition that ignores the cancel) and the stopped states ({@code COMPLETED}, {@code FAILED},
  * {@code DIVERGED}, {@code TERMINATED}; a generation that continued as new counts as {@code COMPLETED}); the waiting
  * states come with the instances view (phase 6).
  */
@@ -90,6 +91,9 @@ public final class HistoryView {
             case HistoryEvent.SignalReceived ignored -> {
             }
             case HistoryEvent.CancelRequested ignored -> {
+                if (status == WorkflowInstanceStatus.RUNNING) {
+                    status = WorkflowInstanceStatus.CANCELLING;
+                }
             }
             case ActivityScheduled s -> scheduled.put(s.step(), s);
             case TimerStarted s -> pendingTimers.put(s.timer(), s.dueAt());
@@ -132,10 +136,11 @@ public final class HistoryView {
 
     /**
      * @return true after {@code Complete}, {@code Fail}, a divergence or a termination: every later fact is recorded as
-     * ignored
+     * ignored. {@link WorkflowInstanceStatus#CANCELLING} (a cancel was recorded, the instance has not stopped yet) is not
+     * stopped
      */
     public boolean isStopped() {
-        return status != WorkflowInstanceStatus.RUNNING;
+        return status != WorkflowInstanceStatus.RUNNING && status != WorkflowInstanceStatus.CANCELLING;
     }
 
     /**

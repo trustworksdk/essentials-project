@@ -49,7 +49,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * twice on two independently folded states and the transition fails with {@link NonDeterministicWorkflowException}
  * when the two effect lists differ. {@link #inMemory()} (tests and shadow runs) always verifies.
  * <p>
- * An exception from {@code initialState}, {@code evolve} or {@code decide} propagates and nothing is appended.
+ * An exception from {@code initialState}, {@code evolve} or {@code decide} propagates and nothing is appended; so does a
+ * {@link WorkflowLimitExceededException} from the {@link TransitionLimits} (none for {@link #inMemory()}).
  * A {@link ConcurrentHistoryAppendException} is not retried here; the persistent engine retries (phase 3).
  */
 public final class TransitionLoop {
@@ -57,6 +58,7 @@ public final class TransitionLoop {
     private final ActivityTypeResolver activityTypes;
     private final RequestEquality         requestEquality;
     private final DeterminismVerification determinism;
+    private final TransitionLimits        limits;
 
     /**
      * A loop that does not run the double run ({@link DeterminismVerification#off()}), the production default.
@@ -67,6 +69,17 @@ public final class TransitionLoop {
 
     public TransitionLoop(HistoryStore store, ActivityTypeResolver activityTypes, RequestEquality requestEquality,
                           DeterminismVerification determinism) {
+        this(store, activityTypes, requestEquality, determinism, TransitionLimits.none());
+    }
+
+    /**
+     * @param limits checked on every transition (G49): the workflow input and a signal before anything is appended, and
+     *               the new activity requests, their number and a {@code Complete} result before the effects are
+     *               appended
+     */
+    public TransitionLoop(HistoryStore store, ActivityTypeResolver activityTypes, RequestEquality requestEquality,
+                          DeterminismVerification determinism, TransitionLimits limits) {
+        this.limits = requireNonNull(limits, "No limits provided");
         this.store = requireNonNull(store, "No store provided");
         this.activityTypes = requireNonNull(activityTypes, "No activityTypes provided");
         this.requestEquality = requireNonNull(requestEquality, "No requestEquality provided");
@@ -132,6 +145,12 @@ public final class TransitionLoop {
         requireNonNull(history, "No history provided");
         var type = requireNonNull(definition.type(), "Definition " + definition.getClass().getName() + " returned no type");
 
+        switch (fact) {
+            case Fact.Started started -> limits.checkPayload("input", type.name(), id, started.input());
+            case Fact.SignalReceived signal -> limits.checkPayload("signal", type.name(), id, signal.signal());
+            default -> {
+            }
+        }
         var view = HistoryView.of(history);
         STATE state;
         if (fact instanceof Fact.Started started) {
@@ -167,7 +186,7 @@ public final class TransitionLoop {
             verifyDeterminism(definition, id, history, fact, at, effects);
         }
 
-        var plan = plan(view.copy(), effects, at);
+        var plan = plan(type.name(), id, view.copy(), effects, at);
         var appended = new ArrayList<HistoryEvent>();
         appended.add(factEvent);
         if (plan.divergence != null) {
@@ -304,7 +323,7 @@ public final class TransitionLoop {
     private record Plan(List<HistoryEvent> events, List<Effect> recorded, List<Effect> dropped, String divergence) {
     }
 
-    private Plan plan(HistoryView working, List<Effect> effects, Instant at) {
+    private Plan plan(WorkflowName type, WorkflowId id, HistoryView working, List<Effect> effects, Instant at) {
         var events = new ArrayList<HistoryEvent>();
         var recorded = new ArrayList<Effect>();
         var dropped = new ArrayList<Effect>();
@@ -333,6 +352,7 @@ public final class TransitionLoop {
                         return diverged("step '" + schedule.step() + "' asks for request type " + schedule.request().getClass().getName() +
                                         ", which no registered activity handles");
                     }
+                    limits.checkPayload("request of step '" + schedule.step() + "'", type, id, schedule.request());
                     event = new ActivityScheduled(schedule.step(), activityType.get(), schedule.request(),
                                                   schedule.options() != null ? schedule.options() : ActivityOptions.defaults(), at);
                 }
@@ -354,6 +374,7 @@ public final class TransitionLoop {
                 }
                 case Effect.Complete complete -> {
                     terminal = effect;
+                    limits.checkPayload("result", type, id, complete.result());
                     event = new WorkflowCompleted(complete.result(), at);
                 }
                 case Effect.Fail fail -> {
@@ -368,6 +389,7 @@ public final class TransitionLoop {
             events.add(event);
             recorded.add(effect);
         }
+        limits.checkScheduled(type, id, (int) events.stream().filter(ActivityScheduled.class::isInstance).count());
         return new Plan(events, recorded, dropped, null);
     }
 

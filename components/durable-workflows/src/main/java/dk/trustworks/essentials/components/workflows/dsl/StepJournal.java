@@ -49,6 +49,7 @@ public final class StepJournal {
     private final Map<TimerId, Integer>     firedTimers = new HashMap<>();
     private final List<Signal>              signals    = new ArrayList<>();
     private       String                    cancelReason;
+    private       int                       cancelSeq  = -1;
 
     StepJournal(WorkflowId id, Object input) {
         this.id = id;
@@ -68,6 +69,7 @@ public final class StepJournal {
             case Fact.CancelRequested cancel -> {
                 if (cancelReason == null) {
                     cancelReason = cancel.reason() != null ? cancel.reason() : "";
+                    cancelSeq = seq;
                 }
             }
         }
@@ -93,10 +95,41 @@ public final class StepJournal {
     }
 
     /**
-     * @return the cancellation reason once a {@code CancelRequested} was folded (acted on from phase 5)
+     * @return the cancellation reason once a {@code CancelRequested} was folded (the DSL then compensates and fails, G46)
      */
     public Optional<String> cancelRequested() {
         return Optional.ofNullable(cancelReason);
+    }
+
+    /**
+     * The journal as it was before the fact at {@code seq} was folded: what {@code run} saw at that point.
+     */
+    StepJournal before(int seq) {
+        var copy = new StepJournal(id, input);
+        copy.timestamps.addAll(timestamps.subList(0, seq));
+        closures.forEach((step, closure) -> {
+            if (closure.seq() < seq) {
+                copy.closures.put(step, closure);
+            }
+        });
+        firedTimers.forEach((timer, firedSeq) -> {
+            if (firedSeq < seq) {
+                copy.firedTimers.put(timer, firedSeq);
+            }
+        });
+        signals.stream().filter(signal -> signal.seq() < seq).forEach(copy.signals::add);
+        if (cancelSeq >= 0 && cancelSeq < seq) {
+            copy.cancelReason = cancelReason;
+            copy.cancelSeq = cancelSeq;
+        }
+        return copy;
+    }
+
+    /**
+     * @return the position of the first {@code CancelRequested} in the journal, or -1
+     */
+    int cancelSeq() {
+        return cancelSeq;
     }
 
     Instant timestampAt(int seq) {

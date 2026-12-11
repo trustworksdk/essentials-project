@@ -19,7 +19,7 @@ package dk.trustworks.essentials.components.workflows.dsl;
 import dk.trustworks.essentials.components.workflows.*;
 
 import java.time.Instant;
-import java.util.List;
+import java.util.*;
 
 /**
  * A workflow written as one method, {@link #run}. The engine calls {@code run} again from the top on every
@@ -34,6 +34,10 @@ import java.util.List;
  *     <li>{@code throw ctx.failAndCompensate(reason)}, or a {@link StepFailedException} that {@code run} does not
  *     catch (G10): the registered compensations as {@code <step>#compensate} steps in reverse completion order, then
  *     {@code Fail} once every one of them has completed or failed</li>
+ *     <li>a cancel was recorded ({@code CancelRequested}, G46): the run's other effects are dropped; every step
+ *     whose compensation the run registered is compensated in reverse completion order, then {@code Fail}
+ *     "cancelled: &lt;reason&gt;" once every compensation has closed and no step that was running at the cancel is
+ *     still open. Such a step that completes is compensated too; one that fails needs no compensation</li>
  *     <li>{@code throw ctx.continueAsNew(input)}: {@code ContinueAsNew} (refused as a divergence until phase 8)</li>
  *     <li>any other exception: the transition fails and nothing is recorded</li>
  *     <li>the run swallowed the engine's {@link StepSuspension}: the transition fails with
@@ -70,12 +74,37 @@ public abstract class StepWorkflow<INPUT, RESULT> implements WorkflowDefinition<
     }
 
     /**
-     * Replays {@link #run} against the journal.
+     * Replays {@link #run} against the journal. After a {@code CancelRequested} the run's own outcome is discarded
+     * (G46): see {@link Replay#cancelAndFail}.
      */
-    @SuppressWarnings("unchecked")
     @Override
     public final List<Effect> decide(StepJournal journal, Fact fact, Instant at) {
         var replay = new Replay(journal);
+        var effects = replay(journal, replay);
+        var cancelReason = journal.cancelRequested();
+        if (cancelReason.isEmpty()) {
+            return effects;
+        }
+        return replay.cancelAndFail("cancelled: " + cancelReason.get(), openAtCancel(journal));
+    }
+
+    /**
+     * The steps the run had scheduled when the cancel was folded (re-running it against the journal as it was then)
+     * and that have not closed since.
+     */
+    private Set<StepId> openAtCancel(StepJournal journal) {
+        var before = journal.before(journal.cancelSeq());
+        var open = new LinkedHashSet<StepId>();
+        for (var effect : replay(before, new Replay(before))) {
+            if (effect instanceof Effect.ScheduleActivity schedule && journal.closure(schedule.step()) == null) {
+                open.add(schedule.step());
+            }
+        }
+        return open;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Effect> replay(StepJournal journal, Replay replay) {
         RESULT result;
         try {
             result = run((INPUT) journal.input(), replay);

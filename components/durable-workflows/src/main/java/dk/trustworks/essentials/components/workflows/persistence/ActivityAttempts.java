@@ -18,6 +18,7 @@ package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import dk.trustworks.essentials.components.workflows.activity.RollbackOnlyAppendRefusedException;
 
 import java.time.*;
 import java.util.*;
@@ -37,9 +38,13 @@ final class ActivityAttempts {
     }
 
     /**
-     * @return true when {@code failure} is an instance of one of the schedule's non-retryable types
+     * @return true when {@code failure} is an instance of one of the schedule's non-retryable types, a
+     * {@link WorkflowLimitExceededException} or a {@link RollbackOnlyAppendRefusedException}
      */
     static boolean isNonRetryable(RetrySchedule retry, Throwable failure) {
+        if (failure instanceof WorkflowLimitExceededException || failure instanceof RollbackOnlyAppendRefusedException) {
+            return true;                                                         // G49, G50: retrying cannot help
+        }
         return retry.nonRetryable().stream().anyMatch(t -> t.isInstance(failure));
     }
 
