@@ -1,7 +1,10 @@
 {
-  "step" : "reserve",
-  "attempt" : 2,
-  "worker" : "node-1",
-  "leaseUntil" : "2026-12-14T09:01:00.123456Z",
-  "at" : "2026-12-14T09:00:00.123456Z"
+  "eventName" : "wf.ActivityStarted",
+  "payload" : {
+    "step" : "reserve",
+    "attempt" : 2,
+    "worker" : "node-1",
+    "leaseUntil" : "2026-12-14T09:01:00.123456Z",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

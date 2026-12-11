@@ -1,11 +1,14 @@
 {
-  "step" : "reserve",
-  "attempt" : 1,
-  "failure" : {
-    "exceptionType" : "java.lang.IllegalStateException",
-    "message" : "boom",
-    "timedOut" : false
-  },
-  "nextAttempt" : "2026-12-14T09:00:01.123456Z",
-  "at" : "2026-12-14T09:00:00.123456Z"
+  "eventName" : "wf.ActivityAttemptFailed",
+  "payload" : {
+    "step" : "reserve",
+    "attempt" : 1,
+    "failure" : {
+      "exceptionType" : "java.lang.IllegalStateException",
+      "message" : "boom",
+      "timedOut" : false
+    },
+    "nextAttempt" : "2026-12-14T09:00:01.123456Z",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

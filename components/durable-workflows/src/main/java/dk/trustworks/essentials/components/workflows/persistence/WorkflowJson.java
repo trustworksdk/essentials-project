@@ -16,7 +16,6 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.*;
 import dk.trustworks.essentials.components.foundation.json.EssentialsObjectMappers;
 import dk.trustworks.essentials.components.workflows.Fact;
 import tools.jackson.core.JsonParser;
@@ -59,10 +58,11 @@ public final class WorkflowJson {
     }
 
     /**
-     * @return a new event serializer over {@link #mapper()}, for the {@code wf_<name>} stream configurations
+     * @return a new event serializer over {@link #mapper()}, for the {@code wf_<name>} stream configurations; it persists
+     * each history record under its stable {@link HistoryEventNames event name}, not its class name (decision G32)
      */
-    public static JSONEventSerializer eventSerializer() {
-        return new Jackson3JSONEventSerializer(MAPPER);
+    public static HistoryEventSerializer eventSerializer() {
+        return new HistoryEventSerializer(MAPPER);
     }
 
     /**

@@ -1,4 +1,7 @@
 {
-  "reason" : "step reserve failed: boom",
-  "at" : "2026-12-14T09:00:00.123456Z"
+  "eventName" : "wf.WorkflowFailed",
+  "payload" : {
+    "reason" : "step reserve failed: boom",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

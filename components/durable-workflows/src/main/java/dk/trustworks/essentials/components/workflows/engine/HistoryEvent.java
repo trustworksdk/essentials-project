@@ -32,8 +32,10 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * <p>
  * <b>A JSON contract since phase 3.</b> Each record is the payload of one event in the instance's event-log stream
  * (aggregate type {@code wf_<name>}), serialized by the mapper of
- * {@code dk.trustworks.essentials.components.workflows.persistence.WorkflowJson}. Every record has a golden document in
- * the module's tests that is never regenerated: never rename a record, a component or a nested type here. An application
+ * {@code dk.trustworks.essentials.components.workflows.persistence.WorkflowJson} and persisted under a stable event name,
+ * {@code wf.<RecordName>}, from the table in {@code HistoryEventNames} (decision G32), not its class name: a record may
+ * be moved or renamed, as long as its table entry keeps its name. Every record has a golden document in the module's
+ * tests that is never regenerated: never rename a component or change a nested type's JSON here. An application
  * object inside a record (an input, a request, a result, a signal) is written wrapped in its class name,
  * {@code {"com.acme.PlaceOrder": {...}}}, so it obeys the Jackson 3 constructor-parameter-name rule like any event
  * payload; a {@code String} or a number is written as it is.

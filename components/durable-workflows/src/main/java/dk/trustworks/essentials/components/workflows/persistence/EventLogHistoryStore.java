@@ -33,7 +33,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 /**
  * The persistent {@link HistoryStore}: one event-log aggregate type {@code wf_<name>} per workflow type, one stream per
  * instance (aggregate id = the workflow id; generation {@code n > 0} will be {@code <workflowId>~<n>}, decision G3),
- * one event per {@link HistoryEvent}, serialized with {@link WorkflowJson}.
+ * one event per {@link HistoryEvent}, serialized with {@link WorkflowJson} under its stable {@link HistoryEventNames event
+ * name} {@code wf.<RecordName>} (decision G32), never its class name.
  * <p>
  * Every call needs an active unit of work of the event store's {@code UnitOfWorkFactory}: loads read and appends write
  * in it, so a transition's appends commit with whatever else the unit of work does. {@link #append} appends after event
@@ -70,7 +71,7 @@ public final class EventLogHistoryStore implements HistoryStore {
 
     /**
      * Registers {@code wf_<name>} with the event store (and so with the event log, which creates its tables) with the
-     * {@link WorkflowJson} serializer and string aggregate ids.
+     * {@link HistoryEventSerializer} of {@link WorkflowJson} and string aggregate ids.
      */
     public void register(WorkflowName name) {
         eventStore.addAggregateEventStreamConfiguration(new EventLogAggregateEventStreamConfiguration(aggregateType(name),
@@ -89,10 +90,12 @@ public final class EventLogHistoryStore implements HistoryStore {
         }
         var entries = new ArrayList<Entry>();
         for (var event : stream.get().eventList()) {
-            Object payload = event.event().deserialize();
-            if (!(payload instanceof HistoryEvent historyEvent)) {
-                throw new IllegalStateException("Workflow " + type + "/" + id + " has an event of type " + payload.getClass().getName() +
-                                                " in its history stream, which is not a workflow history record");
+            HistoryEvent historyEvent;
+            try {
+                historyEvent = HistoryEventSerializer.deserialize(event.event());
+            } catch (IllegalStateException e) {
+                throw new IllegalStateException("Workflow " + type + "/" + id + " has an event in its history stream that is not a workflow history record: " +
+                                                e.getMessage(), e);
             }
             entries.add(new Entry(historyEvent, event.eventId()));
         }

@@ -1,9 +1,12 @@
 {
-  "step" : "reserve",
-  "failure" : {
-    "exceptionType" : null,
-    "message" : "lease ran out",
-    "timedOut" : true
-  },
-  "at" : "2026-12-14T09:00:00.123456Z"
+  "eventName" : "wf.ActivityFailed",
+  "payload" : {
+    "step" : "reserve",
+    "failure" : {
+      "exceptionType" : null,
+      "message" : "lease ran out",
+      "timedOut" : true
+    },
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

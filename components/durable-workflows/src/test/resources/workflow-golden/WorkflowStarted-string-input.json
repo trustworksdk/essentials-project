@@ -1,8 +1,11 @@
 {
-  "type" : {
-    "name" : "OrderLifecycle",
-    "version" : 1
-  },
-  "input" : "o-1",
-  "at" : "2026-12-14T09:00:00.123456Z"
+  "eventName" : "wf.WorkflowStarted",
+  "payload" : {
+    "type" : {
+      "name" : "OrderLifecycle",
+      "version" : 1
+    },
+    "input" : "o-1",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

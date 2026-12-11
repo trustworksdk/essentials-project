@@ -371,18 +371,26 @@ compensation is just more effects; the DSL bookkeeps it.
 
 ### Queues
 
-One durable queue per workflow type, `wf:<type name>`, carries three message kinds, all `OrderedMessage`s keyed by
-workflow id:
+One durable queue per workflow type, `wf:<type name>`, carries three message kinds, all plain `Message`s (not
+`OrderedMessage`s, decision G26) with the instance's `workflowId` and the `historyOrder` of the entry that queued them
+in the message metadata:
 
 | Message | Sent by | Consumer does |
 |---|---|---|
-| `RunActivity(workflowId, stepId, attempt)` | a transition that scheduled an activity, or a failed attempt with retries left | runs the activity, then a transition with its outcome |
-| `FireTimer(workflowId, timerId)` | a transition that started a timer, with `deliveryDelay` = the timer's duration | a transition with `TimerFired`, unless the history shows it cancelled |
-| `Resume(workflowId)` | an operator retry or a divergence resolution | a transition with no new fact (re-runs `decide`) |
+| `RunActivity(workflowId, generation, stepId, attempt)` | a transition that scheduled an activity, or a failed attempt with retries left (with the backoff as `deliveryDelay`) | runs the activity, then a transition with its outcome; ignored when the attempt is no longer current |
+| `FireTimer(workflowId, generation, timerId, dueAt)` | a transition that started a timer, with `deliveryDelay` = the timer's duration | a transition with `TimerFired`, unless the history no longer shows that timer pending with that `dueAt` (G27) |
+| `Resume(workflowId, generation)` | an operator retry or a divergence resolution | queues a `RunActivity` per open step and a `FireTimer` per pending timer (G30) |
 
-The key is used for observability and dead-letter grouping. Correctness does not depend on key order: two messages of
-the same instance handled at once are serialised by the optimistic append (below). The plain `PostgresqlDurableQueues`
-and the shard-owned engine both work.
+| Metadata key | Value |
+|---|---|
+| `workflowId` | the instance's workflow id, for observability and dead-letter grouping |
+| `historyOrder` | the message's position: the size of the history after the entry that queued it |
+
+The messages are not ordered by key on purpose: both queue engines deliver an ordered key strictly in order, so a
+timer's delayed message, a cancelled timer's too, would hold back every later message of its instance until it was due.
+Correctness does not depend on delivery order: two messages of the same instance handled at once are serialised by the
+instance-head lock and the optimistic append (G25). The plain `PostgresqlDurableQueues` and the shard-owned engine both
+work.
 
 ### A transition
 
@@ -879,10 +887,11 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G25 | The event log's rule: after a lost optimistic append the transaction must be rolled back, so "retry in the same handler call" cannot reuse the transaction as it is | Every transition runs in a JDBC savepoint and first locks its `wf_instance_heads` row (`SELECT ... FOR UPDATE`; `start` inserts it). The lock serialises an instance's transitions, so a lost append is left to writers outside the engine; it rolls back to the savepoint and retries, at most `maxTransitionAttempts` (3) times, then propagates to the queue's redelivery or the caller. Any other exception also rolls back to the savepoint first, so a caller that catches it and commits keeps nothing of the transition |
 | G26 | `OrderedMessage`s keyed by workflow id (the *Queues* table) | **Plain `Message`s**, with the workflow id and the history position as metadata (`workflowId`, `historyOrder`). Both queue engines deliver an ordered key strictly in order, so a timer's delayed message (a cancelled one too) held every later message of its instance until it was due; E2 stalled on it. Order was never needed (G25 serialises transitions) |
 | G27 | How a `FireTimer` knows it is stale | It carries the timer's `dueAt`; it fires only when the history shows that timer pending with that very due time. A cancelled timer, and one cancelled and started again under the same id, are acknowledged and ignored. A cancelled timer's message stays queued until due |
-| G28 | How the history stores the application's objects (`Object input`, request, result, signal) | Wrapped in their class name, `{"com.acme.PlaceOrder": {...}}` (Jackson `@JsonTypeInfo(use = CLASS, include = WRAPPER_OBJECT)`, the annotation package both Jackson majors share); a `String` or number as it is. The `wf_<name>` types are registered with their own serializer (`WorkflowJson`), whose type validator allows class names for `Object`; no other event type is affected. A `Fact` inside `FactIgnored` is written under its kind's name. The history records' class names are the persisted event types, so the records are never renamed |
+| G28 | How the history stores the application's objects (`Object input`, request, result, signal) | Wrapped in their class name, `{"com.acme.PlaceOrder": {...}}` (Jackson `@JsonTypeInfo(use = CLASS, include = WRAPPER_OBJECT)`, the annotation package both Jackson majors share); a `String` or number as it is. The `wf_<name>` types are registered with their own serializer (`WorkflowJson`), whose type validator allows class names for `Object`; no other event type is affected. A `Fact` inside `FactIgnored` is written under its kind's name. The history records themselves are persisted under stable `wf.*` event names, not their class names (G32) |
 | G29 | Transactional activity failures | The activity runs in a savepoint of its own: a throw rolls its writes back, then the step's `RetrySchedule` decides: `ActivityAttemptFailed` plus the next `RunActivity` with the backoff as delivery delay, or `ActivityFailed` after the last attempt or for a non-retryable type. `ActivityAttemptFailed(step, attempt, failure, nextAttempt, at)` is a history record, not a fact. A `RunActivity` for an attempt that is no longer current is ignored |
 | G30 | `Resume` before divergence resolution exists | It queues a `RunActivity` for every open step and a `FireTimer` for every pending timer and appends nothing: an operator's way to restart an instance whose messages were dead-lettered |
 | G31 | `CausationContext` around a transition | Bound to the history entry that caused a queued transition: the `ActivityScheduled` of a `RunActivity` (so a transactional activity's events and the step's result name it as their cause) and the `TimerStarted` of a `FireTimer`. `start`, `signal`, `cancel` and `terminate` keep the caller's context |
+| G32 | The event type a history record is persisted under (decision QP-5951667853, 2026-12-11) | **A stable name, `wf.<RecordName>`** (e.g. `wf.ActivityCompleted`), stored as the event store's `EventName` instead of the record's class name, so the engine can move or rename its record classes. `HistoryEventNames` holds the one table that maps every `HistoryEvent` record to its name and back (a test asserts each record has exactly one); `WorkflowJson.eventSerializer()` (`HistoryEventSerializer`) writes a record under its name and reads it back by name, since the event store hands back named events as raw JSON. The application objects inside a record keep their class names (G28). The golden documents pin each record's name with its payload; they were regenerated once for this, allowed only because the module had never been released |
 
 ## Later
 

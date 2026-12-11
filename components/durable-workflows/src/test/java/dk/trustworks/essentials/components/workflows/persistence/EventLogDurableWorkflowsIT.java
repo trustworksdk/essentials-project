@@ -182,8 +182,8 @@ class EventLogDurableWorkflowsIT extends AbstractWorkflowIT {
         awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
 
         var events = persistedEvents(NAME, id);
-        var scheduledA = events.stream().filter(e -> e.event().deserialize() instanceof ActivityScheduled s && s.step().is("a")).findFirst().orElseThrow();
-        var completedA = events.stream().filter(e -> e.event().deserialize() instanceof HistoryEvent.ActivityCompleted c && c.step().is("a")).findFirst().orElseThrow();
+        var scheduledA = events.stream().filter(e -> HistoryEventSerializer.deserialize(e.event()) instanceof ActivityScheduled s && s.step().is("a")).findFirst().orElseThrow();
+        var completedA = events.stream().filter(e -> HistoryEventSerializer.deserialize(e.event()) instanceof HistoryEvent.ActivityCompleted c && c.step().is("a")).findFirst().orElseThrow();
         assertThat(completedA.causedByEventId()).contains(scheduledA.eventId());
     }
 

@@ -1,9 +1,12 @@
 {
-  "fact" : {
-    "CancelRequested" : {
-      "reason" : "too late"
-    }
-  },
-  "reason" : "instance is COMPLETED",
-  "at" : "2026-12-14T09:00:00.123456Z"
+  "eventName" : "wf.FactIgnored",
+  "payload" : {
+    "fact" : {
+      "CancelRequested" : {
+        "reason" : "too late"
+      }
+    },
+    "reason" : "instance is COMPLETED",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

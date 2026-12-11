@@ -1,5 +1,8 @@
 {
-  "timer" : "day-close",
-  "dueAt" : "2026-12-14T17:00:00.123456Z",
-  "at" : "2026-12-14T09:00:00.123456Z"
+  "eventName" : "wf.TimerStarted",
+  "payload" : {
+    "timer" : "day-close",
+    "dueAt" : "2026-12-14T17:00:00.123456Z",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

@@ -1,14 +1,17 @@
 {
-  "fact" : {
-    "ActivityFailed" : {
-      "step" : "reserve",
-      "failure" : {
-        "exceptionType" : "java.lang.IllegalStateException",
-        "message" : "boom",
-        "timedOut" : false
+  "eventName" : "wf.FactIgnored",
+  "payload" : {
+    "fact" : {
+      "ActivityFailed" : {
+        "step" : "reserve",
+        "failure" : {
+          "exceptionType" : "java.lang.IllegalStateException",
+          "message" : "boom",
+          "timedOut" : false
+        }
       }
-    }
-  },
-  "reason" : "instance is FAILED",
-  "at" : "2026-12-14T09:00:00.123456Z"
+    },
+    "reason" : "instance is FAILED",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

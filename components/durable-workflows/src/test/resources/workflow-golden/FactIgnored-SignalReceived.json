@@ -1,14 +1,17 @@
 {
-  "fact" : {
-    "SignalReceived" : {
-      "signal" : {
-        "dk.trustworks.essentials.components.workflows.persistence.GoldenPayloads$Fill" : {
-          "fillId" : "f-2",
-          "quantity" : 1
+  "eventName" : "wf.FactIgnored",
+  "payload" : {
+    "fact" : {
+      "SignalReceived" : {
+        "signal" : {
+          "dk.trustworks.essentials.components.workflows.persistence.GoldenPayloads$Fill" : {
+            "fillId" : "f-2",
+            "quantity" : 1
+          }
         }
       }
-    }
-  },
-  "reason" : "instance is COMPLETED",
-  "at" : "2026-12-14T09:00:00.123456Z"
+    },
+    "reason" : "instance is COMPLETED",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
 }

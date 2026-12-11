@@ -16,12 +16,13 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.EventJSON;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.EventName;
 import dk.trustworks.essentials.components.foundation.json.EssentialsObjectMappers;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import org.junit.jupiter.api.*;
-import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -34,13 +35,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * The JSON contract of the persisted engine records (plan ground rule: every persisted engine record gets a golden
- * document when it is introduced). Each record is written by {@link WorkflowJson#mapper()} (history) or the queue's
- * Essentials mapper (queue messages) and must equal its document in {@code src/test/resources/workflow-golden}, and the
- * document must read back to the record.
+ * document when it is introduced). A history record's document is what the event store persists for it: its stable
+ * event name ({@link HistoryEventNames}, decision G32) and its payload, written by {@link WorkflowJson#eventSerializer()}.
+ * A queue message's document is its JSON from the queue's Essentials mapper. What is written must equal the document,
+ * and the document must read back to the record.
  * <p>
  * <b>Never regenerate a golden document.</b> A missing one is written once when the test runs with
  * {@code -Dworkflow.golden.write=true}; an existing one is never overwritten. A failing comparison means the persisted
  * shape changed, which breaks every stored history: change the code, not the document.
+ * <p>
+ * The one exception so far: on 2026-12-11 the history documents were regenerated once, when the records moved from
+ * class-name event types to stable {@code wf.*} event names (decision QP-5951667853, G32). That was allowed only because
+ * the module had never been released, so no stored history existed. It is not a precedent.
  */
 class HistoryJsonGoldenTest {
     static final Path    GOLDEN = Paths.get("src/test/resources/workflow-golden");
@@ -106,61 +112,51 @@ class HistoryJsonGoldenTest {
 
     @TestFactory
     List<DynamicTest> history_records_match_their_golden_documents() {
-        return compare(historyRecords(), WorkflowJson.mapper(), HistoryEvent.class);
+        var serializer = WorkflowJson.eventSerializer();
+        var mapper     = WorkflowJson.mapper();
+        return historyRecords().entrySet().stream().map(entry -> DynamicTest.dynamicTest(entry.getKey(), () -> {
+            var record    = (HistoryEvent) entry.getValue();
+            var persisted = serializer.serializeEvent(record);
+            assertThat(persisted.getEventType()).as("a history record is never persisted under its class name").isEmpty();
+            var written = mapper.createObjectNode()
+                                .put("eventName", persisted.getEventTypeOrNamePersistenceValue())
+                                .set("payload", mapper.readTree(persisted.getJson()));
+            var golden = golden(entry.getKey(), mapper.writerWithDefaultPrettyPrinter().writeValueAsString(written), record);
+            var document = mapper.readTree(golden);
+            assertThat((Object) written).as("persisted event of %s", entry.getKey()).isEqualTo(document);
+            // how the event store hands it back: raw JSON under its event name
+            var stored = new EventJSON(serializer, EventName.of(document.get("eventName").asString()), mapper.writeValueAsString(document.get("payload")));
+            assertThat(HistoryEventSerializer.deserialize(stored)).isEqualTo(record);
+        })).toList();
     }
 
     @TestFactory
     List<DynamicTest> queue_messages_match_their_golden_documents() {
-        return compare(queueMessages(), EssentialsObjectMappers.createJackson3ObjectMapper(), null);
+        var mapper = EssentialsObjectMappers.createJackson3ObjectMapper();
+        return queueMessages().entrySet().stream().map(entry -> DynamicTest.dynamicTest(entry.getKey(), () -> {
+            var golden = golden(entry.getKey(), mapper.writerWithDefaultPrettyPrinter().writeValueAsString(entry.getValue()), entry.getValue());
+            assertThat(mapper.readTree(mapper.writeValueAsString(entry.getValue()))).as("JSON of %s", entry.getKey()).isEqualTo(mapper.readTree(golden));
+            assertThat(mapper.readValue(golden, entry.getValue().getClass())).isEqualTo(entry.getValue());
+        })).toList();
     }
 
-    private static List<DynamicTest> compare(Map<String, Object> records, ObjectMapper mapper, Class<?> readAs) {
-        return records.entrySet().stream().map(entry -> DynamicTest.dynamicTest(entry.getKey(), () -> {
-            var file = GOLDEN.resolve(entry.getKey() + ".json");
-            var written = mapper.writeValueAsString(entry.getValue());
-            if (!Files.exists(file)) {
-                if (Boolean.getBoolean("workflow.golden.write")) {
-                    write(file, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(entry.getValue()));
-                }
-                throw new AssertionError("No golden document " + file + " for " + entry.getValue() + " (written now: " + Boolean.getBoolean("workflow.golden.write") + ")");
+    /**
+     * @return the golden document {@code name}; a missing one is written from {@code written} when
+     * {@code -Dworkflow.golden.write=true}, and the test fails either way
+     */
+    private static String golden(String name, String written, Object record) throws IOException {
+        var file = GOLDEN.resolve(name + ".json");
+        if (!Files.exists(file)) {
+            if (Boolean.getBoolean("workflow.golden.write")) {
+                write(file, written);
             }
-            var golden = Files.readString(file, StandardCharsets.UTF_8);
-            assertThat(mapper.readTree(written)).as("JSON of %s", entry.getKey()).isEqualTo(mapper.readTree(golden));
-            assertThat(mapper.readValue(golden, entry.getValue().getClass())).isEqualTo(entry.getValue());
-            if (readAs != null) {
-                // how the event store reads it: by the persisted event type, the record's class name
-                assertThat(mapper.readValue(golden, Class.forName(entry.getValue().getClass().getName()))).isEqualTo(entry.getValue());
-            }
-        })).toList();
+            throw new AssertionError("No golden document " + file + " for " + record + " (written now: " + Boolean.getBoolean("workflow.golden.write") + ")");
+        }
+        return Files.readString(file, StandardCharsets.UTF_8);
     }
 
     private static void write(Path file, String json) throws IOException {
         Files.createDirectories(file.getParent());
         Files.writeString(file, json + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
-    }
-
-    /**
-     * The event store persists each record's class name as its event type, so these names are part of the contract too.
-     */
-    @Test
-    void persisted_event_type_names_are_stable() {
-        assertThat(historyRecords().values().stream().map(r -> r.getClass().getName()).distinct().sorted().toList())
-                .containsExactly("dk.trustworks.essentials.components.workflows.engine.HistoryEvent$ActivityAttemptFailed",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$ActivityCompleted",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$ActivityFailed",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$ActivityScheduled",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$ActivityStarted",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$CancelRequested",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$FactIgnored",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$SignalReceived",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$TimerCancelled",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$TimerFired",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$TimerStarted",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$WorkflowCompleted",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$WorkflowContinuedAsNew",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$WorkflowDiverged",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$WorkflowFailed",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$WorkflowStarted",
-                                 "dk.trustworks.essentials.components.workflows.engine.HistoryEvent$WorkflowTerminated");
     }
 }
