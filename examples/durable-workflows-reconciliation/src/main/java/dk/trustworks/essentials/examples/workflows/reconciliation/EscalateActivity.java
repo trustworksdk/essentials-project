@@ -36,12 +36,7 @@ public final class EscalateActivity implements Activity<Escalate, Escalated> {
 
     @Override
     public Escalated execute(Escalate request, ActivityContext ctx) {
-        jdbi.useHandle(h -> h.createUpdate("INSERT INTO recon_escalations (idempotency_key, workflow_id, reason) VALUES (:key, :wf, :reason) " +
-                                           "ON CONFLICT (idempotency_key) DO NOTHING")
-                             .bind("key", ctx.idempotencyKey())
-                             .bind("wf", ctx.workflowId().toString())
-                             .bind("reason", request.reason())
-                             .execute());
+        ReconciliationSteps.escalate(jdbi, ctx.idempotencyKey(), ctx.workflowId().toString(), request.reason());
         return new Escalated();
     }
 }

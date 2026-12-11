@@ -70,36 +70,14 @@ public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkAppli
         this.faults = requireNonNull(faults, "No faults provided");
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
-        PostgresqlUtil.checkIsValidTableOrColumnName(requireNonNull(accountHeadTable, "No accountHeadTable provided"));
-        this.lockHeads = "SELECT aggregate_id, version FROM " + accountHeadTable + " WHERE aggregate_id = ANY(:ids) ORDER BY aggregate_id FOR UPDATE";
+        this.lockHeads = ReconciliationSteps.lockAccountHeadsSql(requireNonNull(accountHeadTable, "No accountHeadTable provided"));
     }
 
     @Override
     public ChunkApplied execute(ApplyChunk request, ActivityContext ctx) {
-        var workflowId = ctx.workflowId().toString();
-        var handle     = unitOfWorkFactory.getRequiredUnitOfWork().handle();
-        var commands   = StagingCommands.chunk(handle, workflowId, request.chunk());
-        var ids        = commands.stream().map(LineMatcher.AccountCommand::accountId).distinct().toArray(String[]::new);
-        // The head row's version is the stream's last event order; locked in account order, so two applies never deadlock
-        var heads = new HashMap<String, Long>(ids.length * 2);
-        handle.createQuery(lockHeads)
-              .bindArray("ids", String.class, (Object[]) ids)
-              .map((rs, c) -> Map.entry(rs.getString(1), rs.getLong(2)))
-              .forEach(e -> heads.put(e.getKey(), e.getValue()));
-        for (var id : ids) {
-            var expected = request.expectedEventOrders().get(id);
-            if (expected == null || !expected.equals(heads.get(id))) {
-                return new ChunkApplied(request.chunk(), true);
-            }
-        }
-        for (var command : commands) {
-            var account = accounts.load(command.accountId());
-            if (account.eventOrderOfLastRehydratedEvent().longValue() != request.expectedEventOrders().get(command.accountId())) {
-                // Cannot happen while the head rows are locked; reported as drift rather than appended over
-                return new ChunkApplied(request.chunk(), true);
-            }
-            account.adjust(command.cashDelta(), command.positionDeltas(), StagingCommands.reference(workflowId, command.commandNo()));
-            StagingCommands.markApplied(handle, workflowId, command.commandNo(), account.eventOrderOfLastAppliedEvent().longValue());
+        var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
+        if (!ReconciliationSteps.apply(accounts, handle, lockHeads, ctx.workflowId().toString(), request.chunk(), request.expectedEventOrders())) {
+            return new ChunkApplied(request.chunk(), true);
         }
         faults.applied(ctx.workflowId(), request.chunk(), unitOfWorkFactory.getRequiredUnitOfWork());
         return new ChunkApplied(request.chunk(), false);

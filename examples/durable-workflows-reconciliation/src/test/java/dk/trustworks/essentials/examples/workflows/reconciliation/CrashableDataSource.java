@@ -26,7 +26,7 @@ import java.util.logging.Logger;
  * The fault gate's data source wrapper ({@code ReconciliationApp.Builder.dataSources}): its connection requests fail
  * once its instance has crashed
  */
-record CrashableDataSource(DataSource delegate, AtomicBoolean crashed) implements DataSource {
+public record CrashableDataSource(DataSource delegate, AtomicBoolean crashed) implements DataSource {
     private void check() throws SQLException {
         if (crashed.get()) throw new SQLException("The instance has crashed");
     }

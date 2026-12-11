@@ -37,24 +37,11 @@ public final class AwaitAccountViewActivity implements Activity<AwaitAccountView
 
     @Override
     public ViewCaughtUp execute(AwaitAccountView request, ActivityContext ctx) {
-        var workflowId = ctx.workflowId().toString();
-        return jdbi.withHandle(h -> {
-            long behind = h.createQuery("SELECT count(*) FROM recon_staging_commands c LEFT JOIN recon_account_view v ON v.account_id = c.account_id " +
-                                        "WHERE c.workflow_id = :wf AND c.applied_event_order IS NOT NULL " +
-                                        "AND (v.account_id IS NULL OR v.last_event_order < c.applied_event_order)")
-                           .bind("wf", workflowId)
-                           .mapTo(Long.class)
-                           .one();
-            if (behind > 0) {
-                throw new AccountViewBehindException(behind + " applied account(s) not yet in the account view");
-            }
-            return new ViewCaughtUp(h.createQuery("SELECT coalesce(sum(v.cash), 0) FROM recon_staging_commands c " +
-                                                  "JOIN recon_account_view v ON v.account_id = c.account_id " +
-                                                  "WHERE c.workflow_id = :wf AND c.applied_event_order IS NOT NULL")
-                                     .bind("wf", workflowId)
-                                     .mapTo(java.math.BigDecimal.class)
-                                     .one());
-        });
+        var progress = ReconciliationSteps.accountViewProgress(jdbi, ctx.workflowId().toString());
+        if (progress.behind() > 0) {
+            throw new AccountViewBehindException(progress.behind() + " applied account(s) not yet in the account view");
+        }
+        return new ViewCaughtUp(progress.cashTotal());
     }
 
     /**

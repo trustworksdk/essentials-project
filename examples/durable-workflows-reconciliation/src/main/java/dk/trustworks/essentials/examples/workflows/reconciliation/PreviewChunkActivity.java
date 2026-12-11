@@ -54,19 +54,8 @@ public final class PreviewChunkActivity implements Activity<PreviewChunk, ChunkP
 
     @Override
     public ChunkPreview execute(PreviewChunk request, ActivityContext ctx) {
-        var  workflowId = ctx.workflowId().toString();
-        var  commands   = StagingCommands.chunk(unitOfWorkFactory.getRequiredUnitOfWork().handle(), workflowId, request.chunk());
-        var  cashDelta  = BigDecimal.ZERO;
-        var  negative   = false;
-        var  orders     = new TreeMap<String, Long>();
-        for (var command : commands) {
-            var account = accounts.load(command.accountId());
-            orders.put(command.accountId(), account.eventOrderOfLastRehydratedEvent().longValue());
-            account.adjust(command.cashDelta(), command.positionDeltas(), StagingCommands.reference(workflowId, command.commandNo()));
-            cashDelta = cashDelta.add(command.cashDelta());
-            if (account.cash().signum() < 0) negative = true;
-        }
+        var preview = ReconciliationSteps.preview(accounts, unitOfWorkFactory.getRequiredUnitOfWork().handle(), ctx.workflowId().toString(), request.chunk());
         faults.previewed(ctx.workflowId(), request.chunk());
-        return new ChunkPreview(request.chunk(), cashDelta, negative, orders);
+        return preview;
     }
 }

@@ -37,8 +37,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  */
 @WorkflowActivity("Reconciliation.MatchLines")
 public final class MatchLinesActivity implements Activity<MatchLines, Matched> {
-    static final int BATCH_SIZE = 1_000;
-    static final int FETCH_SIZE = 10_000;
+    static final int BATCH_SIZE = ReconciliationSteps.MATCH_BATCH_SIZE;
+    static final int FETCH_SIZE = ReconciliationSteps.MATCH_FETCH_SIZE;
 
     private final Jdbi jdbi;
 
@@ -48,50 +48,6 @@ public final class MatchLinesActivity implements Activity<MatchLines, Matched> {
 
     @Override
     public Matched execute(MatchLines request, ActivityContext ctx) {
-        var workflowId = ctx.workflowId().toString();
-        // Jdbi.open() always takes a new connection, unlike a nested inTransaction, which reuses the thread's handle
-        try (var reader = jdbi.open()) {
-            return jdbi.inTransaction(writer -> {
-                writer.createUpdate("DELETE FROM recon_staging_commands WHERE workflow_id = :wf").bind("wf", workflowId).execute();
-                var pending = new ArrayList<AccountCommand>(BATCH_SIZE);
-                // A PostgreSQL cursor needs a transaction; without one the driver reads the whole result into memory
-                return reader.inTransaction(r -> {
-                    try (var lines = r.createQuery("SELECT l.line_no, d.account_id, l.cash, l.instrument, l.quantity FROM recon_staging_lines l " +
-                                                   "LEFT JOIN recon_account_directory d ON d.external_ref = l.external_ref " +
-                                                   "WHERE l.workflow_id = :wf ORDER BY d.account_id NULLS LAST, l.line_no")
-                                      .bind("wf", workflowId)
-                                      .setFetchSize(FETCH_SIZE)
-                                      .map((rs, c) -> new MatchedLine(rs.getLong(1), rs.getString(2), rs.getBigDecimal(3), rs.getString(4), rs.getLong(5)))
-                                      .iterator()) {
-                        var result = LineMatcher.match(lines, command -> {
-                            pending.add(command);
-                            if (pending.size() == BATCH_SIZE) insert(writer, workflowId, pending);
-                        });
-                        insert(writer, workflowId, pending);
-                        return new Matched(result.commandCount(), result.breakCount());
-                    }
-                });
-            });
-        }
-    }
-
-    /**
-     * Inserts the pending commands as one batch and empties the list
-     */
-    static void insert(Handle writer, String workflowId, List<AccountCommand> pending) {
-        if (pending.isEmpty()) return;
-        var insert = writer.prepareBatch("INSERT INTO recon_staging_commands (workflow_id, command_no, account_id, cash_delta, positions, line_count) " +
-                                         "VALUES (:wf, :no, :account, :cash, :positions, :count)");
-        for (var command : pending) {
-            insert.bind("wf", workflowId)
-                  .bind("no", command.commandNo())
-                  .bind("account", command.accountId())
-                  .bind("cash", command.cashDelta())
-                  .bind("positions", LineMatcher.encodePositions(command.positionDeltas()))
-                  .bind("count", command.lineCount())
-                  .add();
-        }
-        insert.execute();
-        pending.clear();
+        return ReconciliationSteps.match(jdbi, ctx.workflowId().toString());
     }
 }

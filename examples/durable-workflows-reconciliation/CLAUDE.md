@@ -72,3 +72,12 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   `setMaxClaimRefreshDuration` so a live node keeps its claims), which is how long a crashed node's claimed messages
   wait before the other node gets them.
 - Open accounts in bulk with `ReconciliationApp.openAccounts(List<OpeningBalance>)` (one unit of work per call).
+- `ReconciliationSteps` holds E1's domain work (parse, match, preview, apply with the drift check, escalate, view
+  progress, report) with no orchestration type; the activities delegate to it, and so does the baseline below.
+- Package `baseline` is E1 built by hand without durable workflows, for the side-by-side in
+  `docs/design/durable-workflows-e1-baseline-comparison.md`: a `ReconciliationProcess` aggregate on the event log, one
+  durable queue (`ReconciliationProcessHandlers`, one message per step, timers as delayed messages), and
+  `RollbackOnlyPreviews` (the dry run's own unit of work plus an append-refusing interceptor). Every handler locks the
+  process's stream head row, loads it, returns when the step is no longer due, works, records and queues the next
+  message in the delivery's unit of work. It must import no `components.workflows` type. Tests:
+  `BaselineReconciliationIT`, `BaselineReconciliationCrashIT` (Docker), `ReconciliationProcessTest`.

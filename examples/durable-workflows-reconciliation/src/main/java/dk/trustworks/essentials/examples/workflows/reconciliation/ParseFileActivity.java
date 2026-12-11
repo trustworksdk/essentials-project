@@ -38,7 +38,7 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  */
 @WorkflowActivity("Reconciliation.ParseFile")
 public final class ParseFileActivity implements Activity<ParseFile, Parsed> {
-    static final int BATCH_SIZE = 10_000;
+    static final int BATCH_SIZE = ReconciliationSteps.PARSE_BATCH_SIZE;
 
     private final Jdbi                 jdbi;
     private final ReconciliationFaults faults;
@@ -55,52 +55,11 @@ public final class ParseFileActivity implements Activity<ParseFile, Parsed> {
 
     @Override
     public Parsed execute(ParseFile request, ActivityContext ctx) throws Exception {
-        var  workflowId = ctx.workflowId().toString();
-        long from       = ctx.lastCheckpoint(ParseCheckpoint.class).map(ParseCheckpoint::lineOffset).orElse(0L);
+        long from = ctx.lastCheckpoint(ParseCheckpoint.class).map(ParseCheckpoint::lineOffset).orElse(0L);
         faults.parseStarted(ctx.workflowId(), from);
-        var content = jdbi.withHandle(h -> h.createQuery("SELECT content FROM recon_files WHERE file_id = :id")
-                                            .bind("id", request.fileId())
-                                            .map((rs, c) -> rs.getBytes(1))
-                                            .findOne())
-                          .orElseThrow(() -> new IllegalStateException("No stored file '" + request.fileId() + "'"));
-        if (!ReconciliationFile.sha256(content).equals(request.sha256())) {
-            throw new MalformedReconciliationFileException("The stored file '" + request.fileId() + "' does not match its sha256");
-        }
-
-        var batch = new ArrayList<ReconciliationFile.Line>(BATCH_SIZE);
-        ReconciliationFile.forEachLine(new ByteArrayInputStream(content), from, line -> {
-            batch.add(line);
-            if (batch.size() == BATCH_SIZE) {
-                flush(workflowId, batch, ctx);
-            }
+        return ReconciliationSteps.parse(jdbi, ctx.workflowId().toString(), request.fileId(), request.sha256(), from, next -> {
+            ctx.heartbeat(new ParseCheckpoint(next));
+            faults.parseCheckpointed(ctx.workflowId(), next);
         });
-        flush(workflowId, batch, ctx);
-
-        return jdbi.withHandle(h -> h.createQuery("SELECT count(*), coalesce(sum(cash), 0) FROM recon_staging_lines WHERE workflow_id = :wf")
-                                     .bind("wf", workflowId)
-                                     .map((rs, c) -> new Parsed(rs.getLong(1), rs.getBigDecimal(2)))
-                                     .one());
-    }
-
-    private void flush(String workflowId, List<ReconciliationFile.Line> batch, ActivityContext ctx) {
-        if (batch.isEmpty()) return;
-        jdbi.useTransaction(h -> {
-            var insert = h.prepareBatch("INSERT INTO recon_staging_lines (workflow_id, line_no, external_ref, cash, instrument, quantity) " +
-                                        "VALUES (:wf, :no, :ref, :cash, :instrument, :quantity) ON CONFLICT DO NOTHING");
-            for (var line : batch) {
-                insert.bind("wf", workflowId)
-                      .bind("no", line.lineNo())
-                      .bind("ref", line.externalRef())
-                      .bind("cash", line.cash())
-                      .bind("instrument", line.instrument())
-                      .bind("quantity", line.quantity())
-                      .add();
-            }
-            insert.execute();
-        });
-        long next = batch.getLast().lineNo() + 1;
-        ctx.heartbeat(new ParseCheckpoint(next));
-        batch.clear();
-        faults.parseCheckpointed(ctx.workflowId(), next);
     }
 }

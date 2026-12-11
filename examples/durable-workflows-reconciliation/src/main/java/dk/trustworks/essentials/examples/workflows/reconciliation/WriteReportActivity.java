@@ -39,16 +39,7 @@ public final class WriteReportActivity implements Activity<WriteReport, ReportWr
     @Override
     public ReportWritten execute(WriteReport request, ActivityContext ctx) {
         var reportId = ctx.workflowId() + ":" + ctx.stepId();
-        unitOfWorkFactory.getRequiredUnitOfWork().handle()
-                         .createUpdate("INSERT INTO recon_reports (report_id, workflow_id, outcome, chunks_applied, chunks_not_applied, note) " +
-                                       "VALUES (:id, :wf, :outcome, :applied, :notApplied, :note) ON CONFLICT (report_id) DO NOTHING")
-                         .bind("id", reportId)
-                         .bind("wf", ctx.workflowId().toString())
-                         .bind("outcome", request.outcome().name())
-                         .bind("applied", request.chunksApplied())
-                         .bind("notApplied", request.chunksNotApplied().stream().map(String::valueOf).collect(Collectors.joining(",")))
-                         .bind("note", request.note())
-                         .execute();
+        ReconciliationSteps.writeReport(unitOfWorkFactory.getRequiredUnitOfWork().handle(), reportId, ctx.workflowId().toString(), request);
         return new ReportWritten(reportId);
     }
 }
