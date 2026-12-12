@@ -20,6 +20,26 @@ implementation that could drift impossible.
 | `static/essentials-admin/admin.css` | Design tokens and components. Extracted from the mockup |
 | `static/essentials-admin/admin.js` | Fetch layer, one view per admin area, detail drawer, dialogs |
 | `EssentialsAdminUiAutoConfiguration` | Gated on both `essentials.admin-ui.enabled` and `essentials.admin-api.enabled` |
+| `ContributedAdminView` / `ContributedAdminViews` | Extension point: another jar's bean adds a nav entry, section, CSS and JS; collected and validated once at startup |
+
+## Contributed views (extension point)
+
+Another jar adds a view with a `ContributedAdminView` bean - never by replacing `AdminUiController` or reaching into
+the template or `admin.js`. Consumer docs: `LLM/LLM-admin-api.md` "Admin UI: contributed views".
+
+- **Server side:** `ContributedAdminViews` validates every bean at construction (id format, not a built-in id, unique,
+  non-empty roles, asset paths) and `visibleTo(user)` filters per request. The template renders, only for visible
+  views, a nav button under *Extensions*, a `<section data-section=id data-granted="caps">`, stylesheets after
+  `admin.css` and scripts after `admin.js`. Hidden, not disabled, without the role - unlike the built-in nav.
+- **Same origin:** asset URLs must be root-relative under `/essentials-admin/contrib/<id>/` with plain segments (no
+  query, fragment, `.`/`..`, empty segment). That is what keeps the page free of third-party script. There is no CSP
+  header in this module; if one is added, `script-src 'self'` stays compatible with contributed views. Do not add
+  inline `<script>` to the template.
+- **JS surface:** `window.EssentialsAdmin` (frozen, `apiVersion`) is the only stable API - `registerView` plus the
+  helpers. Anything on it is a public contract: add, never rename or remove. Everything else in `admin.js` stays
+  internal. A contributed `render(ctx)` that throws becomes an `errorState`, so it cannot blank the console.
+- **Built-in ids** are listed in `ContributedAdminViews.BUILT_IN_VIEW_IDS`; add a new built-in view's id there too
+  (`ContributedAdminViewRenderTest.the_existing_views_still_render` checks each against the template).
 
 ## Test Structure
 
@@ -29,7 +49,9 @@ No Docker, no database.
 |---|---|
 | `AdminUiContractParityTest` | Every contract path is called by `admin.js` **and** every path it calls is declared — both directions. Includes a count assertion so it cannot pass vacuously |
 | `AutoConfigurationRegistrationTest` | The `.imports` file is at `META-INF/spring/…` and names a loadable class |
-| `EssentialsAdminUiAutoConfigurationTest` | Bean wiring; `enabled=false`; backs off when the API is disabled |
+| `EssentialsAdminUiAutoConfigurationTest` | Bean wiring; `enabled=false`; backs off when the API is disabled; contributed beans collected, an invalid one fails startup |
+| `ContributedAdminViewRenderTest` | Renders the real `index.html` via standalone MockMvc + Thymeleaf: contributed nav/section/assets for a viewer with the role, none without, labels escaped, built-in views intact, context path honoured |
+| `ContributedAdminViewsTest` | Validation (unsafe URLs, ids, roles, capabilities), ordering, visibility |
 | `AdminUiDemoApplication` | Not a test — a `main()` that runs the real UI against Mockito-stubbed SPIs, for driving and screenshotting |
 
 ## Gotchas

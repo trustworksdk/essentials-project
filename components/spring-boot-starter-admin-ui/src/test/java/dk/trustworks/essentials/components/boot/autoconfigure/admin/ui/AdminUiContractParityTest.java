@@ -149,9 +149,10 @@ class AdminUiContractParityTest {
     @Test
     void the_ui_module_talks_only_to_the_api() {
         assertThat(adminJs).doesNotContain("DurableQueuesApi", "DBFencedLockApi", "EventStoreApi");
-        assertThat(AdminUiController.class.getDeclaredFields())
-                .as("the shell controller holds only properties and the authenticated user")
-                .hasSize(3);
+        assertThat(Arrays.stream(AdminUiController.class.getDeclaredFields()).map(f -> f.getType().getSimpleName()))
+                .as("the shell controller holds only properties, the authenticated user and the contributed views")
+                .containsExactlyInAnyOrder("EssentialsAdminUiProperties", "EssentialsAdminApiProperties",
+                                           "EssentialsAuthenticatedUser", "ContributedAdminViews");
     }
 
     /** Normalises every {@code api(...)} call in the UI to the contract's path-template form. */

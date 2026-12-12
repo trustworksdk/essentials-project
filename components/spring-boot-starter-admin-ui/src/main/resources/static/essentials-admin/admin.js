@@ -2320,10 +2320,23 @@ const titles = {
 
 let currentView = 'overview';
 
+/* Views added through EssentialsAdmin.registerView, by id. Their render gets a context object. */
+const contributed = new Set();
+
 async function render(view) {
     const host = document.querySelector(`.section[data-section="${view}"]`);
     host.innerHTML = loadingRows(5, ['26%', '18%', '22%', '14%']);
-    host.innerHTML = await views[view]();
+    if (!contributed.has(view)) {
+        host.innerHTML = await views[view]();
+    } else {
+        /* A contributed view must never blank the console: a throw becomes the usual in-card state. */
+        try {
+            const granted = new Set((host.dataset.granted || '').split(' ').filter(Boolean));
+            host.innerHTML = (await views[view]({ host, can: (name) => granted.has(name), refresh: () => render(view) })) ?? '';
+        } catch (err) {
+            host.innerHTML = errorState(err && typeof err.status === 'number' ? err : { status: 500, message: String(err?.message ?? err) });
+        }
+    }
     document.getElementById('stamp').textContent = 'updated ' + new Date().toTimeString().slice(0, 8);
 }
 
@@ -2332,10 +2345,62 @@ async function show(view) {
     document.querySelectorAll('.nav-item').forEach((b) =>
         b.dataset.view === view ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
     document.querySelectorAll('.section').forEach((s) => s.classList.toggle('is-active', s.dataset.section === view));
+    if (!views[view]) {
+        /* A contributed nav entry whose script failed to load, or never called registerView. */
+        document.getElementById('pageTitle').textContent = 'View not available';
+        document.getElementById('pageSub').textContent = '';
+        const host = document.querySelector(`.section[data-section="${view}"]`);
+        if (host) {
+            host.innerHTML = `<div class="state state-5xx"><div class="state-icon" aria-hidden="true">■</div>
+              <div class="state-title">View not loaded</div>
+              <div class="state-detail">The script for this view did not register it. Check the browser console and the application logs.</div></div>`;
+        }
+        return;
+    }
     document.getElementById('pageTitle').textContent = titles[view][0];
     document.getElementById('pageSub').textContent = titles[view][1];
     await render(view);
 }
+
+/* ── Extension API ───────────────────────────────────────────────────────────────────────────
+   The only surface a contributed view (ContributedAdminView) may use. Everything else in this file is an
+   internal and may change in any release; what is on this object is kept stable and only ever added to.
+
+   EssentialsAdmin.registerView(id, { title, subtitle?, render })
+     id       the ContributedAdminView id; its nav entry and section are already rendered by the server
+     title    page title, set as text
+     subtitle optional page subtitle, set as text
+     render   async (ctx) => html string, called on every show and refresh, rendered into the view's section.
+              ctx.host    the view's section element; listeners attached to it survive re-renders
+              ctx.can(n)  whether the viewer holds the capability n declared by ContributedAdminView.capabilities()
+              ctx.refresh re-renders the view
+              Escape every value from the API with esc() before putting it in the returned HTML.
+              A throw (e.g. from api()) is shown with errorState(). */
+const ID_PATTERN = /^[a-z][a-zA-Z0-9-]{0,63}$/;
+
+function registerView(id, spec) {
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error(`EssentialsAdmin.registerView: invalid id '${id}'`);
+    if (views[id]) throw new Error(`EssentialsAdmin.registerView: '${id}' is already registered`);
+    if (!spec || typeof spec.render !== 'function') throw new Error(`EssentialsAdmin.registerView('${id}'): render must be a function`);
+    if (typeof spec.title !== 'string') throw new Error(`EssentialsAdmin.registerView('${id}'): title must be a string`);
+    if (!document.querySelector(`.section[data-section="${id}"]`)) {
+        throw new Error(`EssentialsAdmin.registerView('${id}'): no section rendered for this id - is it a ContributedAdminView bean?`);
+    }
+    contributed.add(id);
+    views[id] = spec.render;
+    titles[id] = [spec.title, typeof spec.subtitle === 'string' ? spec.subtitle : ''];
+    if (currentView === id) show(id);
+}
+
+window.EssentialsAdmin = Object.freeze({
+    /** Bumped only when something is added; nothing on this object is removed or changed within a major. */
+    apiVersion: 1,
+    registerView,
+    /** Base path of the admin API, e.g. /api/essentials/admin/v1. api() already prefixes it. */
+    apiBasePath: API,
+    api, esc, nil, num, millis, ts, epoch, badge, bar, table, card, tile, loadingRows, errorState,
+    openDialog, closeDialog
+});
 
 document.getElementById('nav').addEventListener('click', (e) => {
     const b = e.target.closest('.nav-item');

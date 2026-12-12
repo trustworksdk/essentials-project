@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.boot.autoconfigure.admin.ui;
 import dk.trustworks.essentials.components.boot.autoconfigure.admin.api.EssentialsAdminApiProperties;
 import dk.trustworks.essentials.shared.security.EssentialsAuthenticatedUser;
 import org.slf4j.*;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -48,13 +49,26 @@ public class EssentialsAdminUiAutoConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(EssentialsAdminUiAutoConfiguration.class);
 
+    /**
+     * Collects every {@link ContributedAdminView} bean and validates them once, so a misconfigured view fails
+     * startup rather than rendering a broken or unsafe console.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public ContributedAdminViews essentialsContributedAdminViews(ObjectProvider<ContributedAdminView> views) {
+        var contributed = new ContributedAdminViews(views.orderedStream().toList());
+        contributed.all().forEach(v -> log.info("Essentials admin UI: contributed view '{}' ({})", v.id(), v.getClass().getName()));
+        return contributed;
+    }
+
     @Bean
     @ConditionalOnMissingBean
     public AdminUiController essentialsAdminUiController(EssentialsAdminUiProperties uiProperties,
                                                          EssentialsAdminApiProperties apiProperties,
-                                                         EssentialsAuthenticatedUser authenticatedUser) {
+                                                         EssentialsAuthenticatedUser authenticatedUser,
+                                                         ContributedAdminViews contributedViews) {
         log.info("Essentials admin UI available at '{}', calling the admin API at '{}'",
                  uiProperties.getBasePath(), apiProperties.getBasePath());
-        return new AdminUiController(uiProperties, apiProperties, authenticatedUser);
+        return new AdminUiController(uiProperties, apiProperties, authenticatedUser, contributedViews);
     }
 }

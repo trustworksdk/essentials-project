@@ -42,13 +42,25 @@ public class AdminUiController {
     private final EssentialsAdminUiProperties  uiProperties;
     private final EssentialsAdminApiProperties apiProperties;
     private final EssentialsAuthenticatedUser  authenticatedUser;
+    private final ContributedAdminViews        contributedViews;
 
     public AdminUiController(EssentialsAdminUiProperties uiProperties,
                              EssentialsAdminApiProperties apiProperties,
                              EssentialsAuthenticatedUser authenticatedUser) {
+        this(uiProperties, apiProperties, authenticatedUser, ContributedAdminViews.none());
+    }
+
+    /**
+     * @param contributedViews views other jars add to the console; see {@link ContributedAdminView}
+     */
+    public AdminUiController(EssentialsAdminUiProperties uiProperties,
+                             EssentialsAdminApiProperties apiProperties,
+                             EssentialsAuthenticatedUser authenticatedUser,
+                             ContributedAdminViews contributedViews) {
         this.uiProperties = requireNonNull(uiProperties, "No uiProperties provided");
         this.apiProperties = requireNonNull(apiProperties, "No apiProperties provided");
         this.authenticatedUser = requireNonNull(authenticatedUser, "No authenticatedUser provided");
+        this.contributedViews = requireNonNull(contributedViews, "No contributedViews provided");
     }
 
     /**
@@ -77,6 +89,9 @@ public class AdminUiController {
         model.addAttribute("canReadSubscriptions", admin || authenticatedUser.hasSubscriptionReaderRole());
         model.addAttribute("canWriteSubscriptions", admin || authenticatedUser.hasSubscriptionWriterRole());
         model.addAttribute("canReadStatistics", admin || authenticatedUser.hasPostgresqlStatsReaderRole());
+
+        // Only the views this viewer may see: no nav entry, section, script or stylesheet for the rest.
+        model.addAttribute("contributedViews", contributedViews.visibleTo(authenticatedUser));
 
         return "essentials-admin/index";
     }

@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 
+import java.util.*;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -53,6 +55,33 @@ class EssentialsAdminUiAutoConfigurationTest {
     void the_ui_backs_off_when_the_api_is_disabled() {
         contextRunner.withPropertyValues("essentials.admin-api.enabled=false")
                      .run(context -> assertThat(context).doesNotHaveBean(AdminUiController.class));
+    }
+
+    @Test
+    void contributed_view_beans_are_collected_without_replacing_the_controller() {
+        contextRunner.withBean(ContributedAdminViewRenderTest.TestView.class)
+                     .run(context -> {
+                         assertThat(context).hasSingleBean(AdminUiController.class);
+                         assertThat(context.getBean(ContributedAdminViews.class).all())
+                                 .extracting(ContributedAdminView::id).containsExactly("testView");
+                     });
+    }
+
+    @Test
+    void no_contributed_views_is_the_default() {
+        contextRunner.run(context -> assertThat(context.getBean(ContributedAdminViews.class).all()).isEmpty());
+    }
+
+    @Test
+    void an_invalid_contributed_view_fails_startup() {
+        contextRunner.withBean("badView", ContributedAdminView.class, () -> new ContributedAdminView() {
+                         public String id() { return "bad"; }
+                         public String navLabel() { return "Bad"; }
+                         public Set<String> requiredRoles() { return Set.of("r"); }
+                         public List<String> scriptUrls() { return List.of("https://cdn.example.com/bad.js"); }
+                     })
+                     .run(context -> assertThat(context).hasFailed()
+                                                        .getFailure().rootCause().hasMessageContaining("same-origin"));
     }
 
     @Test
