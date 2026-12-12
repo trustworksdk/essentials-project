@@ -20,12 +20,15 @@ schema harness and `LifecycleManager`. Never declare those beans again here.
   The context's `java.time.Clock` bean is passed to the engine when there is exactly one; with several, none is used
   and one INFO line names them.
   The instances view gets the event-log starter's `PageTransactionSource` bean (`setPageTransactions`): the Spring
-  unit-of-work factory exposes no Jdbi, so the engine's default page transactions cannot be built from it.
+  unit-of-work factory exposes no Jdbi, so the engine's default page transactions cannot be built from it. That source
+  binds no JDBI `Handle` either, so the view writes through the page's `connection()`, never `context.handle()`;
+  `DurableWorkflowsStarterIT` asserts the `wf_instances` row.
   It is an Essentials `Lifecycle`: the `LifecycleManager` starts and stops it - no `@Bean(initMethod)` here.
 - `DurableWorkflowsSchemaContributor` bean, applied by the harness outside `create` mode.
 - Activity tokens: signing is ON by default. `ActivityTokens.toActivityTokenKeys()` throws (context refuses to start)
   without a key unless `essentials.workflows.activity-tokens.enabled=false`. Never log or `toString()` a secret; only
-  key ids.
+  key ids. Spring Boot binds a map value with an unresolvable placeholder (`k1: ${UNSET_VAR}`) as the literal text, so
+  `toActivityTokenKeys()` names such a placeholder instead of reporting it as invalid Base64.
 
 `spring-boot-starter-durable-workflows-admin` orders itself after this auto-configuration (`afterName`) and picks up
 its engine and registry beans.

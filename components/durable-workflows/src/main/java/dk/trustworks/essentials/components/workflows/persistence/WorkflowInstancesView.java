@@ -22,10 +22,9 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.tr
 import dk.trustworks.essentials.components.foundation.Lifecycle;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
-import org.jdbi.v3.core.Handle;
 import org.slf4j.*;
 
-import java.sql.SQLException;
+import java.sql.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -86,7 +85,9 @@ public final class WorkflowInstancesView implements Lifecycle {
         return ViewProjection.builder(SUBSCRIBER, EventLogHistoryStore.aggregateType(name).toString())
                              .consistency(ConsistencyMode.CONTIGUOUS)
                              .transactions(transactions)
-                             .onPage((events, context) -> applyPage(name, events, context.handle()))
+                             // The page connection, not context.handle(): only UnitOfWorkPageTransactions binds a JDBI handle, and the
+                             // Spring starter's page source (SpringPageTransactions) binds none
+                             .onPage((events, context) -> applyPage(name, events, context.connection()))
                              .build(eventLog, WorkflowJson.eventSerializer());
     }
 
@@ -146,15 +147,17 @@ public final class WorkflowInstancesView implements Lifecycle {
 
     // ------------------------------------------------------------------------------------------------ page
 
-    private void applyPage(WorkflowName name, List<DeliveredEvent> events, Handle handle) {
+    private void applyPage(WorkflowName name, List<DeliveredEvent> events, Connection connection) throws SQLException {
         var upTo = new LinkedHashMap<String, Long>();
         for (var event : events) {
             upTo.merge(event.aggregateId().toString(), event.eventOrder().longValue(), Math::max);
         }
-        upTo.forEach((streamId, eventOrder) -> apply(name, streamId, eventOrder, handle));
+        for (var entry : upTo.entrySet()) {
+            apply(name, entry.getKey(), entry.getValue(), connection);
+        }
     }
 
-    private void apply(WorkflowName name, String streamId, long upToEventOrder, Handle handle) {
+    private void apply(WorkflowName name, String streamId, long upToEventOrder, Connection connection) throws SQLException {
         var stream = Stream.parse(streamId);
         var history = historyStore.load(name, streamId, upToEventOrder);
         var status = HistoryView.of(history).toStatus(stream.id(), stream.generation());
@@ -162,15 +165,14 @@ public final class WorkflowInstancesView implements Lifecycle {
             log.debug("Workflow {}/{} has no WorkflowStarted up to event order {}; no instances row written", name, streamId, upToEventOrder);
             return;
         }
-        upsert(handle, name, status.get(), history.size());
+        upsert(connection, name, status.get(), history.size());
     }
 
-    private static void upsert(Handle handle, WorkflowName name, WorkflowStatus status, int historySize) {
-        handle.createUpdate("INSERT INTO " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE +
+    private static void upsert(Connection connection, WorkflowName name, WorkflowStatus status, int historySize) throws SQLException {
+        try (var upsert = connection.prepareStatement("INSERT INTO " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE +
                                     " (type_name, workflow_id, version, generation, status, current_step, attempt, last_error, next_timer," +
                                     " started_at, updated_at, business_key, history_size)" +
-                                    " VALUES (:type, :id, :version, :generation, :status, :currentStep, :attempt, :lastError, :nextTimer," +
-                                    " :startedAt, :updatedAt, :businessKey, :historySize)" +
+                                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" +
                                     " ON CONFLICT (type_name, workflow_id) DO UPDATE SET" +
                                     " version = EXCLUDED.version, generation = EXCLUDED.generation, status = EXCLUDED.status," +
                                     " current_step = EXCLUDED.current_step, attempt = EXCLUDED.attempt, last_error = EXCLUDED.last_error," +
@@ -179,21 +181,22 @@ public final class WorkflowInstancesView implements Lifecycle {
                                     " history_size = EXCLUDED.history_size" +
                                     " WHERE " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".generation < EXCLUDED.generation" +
                                     " OR (" + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".generation = EXCLUDED.generation" +
-                                    " AND " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".history_size <= EXCLUDED.history_size)")
-              .bind("type", name.toString())
-              .bind("id", status.id().toString())
-              .bind("version", status.type().version())
-              .bind("generation", status.generation())
-              .bind("status", status.status().name())
-              .bind("currentStep", status.currentStep() == null ? null : status.currentStep().toString())
-              .bind("attempt", status.attempt())
-              .bind("lastError", status.lastError())
-              .bind("nextTimer", utc(status.nextTimer()))
-              .bind("startedAt", utc(status.startedAt()))
-              .bind("updatedAt", utc(status.updatedAt()))
-              .bind("businessKey", status.businessKey())
-              .bind("historySize", historySize)
-              .execute();
+                                    " AND " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".history_size <= EXCLUDED.history_size)")) {
+            upsert.setString(1, name.toString());
+            upsert.setString(2, status.id().toString());
+            upsert.setInt(3, status.type().version());
+            upsert.setInt(4, status.generation());
+            upsert.setString(5, status.status().name());
+            upsert.setString(6, status.currentStep() == null ? null : status.currentStep().toString());
+            upsert.setInt(7, status.attempt());
+            upsert.setString(8, status.lastError());
+            upsert.setObject(9, utc(status.nextTimer()), Types.TIMESTAMP_WITH_TIMEZONE);
+            upsert.setObject(10, utc(status.startedAt()), Types.TIMESTAMP_WITH_TIMEZONE);
+            upsert.setObject(11, utc(status.updatedAt()), Types.TIMESTAMP_WITH_TIMEZONE);
+            upsert.setString(12, status.businessKey());
+            upsert.setInt(13, historySize);
+            upsert.executeUpdate();
+        }
     }
 
     private static OffsetDateTime utc(Instant instant) {

@@ -99,6 +99,10 @@ class DurableWorkflowsStarterIT {
                            status -> assertThat(status.status()).isEqualTo(WorkflowInstanceStatus.COMPLETED)));
             var jdbc = ctx.getBean(JdbcTemplate.class);
             assertThat(jdbc.queryForObject("SELECT greeting FROM greetings WHERE workflow_id = ?", String.class, id.toString())).isEqualTo("hello ada");
+            // The instances view projects through the event-log starter's Spring page transactions, which bind no JDBI handle
+            await().atMost(Duration.ofSeconds(30))
+                   .untilAsserted(() -> assertThat(jdbc.queryForList("SELECT status FROM wf_instances WHERE workflow_id = ?", String.class, id.toString()))
+                           .containsExactly(WorkflowInstanceStatus.COMPLETED.name()));
         });
     }
 

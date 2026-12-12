@@ -386,12 +386,25 @@ public class EssentialsDurableWorkflowsProperties {
                                                     keys.keySet());
                 }
             }
-            var currentKey = ActivityTokenKeys.Key.ofBase64(current, keys.get(current));
+            var currentKey = key(current, keys.get(current));
             var previous = keys.entrySet().stream()
                                .filter(e -> !e.getKey().equals(current))
-                               .map(e -> ActivityTokenKeys.Key.ofBase64(e.getKey(), e.getValue()))
+                               .map(e -> key(e.getKey(), e.getValue()))
                                .toList();
             return Optional.of(ActivityTokenKeys.of(currentKey, previous));
+        }
+
+        /**
+         * Spring Boot leaves a placeholder it cannot resolve in a bound map value as it is, so a key given as
+         * {@code ${SOME_ENV_VAR}} without that variable set arrives here as the literal placeholder: name it, rather than
+         * report it as a malformed secret
+         */
+        private static ActivityTokenKeys.Key key(String keyId, String base64Secret) {
+            if (base64Secret != null && base64Secret.contains("${")) {
+                throw new IllegalStateException("essentials.workflows.activity-tokens.keys." + keyId + " is the unresolved placeholder " +
+                                                base64Secret.trim() + ": set the property or environment variable it names");
+            }
+            return ActivityTokenKeys.Key.ofBase64(keyId, base64Secret);
         }
 
         /** Key ids only, never a secret */

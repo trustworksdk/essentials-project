@@ -383,6 +383,21 @@ class DurableWorkflowsAutoConfigurationTest {
     }
 
     @Test
+    void a_key_left_as_an_unresolved_placeholder_is_named() {
+        // Spring Boot binds a map value whose placeholder it cannot resolve as the literal placeholder
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
+                                      .withBean(EventLog.class, () -> mock(EventLog.class))
+                                      .withBean(DurableQueues.class, () -> mock(DurableQueues.class))
+                                      .withBean(dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore.class,
+                                                () -> mock(dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore.class))
+                                      .withPropertyValues("essentials.workflows.enabled=true",
+                                                          "essentials.workflows.activity-tokens.keys.k1=${UNSET_ACTIVITY_TOKEN_KEY_FOR_TEST}")
+                                      .run(ctx -> assertThat(rootCause(ctx.getStartupFailure()))
+                                                                 .hasMessageContaining("essentials.workflows.activity-tokens.keys.k1")
+                                                                 .hasMessageContaining("${UNSET_ACTIVITY_TOKEN_KEY_FOR_TEST}"));
+    }
+
+    @Test
     void signing_switched_off_needs_no_key() {
         var tokens = new EssentialsDurableWorkflowsProperties.ActivityTokens();
         tokens.setEnabled(false);
