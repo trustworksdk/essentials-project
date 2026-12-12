@@ -20,7 +20,7 @@ import dk.trustworks.essentials.components.eventlog.EventLogObserver;
 import dk.trustworks.essentials.components.foundation.test.EssentialsTestContainers;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
-import dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationApp.OpeningBalance;
+import dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationImports.OpeningBalance;
 import dk.trustworks.essentials.examples.workflows.reconciliation.account.Account;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.*;
 import org.junit.jupiter.api.*;

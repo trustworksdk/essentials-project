@@ -20,9 +20,10 @@ import dk.trustworks.essentials.components.foundation.test.EssentialsTestContain
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.persistence.EventLogDurableWorkflows;
-import dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationApp.OpeningBalance;
+import dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationImports.OpeningBalance;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.ReconciliationFileGenerator;
 import org.junit.jupiter.api.*;
+import org.springframework.context.support.GenericApplicationContext;
 import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -84,7 +85,7 @@ abstract class AbstractTwoNodeReconciliationIT {
     }
 
     /** Closes node {@code index} and starts it again (same name) with the given settings: a rolling restart */
-    ReconciliationApp restart(int index, int poolSize, Consumer<WorkflowRegistry> registry, Consumer<EventLogDurableWorkflows.Builder> engine) throws SQLException {
+    ReconciliationApp restart(int index, int poolSize, Consumer<GenericApplicationContext> registry, Consumer<EventLogDurableWorkflows.Builder> engine) throws SQLException {
         var old = nodes.get(index);
         old.close();
         var restarted = node(old.nodeName(), poolSize, registry, engine);
@@ -101,13 +102,13 @@ abstract class AbstractTwoNodeReconciliationIT {
      * @param registry applied after the app's own registrations (a newer version and its upgrade)
      * @param engine   applied after the test defaults (no shutdown grace period)
      */
-    ReconciliationApp node(String name, int poolSize, Consumer<WorkflowRegistry> registry, Consumer<EventLogDurableWorkflows.Builder> engine) throws SQLException {
+    ReconciliationApp node(String name, int poolSize, Consumer<GenericApplicationContext> registry, Consumer<EventLogDurableWorkflows.Builder> engine) throws SQLException {
         var builder = ReconciliationApp.builder(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
                                        .nodeName(name)
                                        .maxPoolSize(poolSize)
                                        .parseLeaseDuration(PARSE_LEASE)
                                        // a crashed node's claimed messages come back after this; a live node keeps its claims fresh
-                                       .queues(q -> q.setMessageHandlingTimeout(QUEUE_TIMEOUT).setMaxClaimRefreshDuration(Duration.ofMinutes(2)))
+                                       .queues(QUEUE_TIMEOUT, Duration.ofMinutes(2))
                                        .registry(registry)
                                        .engine(e -> {
                                            e.setShutdownGracePeriod(Duration.ZERO);

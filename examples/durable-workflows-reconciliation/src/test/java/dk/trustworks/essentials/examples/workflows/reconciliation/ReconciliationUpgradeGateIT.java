@@ -16,10 +16,13 @@
 
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
+import dk.trustworks.essentials.components.boot.autoconfigure.workflows.WorkflowDefinitionRegistrar;
 import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgrade;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import org.springframework.context.support.GenericApplicationContext;
 
 import java.time.Duration;
 import java.util.*;
@@ -64,7 +67,12 @@ class ReconciliationUpgradeGateIT extends AbstractTwoNodeReconciliationIT {
      */
     static final Duration V1_ONLY_OVERLAP = Duration.ofSeconds(2);
 
-    static final Consumer<WorkflowRegistry> WITH_V2 = r -> ReconciliationImportV2.register(r, PARSE_LEASE);
+    /** Version 2 and its upgrade registered next to version 1, as beans: a deployment shipping a new version */
+    static final Consumer<GenericApplicationContext> WITH_V2 = context -> {
+        context.registerBean("reconciliationImportV2", WorkflowDefinitionRegistrar.class,
+                             () -> definitions -> definitions.register(new ReconciliationImportV2(PARSE_LEASE)));
+        context.registerBean("reconciliationImportUpgradeToV2", WorkflowUpgrade.class, () -> ReconciliationImportV2.UPGRADE);
+    };
 
     @Test
     void a_version_deployed_mid_run_keeps_the_running_instance_on_version_1_and_starts_new_ones_on_version_2() throws Exception {

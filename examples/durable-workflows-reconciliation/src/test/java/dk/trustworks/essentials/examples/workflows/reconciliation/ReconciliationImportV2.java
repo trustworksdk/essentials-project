@@ -65,11 +65,6 @@ final class ReconciliationImportV2 extends StepWorkflow<ImportFile, ImportReport
         this.parseLeaseDuration = requireNonNull(parseLeaseDuration, "No parseLeaseDuration provided");
     }
 
-    /** Registers this version and its upgrade next to version 1 */
-    static void register(WorkflowRegistry registry, Duration parseLeaseDuration) {
-        registry.register(new ReconciliationImportV2(parseLeaseDuration)).registerUpgrade(UPGRADE);
-    }
-
     @Override
     public WorkflowType type() {
         return VERSION_2;

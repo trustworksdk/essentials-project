@@ -32,18 +32,11 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * Test subclasses of the activities that call the {@link ReconciliationFaults} points: each runs the real activity
- * ({@code super}) and then the fault point, so the activities themselves carry no test seam. They are registered with
- * their superclass's {@link WorkflowActivity} annotation (see {@link #register}).
+ * ({@code super}) and then the fault point, so the activities themselves carry no test seam. The starter registers them with
+ * their superclass's {@link WorkflowActivity} annotation (it reads the merged annotation).
  */
 final class FaultyActivities {
     private FaultyActivities() {
-    }
-
-    /**
-     * Registers {@code activity} with the annotation and request type of {@code activityClass}, the main-code class it extends
-     */
-    static void register(WorkflowRegistry registry, Object activity, Class<?> activityClass, Class<?> requestType) {
-        registry.registerActivity(activity, activityClass.getAnnotation(WorkflowActivity.class), requestType);
     }
 
     static final class FaultyParseFileActivity extends ParseFileActivity {

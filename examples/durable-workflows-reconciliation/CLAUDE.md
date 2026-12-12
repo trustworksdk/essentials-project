@@ -6,10 +6,17 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
 `docs/plans/durable-workflows-implementation-plan.md`, Phases 5 and 7.
 
 - `ReconciliationImport` is the workflow (step DSL), steps 2-9 of the design's E1 table. Step 1 (store the file, start
-  the workflow) is `ReconciliationApp.importFile`, in one unit of work; the file's sha256 is the workflow id's suffix.
-- `ReconciliationApp` wires everything without Spring: Hikari, the schema harness (`ReconciliationSchema` is the only
-  DDL), the event log and `EventLogEventStore`, the `Account` aggregate, the CONTIGUOUS `AccountView`, durable queues
-  and the engine. Several instances may share one database.
+  the workflow) is `ReconciliationImports.importFile`, in one unit of work; the file's sha256 is the workflow id's suffix.
+- The main code is a Spring Boot application (`ReconciliationApplication`, `application.yml`): the event-log and
+  durable-workflows starters provide Hikari, the schema harness (`ReconciliationSchema` is the only DDL), the event log
+  and `EventLogEventStore`, durable queues and the engine; the application adds the `Account` aggregate, the causation
+  mapper, the CONTIGUOUS `AccountView`, the `@Component` activities and `ReconciliationImports` (the entry point).
+  One pool serves the application, the engine and the event log. Several instances may share one database.
+- The multi-node ITs drive `ReconciliationApp` (test sources): one node is one `SpringApplicationBuilder(ReconciliationApplication.class)`
+  context with the test's settings as properties (pool size, `ApplicationName` = node name, parse lease,
+  `essentials.durable-queues.*`) and beans (an `EventLogObserver`, a lowest-precedence `DurableWorkflowsCustomizer`,
+  the faulty activities, a `BeanPostProcessor` wrapping the `DataSource`). Nodes share no JVM state; `close()` closes
+  the context.
 - Large data stays in the `recon_*` tables keyed by workflow id; the history carries references, counts and totals.
 - `LineMatcher` folds all of an account's lines into one command, so a chunk never shares an account with another and
   a file never drifts against itself: drift comes only from load outside the import.
@@ -31,7 +38,7 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
 - `ReconciliationGateIT` is the phase 5 gate (Docker, about 45 s): 500 000 lines against 50 000 accounts on one
   instance, with background load on a tenth of the accounts, so chunks drift and are applied in drift rounds. It
   asserts at least one drift, `APPLIED` or a correct `PARTIALLY_APPLIED` report, `oldest_candidate_age` 0 for
-  `Accounts` during steps 4-5 (through an `EventLogObserver` passed to `ReconciliationApp.builder`), no
+  `Accounts` during steps 4-5 (through an `EventLogObserver` bean, passed to `ReconciliationApp.builder`), no
   `global_order` hole anywhere in the `Accounts` event table, every balance in the caught-up view, and a fixed pool of
   12 never exhausted. `-Dreconciliation.gate.lines=...` changes the
   size.
@@ -52,26 +59,28 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   for a rolling deploy) and end with its `assertImportedExactlyOnce(node, ids...)`: the account event count and the
   balances are table-wide, so pass every import of the test; it also asserts no dead-lettered message.
 - Version 2 of the workflow is `ReconciliationImportV2` in the test sources: its own class (a copy of `run` with
-  `match` and `approval` renamed), registered with its `WorkflowUpgrade` through the public
-  `ReconciliationApp.Builder.registry(...)`, as a deployment ships a new version. `ReconciliationImport` stays `final`
+  `match` and `approval` renamed), registered with its `WorkflowUpgrade` as beans (a `WorkflowDefinitionRegistrar`
+  and a `WorkflowUpgrade`, `ReconciliationUpgradeGateIT.WITH_V2`; the definition class itself must not touch Spring), as a deployment ships a new version. `ReconciliationImport` stays `final`
   with no hooks for later versions; the registry refuses one class registered for two versions.
 - A node that registers only version 1 throws `IllegalStateException` on a version 2 transition and the queue
   redelivers it (`RedeliveryPolicy.fixedBackoff(100 ms, 50)`: at least 5 s of redeliveries). Keep a test's overlap of
   version 1-only and version 2 nodes under that; the dead-letter probability for a longer overlap is in the javadoc of
   `ReconciliationUpgradeGateIT.V1_ONLY_OVERLAP`.
 - Test seams stay out of the public API: `ReconciliationFaults` is a package-private interface, and the builder's
-  `faults(...)` and `dataSources(...)` are package-private. A crash is the test's `simulateCrash` (through
+  `faults(...)` and `dataSources(...)` are package-private. Faults replace the scanned parse, preview and apply
+  activity bean definitions with their `FaultyActivities` subclasses (a `BeanDefinitionRegistryPostProcessor`; the
+  starter registers them with the superclass's merged `@WorkflowActivity`). A crash is the test's `simulateCrash` (through
   `CrashableDataSource` in the test sources): connection requests fail, the node's sessions are ended by
   `application_name` with `pg_terminate_backend`, then the pool is closed and the components stopped. Never replace it
   with `close()`: a clean stop is not a crash. The database restart is `ALLOW_CONNECTIONS false` plus ending every
   session, run from the `postgres` database; a container restart would move the mapped port.
-- `ReconciliationApp.start()` stops whatever it started when a component fails to start (the missing-version check),
-  and `close()` tries every stop, throwing the first failure with the rest suppressed.
+- `ReconciliationApp.Builder.start()` throws the root cause when the context fails to start (the missing-version
+  check's `IllegalStateException`); Spring has closed the context by then.
 - Fault-test timings come from the builder: `parseLeaseDuration` (3 s in the fault gate, the engine's 1 minute
-  otherwise; every node sharing a database must use the same) and the queues' `setMessageHandlingTimeout` (5 s, with
-  `setMaxClaimRefreshDuration` so a live node keeps its claims), which is how long a crashed node's claimed messages
+  otherwise; every node sharing a database must use the same) and `queues(messageHandlingTimeout, maxClaimRefreshDuration)`
+  (5 s, with a 2 minute claim refresh so a live node keeps its claims), which is how long a crashed node's claimed messages
   wait before the other node gets them.
-- Open accounts in bulk with `ReconciliationApp.openAccounts(List<OpeningBalance>)` (one unit of work per call).
+- Open accounts in bulk with `ReconciliationImports.openAccounts(List<OpeningBalance>)` (one unit of work per call).
 - `ReconciliationSteps` holds E1's domain work (parse, match, preview, apply with the drift check, escalate, view
   progress, report) with no orchestration type; the activities delegate to it, and so does the baseline below.
 - Package `baseline` is E1 built by hand without durable workflows, for the side-by-side in

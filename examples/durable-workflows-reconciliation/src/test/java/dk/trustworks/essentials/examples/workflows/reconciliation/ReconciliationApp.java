@@ -16,312 +16,137 @@
 
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
-import com.zaxxer.hikari.*;
-import dk.trustworks.essentials.components.eventlog.*;
-import dk.trustworks.essentials.components.eventlog.processor.*;
+import com.zaxxer.hikari.HikariDataSource;
+import dk.trustworks.essentials.components.boot.autoconfigure.workflows.DurableWorkflowsCustomizer;
+import dk.trustworks.essentials.components.eventlog.EventLogObserver;
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.*;
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.*;
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.EssentialsJSONEventSerializers;
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreManagedUnitOfWorkFactory;
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.*;
-import dk.trustworks.essentials.components.foundation.causation.CausationContext;
-import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
-import dk.trustworks.essentials.components.foundation.postgresql.PostgresqlCreateSchemaApplier;
-import dk.trustworks.essentials.components.foundation.schema.*;
-import dk.trustworks.essentials.components.foundation.types.*;
-import dk.trustworks.essentials.components.queue.postgresql.PostgresqlDurableQueues;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.persistence.EventLogDurableWorkflows;
+import dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationImports.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
-import dk.trustworks.essentials.examples.workflows.reconciliation.file.ReconciliationFile;
 import org.jdbi.v3.core.Jdbi;
-import org.postgresql.ds.PGSimpleDataSource;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.beans.factory.config.*;
+import org.springframework.beans.factory.support.*;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.core.Ordered;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
-import java.sql.*;
-import java.time.*;
+import java.time.Duration;
 import java.util.*;
 import java.util.function.*;
 
-import static dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateInstanceFactory.reflectionBasedAggregateRootFactory;
-import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
- * E1 wired without Spring: a connection pool, the schema harness, the event log and its event store, the
- * {@link Account} aggregate and its {@link AccountView}, durable queues, and the workflow engine running
- * {@link ReconciliationImport} with its seven activities. Several instances can share one database: the queues and the
- * engine's leases divide the work.
+ * One E1 node for the multi-node gates: {@link ReconciliationApplication} booted as its own Spring Boot context (the
+ * starters, the application's beans and {@code application.yml}) with the test's settings applied as properties and
+ * beans. Several nodes can share one database: the queues and the engine's leases divide the work. Each node has its
+ * own context, pool, event log, queues and engine; nothing is shared between them in the JVM.
  */
 public final class ReconciliationApp implements AutoCloseable {
-    private final Builder settings;
+    private final String                         nodeName;
+    private final ConfigurableApplicationContext context;
+    private final HikariDataSource               pool;
+    private final ReconciliationImports          imports;
 
-    private HikariDataSource                                          pool;
-    private Jdbi                                                      jdbi;
-    private EventStoreManagedUnitOfWorkFactory                        unitOfWorkFactory;
-    private EventLog                                                  eventLog;
-    private EventLogEventStore                                        eventStore;
-    private StatefulAggregateRepository<String, AccountEvent, Account> accounts;
-    private AccountView                                               accountView;
-    private PostgresqlDurableQueues                                   durableQueues;
-    private EventLogDurableWorkflows                                  workflows;
-
-    private ReconciliationApp(Builder settings) {
-        this.settings = settings;
+    private ReconciliationApp(String nodeName, ConfigurableApplicationContext context, HikariDataSource pool) {
+        this.nodeName = nodeName;
+        this.context = context;
+        this.pool = requireNonNull(pool, "The node's context has no HikariDataSource");
+        this.imports = context.getBean(ReconciliationImports.class);
     }
 
     public static Builder builder(String jdbcUrl, String username, String password) {
         return new Builder(jdbcUrl, username, password);
     }
 
-    /**
-     * Starts every component. When one fails to start (the engine's missing-version check, say), the components
-     * already started are stopped again before the failure is thrown, so a refused start leaves nothing running.
-     */
-    public synchronized ReconciliationApp start() throws SQLException {
-        try {
-            return startComponents();
-        } catch (SQLException | RuntimeException e) {
-            try {
-                close();
-            } catch (RuntimeException stopFailure) {
-                e.addSuppressed(stopFailure);
-            }
-            throw e;
-        }
-    }
-
-    private ReconciliationApp startComponents() throws SQLException {
-        var config = new HikariConfig();
-        config.setJdbcUrl(settings.jdbcUrl);
-        config.setUsername(settings.username);
-        config.setPassword(settings.password);
-        config.setMaximumPoolSize(settings.maxPoolSize);
-        config.addDataSourceProperty("ApplicationName", settings.nodeName);
-        pool = new HikariDataSource(config);
-        var appDataSource = settings.dataSources.apply(pool);
-        jdbi = Jdbi.create(appDataSource);
-        var jdbc = new JdbcTemplate(appDataSource);
-        new EssentialsSchemaHarness(new PostgresqlCreateSchemaApplier(jdbi), SchemaContext.empty(), List.of(new ReconciliationSchema())).apply();
-        unitOfWorkFactory = new EventStoreManagedUnitOfWorkFactory(jdbi);
-
-        var eventLogDataSource = new PGSimpleDataSource();
-        eventLogDataSource.setUrl(settings.jdbcUrl);
-        eventLogDataSource.setUser(settings.username);
-        eventLogDataSource.setPassword(settings.password);
-        eventLogDataSource.setApplicationName(settings.nodeName);
-        var wrappedEventLogDataSource = settings.dataSources.apply(eventLogDataSource);
-        var eventLogBuilder = EventLog.builder()
-                                      .setDataSource(wrappedEventLogDataSource)
-                                      .setSettings(EventLogSettings.defaults());
-        if (settings.observer != null) eventLogBuilder.setObserver(settings.observer);
-        eventLog = eventLogBuilder.build();
-        eventLog.start();
-        eventStore = new EventLogEventStore(eventLog, unitOfWorkFactory, EssentialsJSONEventSerializers.create(), new CausationRecordingMapper());
-        eventStore.addAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE, String.class);
-        accounts = StatefulAggregateRepository.from(eventStore, Account.AGGREGATE_TYPE, reflectionBasedAggregateRootFactory(), Account.class);
-        // As under Spring: the view's page transaction is a Spring transaction, which its JdbcTemplate joins
-        var pageTransactions = new SpringPageTransactions(new DataSourceTransactionManager(wrappedEventLogDataSource), wrappedEventLogDataSource);
-        accountView = new AccountView(new EventLogProcessorDependencies(eventLog, EssentialsJSONEventSerializers.create(), pageTransactions),
-                                      new JdbcTemplate(wrappedEventLogDataSource));
-        accountView.start();
-
-        var queuesBuilder = PostgresqlDurableQueues.builder()
-                                                   .setUnitOfWorkFactory(unitOfWorkFactory);
-        settings.queuesCustomizer.accept(queuesBuilder);
-        durableQueues = queuesBuilder.build();
-        durableQueues.start();
-
-        var registry = new WorkflowRegistry().register(new ReconciliationImport(settings.parseLeaseDuration))
-                                             .registerActivity(new MatchLinesActivity(jdbi))
-                                             .registerActivity(new EscalateActivity(jdbc))
-                                             .registerActivity(new AwaitAccountViewActivity(jdbc))
-                                             .registerActivity(new WriteReportActivity(jdbc));
-        if (settings.faults == ReconciliationFaults.NONE) {
-            registry.registerActivity(new ParseFileActivity(jdbi))
-                    .registerActivity(new PreviewChunkActivity(accounts, unitOfWorkFactory))
-                    .registerActivity(new ApplyChunkActivity(accounts, unitOfWorkFactory, eventStore));
-        } else {
-            FaultyActivities.register(registry, new FaultyActivities.FaultyParseFileActivity(jdbi, settings.faults), ParseFileActivity.class, ParseFile.class);
-            FaultyActivities.register(registry, new FaultyActivities.FaultyPreviewChunkActivity(accounts, unitOfWorkFactory, settings.faults),
-                                      PreviewChunkActivity.class, PreviewChunk.class);
-            FaultyActivities.register(registry, new FaultyActivities.FaultyApplyChunkActivity(accounts, unitOfWorkFactory, eventStore, settings.faults),
-                                      ApplyChunkActivity.class, ApplyChunk.class);
-        }
-        settings.registryCustomizer.accept(registry);
-        var engine = EventLogDurableWorkflows.builder()
-                                             .setRegistry(registry)
-                                             .setEventStore(eventStore)
-                                             .setDurableQueues(durableQueues)
-                                             .setRedeliveryPolicy(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(100), 50));
-        settings.engineCustomizer.accept(engine);
-        workflows = engine.build();
-        workflows.start();
-        return this;
-    }
-
-    /**
-     * Opens an account with its opening cash balance, and maps the counterparty's {@code externalRef} to it, in one unit
-     * of work
-     */
+    /** Opens an account with its opening cash balance, and maps the counterparty's {@code externalRef} to it */
     public void openAccount(String accountId, String externalRef, BigDecimal openingCash) {
-        unitOfWorkFactory.usingUnitOfWork(uow -> {
-            accounts.save(new Account(accountId, openingCash));
-            uow.handle().createUpdate("INSERT INTO recon_account_directory (external_ref, account_id) VALUES (:ref, :id)")
-               .bind("ref", externalRef)
-               .bind("id", accountId)
-               .execute();
-        });
+        imports.openAccounts(List.of(new OpeningBalance(accountId, externalRef, openingCash)));
     }
 
-    /**
-     * An account to open with {@link #openAccounts(List)}
-     */
-    public record OpeningBalance(String accountId, String externalRef, BigDecimal openingCash) {}
-
-    /**
-     * Opens several accounts, and maps each counterparty's {@code externalRef} to its account, in one unit of work
-     */
+    /** Opens several accounts, and maps each counterparty's {@code externalRef} to its account, in one unit of work */
     public void openAccounts(List<OpeningBalance> openings) {
-        requireNonNull(openings, "No openings provided");
-        unitOfWorkFactory.usingUnitOfWork(uow -> {
-            var directory = uow.handle().prepareBatch("INSERT INTO recon_account_directory (external_ref, account_id) VALUES (:ref, :id)");
-            for (var opening : openings) {
-                accounts.save(new Account(opening.accountId(), opening.openingCash()));
-                directory.bind("ref", opening.externalRef()).bind("id", opening.accountId()).add();
-            }
-            if (!openings.isEmpty()) directory.execute();
-        });
+        imports.openAccounts(openings);
     }
 
-    /**
-     * Step 1: stores the file and starts its import, in one unit of work. The file's sha256 is its id and the workflow
-     * id's suffix, so uploading the same file twice starts one import.
-     */
+    /** Step 1: stores the file and starts its import, in one unit of work (see {@link ReconciliationImports#importFile}) */
     public WorkflowId importFile(byte[] content) {
-        requireNonNull(content, "No content provided");
-        var sha256     = ReconciliationFile.sha256(content);
-        var trailer    = ReconciliationFile.readTrailer(content);
-        var workflowId = WorkflowId.of("recon-" + sha256);
-        unitOfWorkFactory.usingUnitOfWork(uow -> {
-            int inserted = uow.handle().createUpdate("INSERT INTO recon_files (file_id, size_bytes, sha256, content) VALUES (:id, :size, :sha, :content) " +
-                                                     "ON CONFLICT (file_id) DO NOTHING")
-                              .bind("id", sha256)
-                              .bind("size", (long) content.length)
-                              .bind("sha", sha256)
-                              .bind("content", content)
-                              .execute();
-            if (inserted == 1) {
-                workflows.start(ReconciliationImport.class, workflowId, new ImportFile(sha256, content.length, sha256, trailer));
-            }
-        });
-        return workflowId;
+        return imports.importFile(content);
     }
 
     public void approve(WorkflowId id, String by) {
-        workflows.signal(ReconciliationImport.class, id, new Approved(by));
+        imports.approve(id, by);
     }
 
     public void reject(WorkflowId id, String by, String reason) {
-        workflows.signal(ReconciliationImport.class, id, new Rejected(by, reason));
+        imports.reject(id, by, reason);
     }
 
     public Optional<WorkflowStatus> status(WorkflowId id) {
-        return workflows.status(ReconciliationImport.class, id);
+        return imports.status(id);
     }
-
-    public record Report(String reportId, String workflowId, Outcome outcome, long chunksApplied, String chunksNotApplied, String note) {}
 
     public Optional<Report> report(String reportId) {
-        return jdbi.withHandle(h -> h.createQuery("SELECT report_id, workflow_id, outcome, chunks_applied, chunks_not_applied, note FROM recon_reports WHERE report_id = :id")
-                                     .bind("id", reportId)
-                                     .map((rs, c) -> new Report(rs.getString(1), rs.getString(2), Outcome.valueOf(rs.getString(3)), rs.getLong(4),
-                                                                rs.getString(5), rs.getString(6)))
-                                     .findOne());
+        return imports.report(reportId);
     }
 
-    /**
-     * The application's connection pool (the event log's reader and subscriptions use connections of their own)
-     */
+    /** The node's connection pool, shared by the application, the engine and the event log */
     public HikariDataSource pool() {
         return pool;
     }
 
     public Jdbi jdbi() {
-        return jdbi;
+        return context.getBean(Jdbi.class);
     }
 
-    public EventStoreManagedUnitOfWorkFactory unitOfWorkFactory() {
-        return unitOfWorkFactory;
+    @SuppressWarnings("unchecked")
+    public EventStoreUnitOfWorkFactory<? extends EventStoreUnitOfWork> unitOfWorkFactory() {
+        return context.getBean(EventStoreUnitOfWorkFactory.class);
     }
 
     public EventLogDurableWorkflows workflows() {
-        return workflows;
+        return context.getBean(EventLogDurableWorkflows.class);
     }
 
+    @SuppressWarnings("unchecked")
     public StatefulAggregateRepository<String, AccountEvent, Account> accounts() {
-        return accounts;
+        return context.getBean("accounts", StatefulAggregateRepository.class);
     }
 
     /**
-     * @return the name this instance's sessions carry as {@code application_name}
+     * @return the name this node's sessions carry as {@code application_name}
      */
     public String nodeName() {
-        return settings.nodeName;
+        return nodeName;
     }
 
-    /**
-     * Stops the engine, the queues, the account view and the event log, then closes the pool. A component that fails
-     * to stop does not keep the ones after it running: every stop is tried, and the first failure is thrown afterwards
-     * with the others suppressed.
-     */
+    /** Closes the node's context: stops the engine, the queues, the account view and the event log, then the pool */
     @Override
-    public synchronized void close() {
-        var failures = new ArrayList<RuntimeException>();
-        stop(failures, () -> { if (workflows != null) workflows.stop(); });
-        stop(failures, () -> { if (durableQueues != null) durableQueues.stop(); });
-        stop(failures, () -> { if (accountView != null) accountView.stop(); });
-        stop(failures, () -> { if (eventLog != null) eventLog.stop(); });
-        stop(failures, () -> { if (pool != null) pool.close(); });
-        workflows = null;
-        durableQueues = null;
-        accountView = null;
-        eventLog = null;
-        pool = null;
-        if (!failures.isEmpty()) {
-            var first = failures.getFirst();
-            failures.stream().skip(1).forEach(first::addSuppressed);
-            throw first;
-        }
-    }
-
-    private static void stop(List<RuntimeException> failures, Runnable stop) {
-        try {
-            stop.run();
-        } catch (RuntimeException e) {
-            failures.add(e);
-        }
+    public void close() {
+        context.close();
     }
 
     public static final class Builder {
-        private final String                                    jdbcUrl;
-        private final String                                    username;
-        private final String                                    password;
-        private       int                                       maxPoolSize      = 16;
-        private       String                                    nodeName         = "reconciliation";
-        private       ReconciliationFaults                      faults           = ReconciliationFaults.NONE;
-        private       UnaryOperator<DataSource>                 dataSources      = UnaryOperator.identity();
-        private       Consumer<WorkflowRegistry>                registryCustomizer = r -> {
+        private final String                                     jdbcUrl;
+        private final String                                     username;
+        private final String                                     password;
+        private       Integer                                    maxPoolSize;
+        private       String                                     nodeName           = "reconciliation";
+        private       ReconciliationFaults                       faults             = ReconciliationFaults.NONE;
+        private       UnaryOperator<DataSource>                  dataSources        = UnaryOperator.identity();
+        private       Consumer<GenericApplicationContext>        extension          = c -> {
         };
-        private       Duration                                  parseLeaseDuration = ActivityOptions.defaults().leaseDuration();
-        private       Consumer<dk.trustworks.essentials.components.queue.postgresql.PostgresqlDurableQueuesBuilder> queuesCustomizer = b -> {
-        };
-        private       EventLogObserver                          observer;
-        private       Consumer<EventLogDurableWorkflows.Builder> engineCustomizer = b -> {
+        private       Duration                                   parseLeaseDuration;
+        private       Duration                                   messageHandlingTimeout;
+        private       Duration                                   maxClaimRefreshDuration;
+        private       EventLogObserver                           observer;
+        private       Consumer<EventLogDurableWorkflows.Builder> engineCustomizer   = b -> {
         };
 
         private Builder(String jdbcUrl, String username, String password) {
@@ -330,27 +155,27 @@ public final class ReconciliationApp implements AutoCloseable {
             this.password = requireNonNull(password, "No password provided");
         }
 
+        /** The pool's size ({@code spring.datasource.hikari.maximum-pool-size}); {@code application.yml}'s unless set */
         public Builder maxPoolSize(int maxPoolSize) {
             this.maxPoolSize = maxPoolSize;
             return this;
         }
 
+        /** Declared as the node's {@link EventLogObserver} bean, which the event-log starter gives the event log */
         public Builder observer(EventLogObserver observer) {
             this.observer = observer;
             return this;
         }
 
-        /**
-         * Applied to the engine's builder after the app's own settings
-         */
+        /** Applied to the engine's builder after the application's own {@link DurableWorkflowsCustomizer}s */
         public Builder engine(Consumer<EventLogDurableWorkflows.Builder> customizer) {
             this.engineCustomizer = requireNonNull(customizer, "No customizer provided");
             return this;
         }
 
         /**
-         * The instance's name, sent as every session's {@code application_name}, so the database's views
-         * ({@code pg_stat_activity}) tell the instances sharing it apart; give each its own
+         * The node's name, sent as every session's {@code application_name}, so the database's views
+         * ({@code pg_stat_activity}) tell the nodes sharing it apart; give each its own
          */
         public Builder nodeName(String nodeName) {
             this.nodeName = requireNonNull(nodeName, "No nodeName provided");
@@ -358,7 +183,9 @@ public final class ReconciliationApp implements AutoCloseable {
         }
 
         /**
-         * Test seam (package-private): where the fault gate places a crash; {@link ReconciliationFaults#NONE} by default
+         * Test seam (package-private): where the fault gate places a crash; {@link ReconciliationFaults#NONE} by
+         * default. Other than {@code NONE}, the parse, preview and apply activity beans are replaced by their
+         * {@link FaultyActivities} subclasses
          */
         Builder faults(ReconciliationFaults faults) {
             this.faults = requireNonNull(faults, "No faults provided");
@@ -366,9 +193,8 @@ public final class ReconciliationApp implements AutoCloseable {
         }
 
         /**
-         * Test seam (package-private): wraps the data sources the instance takes connections from (the pool and the
-         * event log's), so the fault gate can make an instance's connection requests fail as after a crash. Unwrapped
-         * by default
+         * Test seam (package-private): wraps the node's {@link DataSource} bean, so the fault gate can make a node's
+         * connection requests fail as after a crash. Unwrapped by default
          */
         Builder dataSources(UnaryOperator<DataSource> wrapper) {
             this.dataSources = requireNonNull(wrapper, "No wrapper provided");
@@ -376,46 +202,155 @@ public final class ReconciliationApp implements AutoCloseable {
         }
 
         /**
-         * Applied to the workflow registry after the app's own registrations. A deployment that ships a newer version
-         * of {@link ReconciliationImport} registers it here, with the {@code WorkflowUpgrade} that moves running
-         * instances onto it; the engine starts new instances on the highest registered version
+         * Applied to the node's context before it refreshes. A deployment that ships a newer version of
+         * {@link ReconciliationImport} registers it here as beans: a {@code WorkflowDefinitionRegistrar} and the
+         * {@code WorkflowUpgrade} that moves running instances onto it; the engine starts new instances on the highest
+         * registered version
          */
-        public Builder registry(Consumer<WorkflowRegistry> customizer) {
-            this.registryCustomizer = requireNonNull(customizer, "No customizer provided");
+        public Builder registry(Consumer<GenericApplicationContext> extension) {
+            this.extension = requireNonNull(extension, "No extension provided");
             return this;
         }
 
-        /**
-         * How long a parse attempt may go without a heartbeat before another instance takes it over; the engine's
-         * default lease (1 minute) unless set. Every instance sharing a database must use the same value
-         */
+        /** {@code reconciliation.parse-lease-duration}; every node sharing a database must use the same value */
         public Builder parseLeaseDuration(Duration parseLeaseDuration) {
             this.parseLeaseDuration = requireNonNull(parseLeaseDuration, "No parseLeaseDuration provided");
             return this;
         }
 
         /**
-         * Applied to the durable queues' builder after the app's own settings
+         * {@code essentials.durable-queues.message-handling-timeout} and {@code max-claim-refresh-duration}: a crashed
+         * node's claimed messages come back after the timeout; a live node keeps its claims fresh up to the maximum
          */
-        public Builder queues(Consumer<dk.trustworks.essentials.components.queue.postgresql.PostgresqlDurableQueuesBuilder> customizer) {
-            this.queuesCustomizer = requireNonNull(customizer, "No customizer provided");
+        public Builder queues(Duration messageHandlingTimeout, Duration maxClaimRefreshDuration) {
+            this.messageHandlingTimeout = requireNonNull(messageHandlingTimeout, "No messageHandlingTimeout provided");
+            this.maxClaimRefreshDuration = requireNonNull(maxClaimRefreshDuration, "No maxClaimRefreshDuration provided");
             return this;
         }
 
-        public ReconciliationApp start() throws SQLException {
-            return new ReconciliationApp(this).start();
+        /**
+         * Boots the node. A refused start (the engine's missing-version check, say) closes the context and throws the
+         * failure's root cause, the exception the refusing component threw
+         */
+        public ReconciliationApp start() {
+            var properties = new ArrayList<String>();
+            properties.add("RECONCILIATION_DB_URL=" + jdbcUrl);
+            properties.add("RECONCILIATION_DB_USER=" + username);
+            properties.add("RECONCILIATION_DB_PASSWORD=" + password);
+            properties.add("RECONCILIATION_ACTIVITY_TOKEN_KEY=" + TOKEN_KEY);
+            properties.add("spring.datasource.hikari.pool-name=" + nodeName);
+            properties.add("spring.datasource.hikari.data-source-properties.ApplicationName=" + nodeName);
+            if (maxPoolSize != null) properties.add("spring.datasource.hikari.maximum-pool-size=" + maxPoolSize);
+            if (parseLeaseDuration != null) properties.add("reconciliation.parse-lease-duration=" + parseLeaseDuration);
+            if (messageHandlingTimeout != null) {
+                properties.add("essentials.durable-queues.message-handling-timeout=" + messageHandlingTimeout);
+                properties.add("essentials.durable-queues.max-claim-refresh-duration=" + maxClaimRefreshDuration);
+            }
+
+            var dataSource = new DataSourceCapture(dataSources);
+            var builder = new SpringApplicationBuilder(ReconciliationApplication.class)
+                    .web(WebApplicationType.NONE)
+                    .registerShutdownHook(false)
+                    .properties(properties.toArray(String[]::new))
+                    .initializers(context -> {
+                        var generic = (GenericApplicationContext) context;
+                        generic.registerBean("reconciliationAppDataSource", DataSourceCapture.class, () -> dataSource);
+                        generic.registerBean("reconciliationAppEngineCustomizer", TestEngineCustomizer.class, () -> new TestEngineCustomizer(engineCustomizer));
+                        if (observer != null) generic.registerBean("reconciliationAppObserver", EventLogObserver.class, () -> observer);
+                        if (faults != ReconciliationFaults.NONE) {
+                            generic.registerBean("reconciliationFaults", ReconciliationFaults.class, () -> faults);
+                            generic.registerBean("reconciliationAppFaultyActivities", FaultyActivityDefinitions.class, FaultyActivityDefinitions::new);
+                        }
+                        extension.accept(generic);
+                    });
+            try {
+                var context = builder.run();
+                return new ReconciliationApp(nodeName, context, dataSource.pool);
+            } catch (RuntimeException e) {
+                throw rootCause(e);
+            }
+        }
+
+        private static RuntimeException rootCause(RuntimeException e) {
+            Throwable root = e;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            return root instanceof RuntimeException runtime ? runtime : e;
+        }
+    }
+
+    /** One random activity-token key for every node in the JVM: nodes sharing a database must verify each other's tokens */
+    private static final String TOKEN_KEY = generateTokenKey();
+
+    private static String generateTokenKey() {
+        var key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        return Base64.getEncoder().encodeToString(key);
+    }
+
+    /** Keeps the node's {@link HikariDataSource} for {@link #pool()} and replaces the bean with the test's wrapper */
+    static final class DataSourceCapture implements BeanPostProcessor {
+        private final UnaryOperator<DataSource> wrapper;
+        private volatile HikariDataSource       pool;
+
+        DataSourceCapture(UnaryOperator<DataSource> wrapper) {
+            this.wrapper = wrapper;
+        }
+
+        @Override
+        public Object postProcessAfterInitialization(Object bean, String beanName) {
+            if (bean instanceof HikariDataSource hikari) {
+                pool = hikari;
+                return wrapper.apply(hikari);
+            }
+            return bean;
+        }
+    }
+
+    /** The test's engine settings, applied after the application's own customizers */
+    record TestEngineCustomizer(Consumer<EventLogDurableWorkflows.Builder> customizer) implements DurableWorkflowsCustomizer, Ordered {
+        @Override
+        public void customize(EventLogDurableWorkflows.Builder builder) {
+            customizer.accept(builder);
+        }
+
+        @Override
+        public int getOrder() {
+            return Ordered.LOWEST_PRECEDENCE;
         }
     }
 
     /**
-     * Records the workflow step's causation on every account event, so an event can be traced to the step that wrote it
+     * Replaces the component-scanned parse, preview and apply activity beans with their {@link FaultyActivities}
+     * subclasses, constructed with the same beans plus the node's {@link ReconciliationFaults} bean. Runs after the
+     * configuration classes are parsed, so the scanned definitions exist
      */
-    private static final class CausationRecordingMapper implements PersistableEventMapper {
+    static final class FaultyActivityDefinitions implements BeanDefinitionRegistryPostProcessor {
+        private static final Map<Class<?>, Class<?>> REPLACEMENTS = Map.of(ParseFileActivity.class, FaultyActivities.FaultyParseFileActivity.class,
+                                                                           PreviewChunkActivity.class, FaultyActivities.FaultyPreviewChunkActivity.class,
+                                                                           ApplyChunkActivity.class, FaultyActivities.FaultyApplyChunkActivity.class);
+
         @Override
-        public PersistableEvent map(Object aggregateId, AggregateEventStreamConfiguration configuration, Object event, EventOrder eventOrder) {
-            return PersistableEvent.from(EventId.random(), configuration.aggregateType, aggregateId, EventTypeOrName.with(event.getClass()), event, eventOrder,
-                                         EventRevision.of(1), new EventMetaData(), OffsetDateTime.now(), CausationContext.current().orElse(null),
-                                         CorrelationId.random(), null);
+        public void postProcessBeanDefinitionRegistry(BeanDefinitionRegistry registry) {
+            var replaced = new HashSet<Class<?>>();
+            for (var name : registry.getBeanDefinitionNames()) {
+                var className = registry.getBeanDefinition(name).getBeanClassName();
+                REPLACEMENTS.forEach((original, faulty) -> {
+                    if (original.getName().equals(className)) {
+                        registry.removeBeanDefinition(name);
+                        var definition = new RootBeanDefinition(faulty);
+                        definition.setAutowireMode(AbstractBeanDefinition.AUTOWIRE_CONSTRUCTOR);
+                        registry.registerBeanDefinition(name, definition);
+                        replaced.add(original);
+                    }
+                });
+            }
+            if (!replaced.equals(REPLACEMENTS.keySet())) {
+                throw new IllegalStateException("Expected activity beans " + REPLACEMENTS.keySet() + " to replace, found " + replaced);
+            }
+        }
+
+        @Override
+        public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
         }
     }
 }
