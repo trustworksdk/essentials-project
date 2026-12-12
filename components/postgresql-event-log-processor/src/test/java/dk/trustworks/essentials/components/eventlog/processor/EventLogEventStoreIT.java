@@ -342,6 +342,29 @@ class EventLogEventStoreIT extends AbstractProcessorIT {
         }
     }
 
+    // ---- lockStreamHeads ----
+
+    @Test
+    void lock_stream_heads_returns_the_last_event_orders_in_the_unit_of_work_and_an_append_after_it_succeeds() {
+        var store    = adapter(Set.of());
+        var existing = id("existing");
+        var missing  = id("missing");
+        uowFactory.usingUnitOfWork(uow -> store.appendToStream(ORDERS_TYPE, existing, orderEvents(existing)));
+        var highestBefore = uowFactory.withUnitOfWork(uow -> store.findHighestGlobalEventOrderPersisted(ORDERS_TYPE)).orElseThrow();
+
+        var appended = uowFactory.withUnitOfWork(uow -> {
+            var heads = store.lockStreamHeads(ORDERS_TYPE, List.of(missing, existing, existing));
+            assertThat(heads).containsOnly(Map.entry(existing, EventOrder.of(1)), Map.entry(missing, EventOrder.NO_EVENTS_PREVIOUSLY_PERSISTED));
+            store.appendToStream(ORDERS_TYPE, existing, heads.get(existing), List.of(new ProductAdded(existing, "p-2")));
+            return store.appendToStream(ORDERS_TYPE, missing, heads.get(missing), orderEvents(missing));
+        });
+        assertThat(appended.eventList()).extracting(PersistedEvent::eventOrder).containsExactly(EventOrder.of(0), EventOrder.of(1));
+        assertThat(uowFactory.withUnitOfWork(uow -> store.findHighestGlobalEventOrderPersisted(ORDERS_TYPE)).orElseThrow())
+                .isEqualTo(GlobalEventOrder.of(highestBefore.longValue() + 3));
+        assertThatThrownBy(() -> store.lockStreamHeads(ORDERS_TYPE, List.of(existing)))
+                .isInstanceOf(dk.trustworks.essentials.components.foundation.transaction.NoActiveUnitOfWorkException.class);
+    }
+
     // ---- the subscription methods ----
 
     @Test

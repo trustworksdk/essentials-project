@@ -100,6 +100,13 @@ RETURNING global_order, event_order
 - **A lost optimistic check consumes no order (I10).** The head update matches no row, `h` is empty and the insert
   draws nothing; the engine raises `StreamAppendConflictException`.
 - `event_order` is computed on the server from the head, so a stream is one row lookup and one index range.
+- **Locking heads before an append.** `EventLog.lockStreamHeads` (`TableStatements.lockHeads`) row-locks the head
+  rows of a set of streams `FOR UPDATE`, `ORDER BY aggregate_id` (the lock node sits above the sort, so every caller
+  locks in the same order: no deadlock between overlapping sets), and returns their versions; a missing stream has no
+  row and is not locked. A later append in the same transaction updates rows it already holds; a concurrent one waits,
+  then fails its `version = expected` check and draws nothing (I10). It replaces drift detection by a failing
+  optimistic append, whose rollback turns the orders drawn by earlier appends of the transaction into holes.
+  `EventLogLockStreamHeadsIT`.
 - Every array is bound as `text[]` and cast, so payload bytes round-trip exactly.
 
 After a commit, the application calls `EventLog.afterCommit(types)`; in practice `EventLogCommitCallback` (a foundation
