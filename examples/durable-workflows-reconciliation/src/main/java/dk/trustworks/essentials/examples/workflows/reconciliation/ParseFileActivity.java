@@ -23,6 +23,7 @@ import org.jdbi.v3.core.Jdbi;
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.util.*;
+import org.springframework.stereotype.Component;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -36,30 +37,21 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * A file that does not follow the format fails with {@link MalformedReconciliationFileException}, which the step's
  * retry schedule lists as non-retryable.
  */
+@Component
 @WorkflowActivity("Reconciliation.ParseFile")
-public final class ParseFileActivity implements Activity<ParseFile, Parsed> {
+public class ParseFileActivity implements Activity<ParseFile, Parsed> {
     static final int BATCH_SIZE = ReconciliationSteps.PARSE_BATCH_SIZE;
 
-    private final Jdbi                 jdbi;
-    private final ReconciliationFaults faults;
+    private final Jdbi jdbi;
 
     public ParseFileActivity(Jdbi jdbi) {
-        this(jdbi, ReconciliationFaults.NONE);
-    }
-
-    /** For the fault gate (test sources), which places crashes through {@link ReconciliationFaults} */
-    ParseFileActivity(Jdbi jdbi, ReconciliationFaults faults) {
         this.jdbi = requireNonNull(jdbi, "No jdbi provided");
-        this.faults = requireNonNull(faults, "No faults provided");
     }
 
     @Override
     public Parsed execute(ParseFile request, ActivityContext ctx) throws Exception {
         long from = ctx.lastCheckpoint(ParseCheckpoint.class).map(ParseCheckpoint::lineOffset).orElse(0L);
-        faults.parseStarted(ctx.workflowId(), from);
-        return ReconciliationSteps.parse(jdbi, ctx.workflowId().toString(), request.fileId(), request.sha256(), from, next -> {
-            ctx.heartbeat(new ParseCheckpoint(next));
-            faults.parseCheckpointed(ctx.workflowId(), next);
-        });
+        return ReconciliationSteps.parse(jdbi, ctx.workflowId().toString(), request.fileId(), request.sha256(), from,
+                                         next -> ctx.heartbeat(new ParseCheckpoint(next)));
     }
 }

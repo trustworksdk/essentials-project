@@ -17,7 +17,8 @@
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.workflows.activity.*;
-import org.jdbi.v3.core.Jdbi;
+import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.stereotype.Component;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -26,17 +27,18 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * Step 6: records an escalation for an import waiting on approval. Idempotent by the attempt's idempotency key, so a
  * retried attempt does not escalate twice.
  */
-@WorkflowActivity("Reconciliation.Escalate")
-public final class EscalateActivity implements Activity<Escalate, Escalated> {
-    private final Jdbi jdbi;
+@Component
+@WorkflowActivity(value = "Reconciliation.Escalate", transactional = true)
+public class EscalateActivity implements Activity<Escalate, Escalated> {
+    private final JdbcOperations jdbc;
 
-    public EscalateActivity(Jdbi jdbi) {
-        this.jdbi = requireNonNull(jdbi, "No jdbi provided");
+    public EscalateActivity(JdbcOperations jdbc) {
+        this.jdbc = requireNonNull(jdbc, "No jdbc provided");
     }
 
     @Override
     public Escalated execute(Escalate request, ActivityContext ctx) {
-        ReconciliationSteps.escalate(jdbi, ctx.idempotencyKey(), ctx.workflowId().toString(), request.reason());
+        ReconciliationSteps.escalate(jdbc, ctx.idempotencyKey(), ctx.workflowId().toString(), request.reason());
         return new Escalated();
     }
 }

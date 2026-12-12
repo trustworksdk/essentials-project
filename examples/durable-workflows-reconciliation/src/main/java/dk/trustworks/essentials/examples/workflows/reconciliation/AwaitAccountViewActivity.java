@@ -17,7 +17,8 @@
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.workflows.activity.*;
-import org.jdbi.v3.core.Jdbi;
+import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.stereotype.Component;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -27,17 +28,18 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * is at or past the one the apply recorded); until then it throws {@link AccountViewBehindException} and the step's
  * retry schedule tries again.
  */
+@Component
 @WorkflowActivity("Reconciliation.AwaitAccountView")
-public final class AwaitAccountViewActivity implements Activity<AwaitAccountView, ViewCaughtUp> {
-    private final Jdbi jdbi;
+public class AwaitAccountViewActivity implements Activity<AwaitAccountView, ViewCaughtUp> {
+    private final JdbcOperations jdbc;
 
-    public AwaitAccountViewActivity(Jdbi jdbi) {
-        this.jdbi = requireNonNull(jdbi, "No jdbi provided");
+    public AwaitAccountViewActivity(JdbcOperations jdbc) {
+        this.jdbc = requireNonNull(jdbc, "No jdbc provided");
     }
 
     @Override
     public ViewCaughtUp execute(AwaitAccountView request, ActivityContext ctx) {
-        var progress = ReconciliationSteps.accountViewProgress(jdbi, ctx.workflowId().toString());
+        var progress = ReconciliationSteps.accountViewProgress(jdbc, ctx.workflowId().toString());
         if (progress.behind() > 0) {
             throw new AccountViewBehindException(progress.behind() + " applied account(s) not yet in the account view");
         }

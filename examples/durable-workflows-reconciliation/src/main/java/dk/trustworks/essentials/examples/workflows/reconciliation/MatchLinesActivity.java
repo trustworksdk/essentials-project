@@ -21,6 +21,7 @@ import dk.trustworks.essentials.examples.workflows.reconciliation.LineMatcher.*;
 import org.jdbi.v3.core.*;
 
 import java.util.*;
+import org.springframework.stereotype.Component;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -35,8 +36,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * writing transaction's connection. No statement ever runs on the connection whose cursor is open. The staged lines
  * were committed by step 2, so the reading connection sees all of them.
  */
+@Component
 @WorkflowActivity("Reconciliation.MatchLines")
-public final class MatchLinesActivity implements Activity<MatchLines, Matched> {
+public class MatchLinesActivity implements Activity<MatchLines, Matched> {
     static final int BATCH_SIZE = ReconciliationSteps.MATCH_BATCH_SIZE;
     static final int FETCH_SIZE = ReconciliationSteps.MATCH_FETCH_SIZE;
 

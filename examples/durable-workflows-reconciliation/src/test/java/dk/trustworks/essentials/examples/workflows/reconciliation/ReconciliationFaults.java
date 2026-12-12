@@ -21,7 +21,7 @@ import dk.trustworks.essentials.components.workflows.WorkflowId;
 
 /**
  * A test seam, package-private on purpose: where the fault gate (test sources) places a crash inside a step. The
- * activities call these points as they run; {@link #NONE}, what the application uses, does nothing. A fault test passes
+ * test subclasses in {@link FaultyActivities} call these points after the real activity has run; {@link #NONE}, what the application uses, does nothing. A fault test passes
  * its own implementation through {@link ReconciliationApp.Builder#faults(ReconciliationFaults)} and blocks the calling
  * thread at the point it wants a node to die at. An application has no use for it.
  */

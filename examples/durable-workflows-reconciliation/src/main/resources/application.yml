@@ -1,0 +1,26 @@
+spring:
+  application:
+    name: reconciliation
+  datasource:
+    url: ${RECONCILIATION_DB_URL:jdbc:postgresql://localhost:5432/reconciliation}
+    username: ${RECONCILIATION_DB_USER:reconciliation}
+    password: ${RECONCILIATION_DB_PASSWORD:reconciliation}
+    hikari:
+      # One pool serves the application, the durable workflow engine and the event log. The hand-built version ran
+      # with 16 connections for the application and the engine; the event log now shares this pool too (its writers,
+      # the account view's page transaction and its wake-up listener need about 8 more), hence 24.
+      maximum-pool-size: 24
+
+reconciliation:
+  # How long a parse attempt holds its lease before another node may take the parse over
+  parse-lease-duration: PT1M
+
+essentials:
+  event-log:
+    enabled: true
+  workflows:
+    enabled: true
+    activity-tokens:
+      keys:
+        # Base64 of at least 32 random bytes; never commit a real key
+        k1: ${RECONCILIATION_ACTIVITY_TOKEN_KEY}

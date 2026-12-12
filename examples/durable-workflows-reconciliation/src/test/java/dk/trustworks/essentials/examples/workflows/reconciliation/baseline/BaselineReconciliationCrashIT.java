@@ -69,9 +69,7 @@ class BaselineReconciliationCrashIT {
                                         .nodeName(name)
                                         .queues(q -> q.setMessageHandlingTimeout(QUEUE_TIMEOUT).setMaxClaimRefreshDuration(Duration.ofMinutes(2)))
                                         .dataSources(ds -> new CrashableDataSource(ds, crashed.computeIfAbsent(name, n -> new AtomicBoolean())))
-                                        .faults(new ReconciliationProcessHandlers.Faults() {
-                                            @Override
-                                            public void applied(String importId, long chunk) {
+                                        .handlers(wiring -> new FaultyApplyHandlers(wiring, (importId, chunk) -> {
                                                 // the first apply to get here, and every later one on the same node, parks until the test ends
                                                 if (victim.compareAndSet(null, name)) reached.countDown();
                                                 if (name.equals(victim.get())) {
@@ -82,8 +80,7 @@ class BaselineReconciliationCrashIT {
                                                     }
                                                     throw new IllegalStateException(name + " has crashed");
                                                 }
-                                            }
-                                        })
+                                        }))
                                         .start();
     }
 

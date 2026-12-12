@@ -16,10 +16,11 @@
 
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreManagedUnitOfWorkFactory;
 import dk.trustworks.essentials.components.workflows.activity.*;
 
 import java.util.stream.Collectors;
+import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.stereotype.Component;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -28,18 +29,19 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * Step 9: writes the import report, in the unit of work that records the step's completion. The report id is the
  * workflow id and the step id, so each report step writes one report.
  */
+@Component
 @WorkflowActivity(value = "Reconciliation.WriteReport", transactional = true)
-public final class WriteReportActivity implements Activity<WriteReport, ReportWritten> {
-    private final EventStoreManagedUnitOfWorkFactory unitOfWorkFactory;
+public class WriteReportActivity implements Activity<WriteReport, ReportWritten> {
+    private final JdbcOperations jdbc;
 
-    public WriteReportActivity(EventStoreManagedUnitOfWorkFactory unitOfWorkFactory) {
-        this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
+    public WriteReportActivity(JdbcOperations jdbc) {
+        this.jdbc = requireNonNull(jdbc, "No jdbc provided");
     }
 
     @Override
     public ReportWritten execute(WriteReport request, ActivityContext ctx) {
         var reportId = ctx.workflowId() + ":" + ctx.stepId();
-        ReconciliationSteps.writeReport(unitOfWorkFactory.getRequiredUnitOfWork().handle(), reportId, ctx.workflowId().toString(), request);
+        ReconciliationSteps.writeReport(jdbc, reportId, ctx.workflowId().toString(), request);
         return new ReportWritten(reportId);
     }
 }

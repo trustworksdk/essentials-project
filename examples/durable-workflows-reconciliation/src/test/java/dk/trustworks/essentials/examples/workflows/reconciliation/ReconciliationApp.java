@@ -18,7 +18,7 @@ package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import com.zaxxer.hikari.*;
 import dk.trustworks.essentials.components.eventlog.*;
-import dk.trustworks.essentials.components.eventlog.processor.EventLogEventStore;
+import dk.trustworks.essentials.components.eventlog.processor.*;
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.*;
@@ -37,6 +37,8 @@ import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.ReconciliationFile;
 import org.jdbi.v3.core.Jdbi;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
@@ -101,7 +103,9 @@ public final class ReconciliationApp implements AutoCloseable {
         config.setMaximumPoolSize(settings.maxPoolSize);
         config.addDataSourceProperty("ApplicationName", settings.nodeName);
         pool = new HikariDataSource(config);
-        jdbi = Jdbi.create(settings.dataSources.apply(pool));
+        var appDataSource = settings.dataSources.apply(pool);
+        jdbi = Jdbi.create(appDataSource);
+        var jdbc = new JdbcTemplate(appDataSource);
         new EssentialsSchemaHarness(new PostgresqlCreateSchemaApplier(jdbi), SchemaContext.empty(), List.of(new ReconciliationSchema())).apply();
         unitOfWorkFactory = new EventStoreManagedUnitOfWorkFactory(jdbi);
 
@@ -110,8 +114,9 @@ public final class ReconciliationApp implements AutoCloseable {
         eventLogDataSource.setUser(settings.username);
         eventLogDataSource.setPassword(settings.password);
         eventLogDataSource.setApplicationName(settings.nodeName);
+        var wrappedEventLogDataSource = settings.dataSources.apply(eventLogDataSource);
         var eventLogBuilder = EventLog.builder()
-                                      .setDataSource(settings.dataSources.apply(eventLogDataSource))
+                                      .setDataSource(wrappedEventLogDataSource)
                                       .setSettings(EventLogSettings.defaults());
         if (settings.observer != null) eventLogBuilder.setObserver(settings.observer);
         eventLog = eventLogBuilder.build();
@@ -119,8 +124,11 @@ public final class ReconciliationApp implements AutoCloseable {
         eventStore = new EventLogEventStore(eventLog, unitOfWorkFactory, EssentialsJSONEventSerializers.create(), new CausationRecordingMapper());
         eventStore.addAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE, String.class);
         accounts = StatefulAggregateRepository.from(eventStore, Account.AGGREGATE_TYPE, reflectionBasedAggregateRootFactory(), Account.class);
-        accountView = new AccountView();
-        accountView.start(eventLog);
+        // As under Spring: the view's page transaction is a Spring transaction, which its JdbcTemplate joins
+        var pageTransactions = new SpringPageTransactions(new DataSourceTransactionManager(wrappedEventLogDataSource), wrappedEventLogDataSource);
+        accountView = new AccountView(new EventLogProcessorDependencies(eventLog, EssentialsJSONEventSerializers.create(), pageTransactions),
+                                      new JdbcTemplate(wrappedEventLogDataSource));
+        accountView.start();
 
         var queuesBuilder = PostgresqlDurableQueues.builder()
                                                    .setUnitOfWorkFactory(unitOfWorkFactory);
@@ -129,15 +137,21 @@ public final class ReconciliationApp implements AutoCloseable {
         durableQueues.start();
 
         var registry = new WorkflowRegistry().register(new ReconciliationImport(settings.parseLeaseDuration))
-                                             .registerActivity(new ParseFileActivity(jdbi, settings.faults))
                                              .registerActivity(new MatchLinesActivity(jdbi))
-                                             .registerActivity(new PreviewChunkActivity(accounts, unitOfWorkFactory, settings.faults))
-                                             .registerActivity(new ApplyChunkActivity(accounts, unitOfWorkFactory,
-                                                                                    eventStore.getAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE).tables.headTable(),
-                                                                                    settings.faults))
-                                             .registerActivity(new EscalateActivity(jdbi))
-                                             .registerActivity(new AwaitAccountViewActivity(jdbi))
-                                             .registerActivity(new WriteReportActivity(unitOfWorkFactory));
+                                             .registerActivity(new EscalateActivity(jdbc))
+                                             .registerActivity(new AwaitAccountViewActivity(jdbc))
+                                             .registerActivity(new WriteReportActivity(jdbc));
+        if (settings.faults == ReconciliationFaults.NONE) {
+            registry.registerActivity(new ParseFileActivity(jdbi))
+                    .registerActivity(new PreviewChunkActivity(accounts, unitOfWorkFactory))
+                    .registerActivity(new ApplyChunkActivity(accounts, unitOfWorkFactory, eventStore));
+        } else {
+            FaultyActivities.register(registry, new FaultyActivities.FaultyParseFileActivity(jdbi, settings.faults), ParseFileActivity.class, ParseFile.class);
+            FaultyActivities.register(registry, new FaultyActivities.FaultyPreviewChunkActivity(accounts, unitOfWorkFactory, settings.faults),
+                                      PreviewChunkActivity.class, PreviewChunk.class);
+            FaultyActivities.register(registry, new FaultyActivities.FaultyApplyChunkActivity(accounts, unitOfWorkFactory, eventStore, settings.faults),
+                                      ApplyChunkActivity.class, ApplyChunk.class);
+        }
         settings.registryCustomizer.accept(registry);
         var engine = EventLogDurableWorkflows.builder()
                                              .setRegistry(registry)

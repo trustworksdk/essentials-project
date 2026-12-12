@@ -18,7 +18,7 @@ package dk.trustworks.essentials.examples.workflows.reconciliation.baseline;
 
 import com.zaxxer.hikari.*;
 import dk.trustworks.essentials.components.eventlog.*;
-import dk.trustworks.essentials.components.eventlog.processor.EventLogEventStore;
+import dk.trustworks.essentials.components.eventlog.processor.*;
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.EssentialsJSONEventSerializers;
@@ -38,6 +38,8 @@ import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.ReconciliationFile;
 import org.jdbi.v3.core.Jdbi;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
@@ -86,7 +88,8 @@ public final class BaselineReconciliationApp implements AutoCloseable {
             config.setMaximumPoolSize(16);
             config.addDataSourceProperty("ApplicationName", settings.nodeName);
             pool = new HikariDataSource(config);
-            jdbi = Jdbi.create(settings.dataSources.apply(pool));
+            var appDataSource = settings.dataSources.apply(pool);
+            jdbi = Jdbi.create(appDataSource);
             new EssentialsSchemaHarness(new PostgresqlCreateSchemaApplier(jdbi), SchemaContext.empty(), List.of(new ReconciliationSchema())).apply();
             unitOfWorkFactory = new EventStoreManagedUnitOfWorkFactory(jdbi);
 
@@ -95,7 +98,8 @@ public final class BaselineReconciliationApp implements AutoCloseable {
             eventLogDataSource.setUser(settings.username);
             eventLogDataSource.setPassword(settings.password);
             eventLogDataSource.setApplicationName(settings.nodeName);
-            eventLog = EventLog.builder().setDataSource(settings.dataSources.apply(eventLogDataSource)).setSettings(EventLogSettings.defaults()).build();
+            var wrappedEventLogDataSource = settings.dataSources.apply(eventLogDataSource);
+            eventLog = EventLog.builder().setDataSource(wrappedEventLogDataSource).setSettings(EventLogSettings.defaults()).build();
             eventLog.start();
             var eventStore = new EventLogEventStore(eventLog, unitOfWorkFactory, EssentialsJSONEventSerializers.create(), BaselineReconciliationApp::persistable);
             var previews   = new RollbackOnlyPreviews(unitOfWorkFactory);
@@ -104,18 +108,21 @@ public final class BaselineReconciliationApp implements AutoCloseable {
             eventStore.addAggregateEventStreamConfiguration(ReconciliationProcess.AGGREGATE_TYPE, String.class);
             accounts = StatefulAggregateRepository.from(eventStore, Account.AGGREGATE_TYPE, reflectionBasedAggregateRootFactory(), Account.class);
             processes = StatefulAggregateRepository.from(eventStore, ReconciliationProcess.AGGREGATE_TYPE, reflectionBasedAggregateRootFactory(), ReconciliationProcess.class);
-            accountView = new AccountView();
-            accountView.start(eventLog);
+            // The view's page transaction is a Spring transaction on the event log's data source; its JdbcTemplate joins it
+            var pageTransactions = new SpringPageTransactions(new DataSourceTransactionManager(wrappedEventLogDataSource), wrappedEventLogDataSource);
+            accountView = new AccountView(new EventLogProcessorDependencies(eventLog, EssentialsJSONEventSerializers.create(), pageTransactions),
+                                          new JdbcTemplate(wrappedEventLogDataSource));
+            accountView.start();
 
             var queuesBuilder = PostgresqlDurableQueues.builder().setUnitOfWorkFactory(unitOfWorkFactory);
             settings.queuesCustomizer.accept(queuesBuilder);
             durableQueues = queuesBuilder.build();
             durableQueues.start();
-            handlers = new ReconciliationProcessHandlers(new ReconciliationProcessHandlers.Wiring(
-                    jdbi, unitOfWorkFactory, durableQueues, processes, accounts, previews,
+            handlers = settings.handlers.apply(new ReconciliationProcessHandlers.Wiring(
+                    jdbi, new JdbcTemplate(appDataSource), unitOfWorkFactory, durableQueues, processes, accounts, previews,
                     eventStore.getAggregateEventStreamConfiguration(ReconciliationProcess.AGGREGATE_TYPE).tables.headTable(),
                     eventStore.getAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE).tables.headTable(),
-                    settings.timers, settings.faults));
+                    settings.timers));
             durableQueues.consumeFromQueue(ConsumeFromQueue.builder()
                                                            .setQueueName(ReconciliationProcessHandlers.QUEUE_NAME)
                                                            .setConsumerName(settings.nodeName)
@@ -232,7 +239,7 @@ public final class BaselineReconciliationApp implements AutoCloseable {
         private final String                                   password;
         private       String                                   nodeName         = "recon-baseline";
         private       ReconciliationProcessHandlers.Timers     timers           = ReconciliationProcessHandlers.Timers.defaults();
-        private       ReconciliationProcessHandlers.Faults     faults           = ReconciliationProcessHandlers.Faults.NONE;
+        private       Function<ReconciliationProcessHandlers.Wiring, ReconciliationProcessHandlers> handlers = ReconciliationProcessHandlers::new;
         private       UnaryOperator<DataSource>                dataSources      = UnaryOperator.identity();
         private       Consumer<PostgresqlDurableQueuesBuilder> queuesCustomizer = b -> {
         };
@@ -260,9 +267,9 @@ public final class BaselineReconciliationApp implements AutoCloseable {
             return this;
         }
 
-        /** Test seam (package-private) */
-        Builder faults(ReconciliationProcessHandlers.Faults faults) {
-            this.faults = requireNonNull(faults, "No faults provided");
+        /** Test seam (package-private): builds the queue's handlers, so a fault test can subclass them */
+        Builder handlers(Function<ReconciliationProcessHandlers.Wiring, ReconciliationProcessHandlers> factory) {
+            this.handlers = requireNonNull(factory, "No factory provided");
             return this;
         }
 

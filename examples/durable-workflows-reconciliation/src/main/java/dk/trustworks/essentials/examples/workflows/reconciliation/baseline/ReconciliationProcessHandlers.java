@@ -31,6 +31,8 @@ import dk.trustworks.essentials.examples.workflows.reconciliation.Reconciliation
 import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.MalformedReconciliationFileException;
 import org.jdbi.v3.core.Jdbi;
+import org.springframework.jdbc.core.*;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -46,7 +48,7 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * races a timeout), does the step's work, records it on the process and queues the next step's message, which commits
  * with it. Timers (the approval escalation and expiry, the view poll) are messages queued with a delivery delay.
  */
-public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMessageHandler {
+public class ReconciliationProcessHandlers extends PatternMatchingQueuedMessageHandler {
     public static final QueueName QUEUE_NAME        = QueueName.of("recon-baseline");
     static final        int       MAX_VIEW_ATTEMPTS = 60;
     static final        Duration  VIEW_POLL         = Duration.ofSeconds(1);
@@ -64,15 +66,6 @@ public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMe
 
     public record AwaitView(String importId, int attempt) {}
 
-    /** Test seam: where a fault test parks a node inside an apply, before its unit of work commits */
-    interface Faults {
-        Faults NONE = new Faults() {
-        };
-
-        default void applied(String importId, long chunk) {
-        }
-    }
-
     /** The approval timers: escalate after {@code escalateAfter}, expire {@code expireAfter} after the escalation */
     public record Timers(Duration escalateAfter, Duration expireAfter) {
         public static Timers defaults() {
@@ -89,13 +82,13 @@ public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMe
     private final String                                                                     lockProcess;
     private final String                                                                     lockAccounts;
     private final Timers                                                                     timers;
-    private final Faults                                                                     faults;
+    private final JdbcOperations                                                             jdbc;
 
     /** The handlers' collaborators, one record so the constructor stays narrow */
-    record Wiring(Jdbi jdbi, EventStoreManagedUnitOfWorkFactory unitOfWorkFactory, DurableQueues queues,
+    record Wiring(Jdbi jdbi, JdbcOperations jdbc, EventStoreManagedUnitOfWorkFactory unitOfWorkFactory, DurableQueues queues,
                   StatefulAggregateRepository<String, ProcessEvent, ReconciliationProcess> processes,
                   StatefulAggregateRepository<String, AccountEvent, Account> accounts, RollbackOnlyPreviews previews,
-                  String processHeadTable, String accountHeadTable, Timers timers, Faults faults) {}
+                  String processHeadTable, String accountHeadTable, Timers timers) {}
 
     ReconciliationProcessHandlers(Wiring wiring) {
         this.jdbi = requireNonNull(wiring.jdbi(), "No jdbi provided");
@@ -108,7 +101,7 @@ public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMe
         this.lockProcess = "SELECT aggregate_id FROM " + wiring.processHeadTable() + " WHERE aggregate_id = :id FOR UPDATE";
         this.lockAccounts = ReconciliationSteps.lockAccountHeadsSql(wiring.accountHeadTable());
         this.timers = requireNonNull(wiring.timers(), "No timers provided");
-        this.faults = requireNonNull(wiring.faults(), "No faults provided");
+        this.jdbc = requireNonNull(wiring.jdbc(), "No jdbc provided");
     }
 
     // ---- step 2 ----
@@ -168,7 +161,7 @@ public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMe
             if (p.status() != ReconciliationProcess.Status.AWAITING_APPROVAL) return;
             if (!m.escalated()) {
                 if (!p.escalate()) return;
-                ReconciliationSteps.escalate(jdbi, m.importId() + ":escalate", m.importId(), "approval pending for " + timers.escalateAfter());
+                ReconciliationSteps.escalate(jdbc, m.importId() + ":escalate", m.importId(), "approval pending for " + timers.escalateAfter());
                 queues.queueMessage(QUEUE_NAME, Message.of(new ApprovalTimeout(m.importId(), true)), timers.expireAfter());
             } else {
                 finish(uow, p, "report", rejected("not approved"));
@@ -204,7 +197,6 @@ public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMe
         inProcess(m.importId(), (uow, p) -> {
             if (!p.chunkOpen(m.chunk())) return;
             if (ReconciliationSteps.apply(accounts, uow.handle(), lockAccounts, m.importId(), m.chunk(), p.expectedEventOrders(m.chunk()))) {
-                faults.applied(m.importId(), m.chunk());
                 p.chunkApplied(m.chunk());
             } else {
                 // Drift: preview again (rollback-only) and apply again, at most MAX_DRIFT_ROUNDS times
@@ -227,7 +219,7 @@ public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMe
     void on(AwaitView m) {
         inProcess(m.importId(), (uow, p) -> {
             if (!p.allChunksResolved()) return;
-            if (ReconciliationSteps.accountViewProgress(jdbi, m.importId()).behind() > 0) {
+            if (ReconciliationSteps.accountViewProgress(jdbc, m.importId()).behind() > 0) {
                 if (m.attempt() + 1 >= MAX_VIEW_ATTEMPTS) {
                     p.fail("the account view did not catch up after " + MAX_VIEW_ATTEMPTS + " attempts");
                 } else {
@@ -250,7 +242,9 @@ public final class ReconciliationProcessHandlers extends PatternMatchingQueuedMe
     private void finish(EventStoreUnitOfWork uow, ReconciliationProcess p, String reportStep,
                         WriteReport report) {
         var reportId = p.aggregateId() + ":" + reportStep;
-        ReconciliationSteps.writeReport(uow.handle(), reportId, p.aggregateId(), report);
+        // The report joins the unit of work's transaction: a JdbcTemplate over the unit of work's own connection
+        var uowJdbc = new JdbcTemplate(new SingleConnectionDataSource(uow.handle().getConnection(), true));
+        ReconciliationSteps.writeReport(uowJdbc, reportId, p.aggregateId(), report);
         p.finish(report.outcome(), reportId);
     }
 

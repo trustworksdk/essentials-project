@@ -17,12 +17,15 @@
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreManagedUnitOfWorkFactory;
 import dk.trustworks.essentials.components.foundation.postgresql.PostgresqlUtil;
 import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
 
 import java.util.*;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
+import dk.trustworks.essentials.components.eventlog.processor.EventLogAggregateEventStreamConfiguration;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore;
+import org.springframework.stereotype.Component;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -41,45 +44,32 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * {@code global_order} hole per rolled-back event (each hole holds back every {@code CONTIGUOUS} subscriber of
  * {@code Accounts} until the reader resolves it).
  */
+@Component
 @WorkflowActivity(value = "Reconciliation.ApplyChunk", transactional = true, maxConcurrent = 4)
-public final class ApplyChunkActivity implements Activity<ApplyChunk, ChunkApplied> {
+public class ApplyChunkActivity implements Activity<ApplyChunk, ChunkApplied> {
     private final StatefulAggregateRepository<String, AccountEvent, Account> accounts;
-    private final EventStoreManagedUnitOfWorkFactory                         unitOfWorkFactory;
+    private final EventStoreUnitOfWorkFactory<? extends EventStoreUnitOfWork>  unitOfWorkFactory;
     private final String                                                     lockHeads;
-    private final ReconciliationFaults                                       faults;
 
     /**
-     * @param accounts          the account repository
+     * @param accounts          the account repository (registers {@link Account#AGGREGATE_TYPE} with the event store, so it comes first)
      * @param unitOfWorkFactory the unit of work factory the workflow engine runs the activity in
-     * @param accountHeadTable  the event log's stream head table of {@link Account#AGGREGATE_TYPE}
-     *                          ({@code EventLogAggregateEventStreamConfiguration.tables.headTable()})
+     * @param eventStore        the event store, whose configuration of {@link Account#AGGREGATE_TYPE} names the stream head table
      */
     public ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
-                              EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
-                              String accountHeadTable) {
-        this(accounts, unitOfWorkFactory, accountHeadTable, ReconciliationFaults.NONE);
-    }
-
-    /**
-     * For the fault gate (test sources), which places crashes through {@link ReconciliationFaults#applied}
-     */
-    ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
-                       EventStoreManagedUnitOfWorkFactory unitOfWorkFactory,
-                       String accountHeadTable,
-                       ReconciliationFaults faults) {
-        this.faults = requireNonNull(faults, "No faults provided");
+                              EventStoreUnitOfWorkFactory<? extends EventStoreUnitOfWork> unitOfWorkFactory,
+                              ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore) {
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
-        this.lockHeads = ReconciliationSteps.lockAccountHeadsSql(requireNonNull(accountHeadTable, "No accountHeadTable provided"));
+        // TODO: use the event store's lockStreamHeads once it is on this branch, instead of locking the head rows by SQL
+        this.lockHeads = ReconciliationSteps.lockAccountHeadsSql(requireNonNull(eventStore, "No eventStore provided")
+                                                                         .getAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE).tables.headTable());
     }
 
     @Override
     public ChunkApplied execute(ApplyChunk request, ActivityContext ctx) {
         var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
-        if (!ReconciliationSteps.apply(accounts, handle, lockHeads, ctx.workflowId().toString(), request.chunk(), request.expectedEventOrders())) {
-            return new ChunkApplied(request.chunk(), true);
-        }
-        faults.applied(ctx.workflowId(), request.chunk(), unitOfWorkFactory.getRequiredUnitOfWork());
-        return new ChunkApplied(request.chunk(), false);
+        boolean applied = ReconciliationSteps.apply(accounts, handle, lockHeads, ctx.workflowId().toString(), request.chunk(), request.expectedEventOrders());
+        return new ChunkApplied(request.chunk(), !applied);
     }
 }

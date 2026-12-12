@@ -22,6 +22,7 @@ import dk.trustworks.essentials.examples.workflows.reconciliation.LineMatcher.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.*;
 import org.jdbi.v3.core.*;
+import org.springframework.jdbc.core.JdbcOperations;
 
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
@@ -52,6 +53,8 @@ public final class ReconciliationSteps {
      *
      * @throws MalformedReconciliationFileException when the file does not follow the format or its sha256
      */
+    // Raw SQL on Jdbi on purpose: bulk staging inserts, batched and checkpointed per batch on a short transaction of
+    // their own, which a per-row JdbcTemplate update would make far slower on a large file
     public static Parsed parse(Jdbi jdbi, String importId, String fileId, String sha256, long fromLine, LongConsumer checkpointed) throws Exception {
         var content = jdbi.withHandle(h -> h.createQuery("SELECT content FROM recon_files WHERE file_id = :id")
                                             .bind("id", fileId)
@@ -101,6 +104,8 @@ public final class ReconciliationSteps {
      * {@link #MATCH_BATCH_SIZE} at a time on the writing transaction's connection, so memory stays bounded; no statement
      * ever runs on the connection whose cursor is open.
      */
+    // Raw SQL on Jdbi on purpose: a server-side cursor over the staged lines on one connection plus batched inserts on
+    // another, which keeps memory bounded for any file size
     public static Matched match(Jdbi jdbi, String importId) {
         // Jdbi.open() always takes a new connection, unlike a nested inTransaction, which reuses the thread's handle
         try (var reader = jdbi.open()) {
@@ -173,6 +178,8 @@ public final class ReconciliationSteps {
      *
      * @param accountHeadTable the event log's stream head table of {@link Account#AGGREGATE_TYPE}
      */
+    // Raw SQL on purpose: the event log has no API to lock several stream heads at once, and the drift check needs the
+    // head rows locked (SELECT ... FOR UPDATE) until the applying transaction commits
     public static String lockAccountHeadsSql(String accountHeadTable) {
         PostgresqlUtil.checkIsValidTableOrColumnName(accountHeadTable);
         return "SELECT aggregate_id, version FROM " + accountHeadTable + " WHERE aggregate_id = ANY(:ids) ORDER BY aggregate_id FOR UPDATE";
@@ -215,13 +222,10 @@ public final class ReconciliationSteps {
     /**
      * Step 6: records an escalation for an import waiting on approval, once per {@code idempotencyKey}
      */
-    public static void escalate(Jdbi jdbi, String idempotencyKey, String importId, String reason) {
-        jdbi.useHandle(h -> h.createUpdate("INSERT INTO recon_escalations (idempotency_key, workflow_id, reason) VALUES (:key, :wf, :reason) " +
-                                           "ON CONFLICT (idempotency_key) DO NOTHING")
-                             .bind("key", idempotencyKey)
-                             .bind("wf", importId)
-                             .bind("reason", reason)
-                             .execute());
+    public static void escalate(JdbcOperations jdbc, String idempotencyKey, String importId, String reason) {
+        jdbc.update("INSERT INTO recon_escalations (idempotency_key, workflow_id, reason) VALUES (?, ?, ?) " +
+                    "ON CONFLICT (idempotency_key) DO NOTHING",
+                    idempotencyKey, importId, reason);
     }
 
     /**
@@ -232,37 +236,26 @@ public final class ReconciliationSteps {
      */
     public record ViewProgress(long behind, BigDecimal cashTotal) {}
 
-    public static ViewProgress accountViewProgress(Jdbi jdbi, String importId) {
-        return jdbi.withHandle(h -> {
-            long behind = h.createQuery("SELECT count(*) FROM recon_staging_commands c LEFT JOIN recon_account_view v ON v.account_id = c.account_id " +
-                                        "WHERE c.workflow_id = :wf AND c.applied_event_order IS NOT NULL " +
-                                        "AND (v.account_id IS NULL OR v.last_event_order < c.applied_event_order)")
-                           .bind("wf", importId)
-                           .mapTo(Long.class)
-                           .one();
-            var total = h.createQuery("SELECT coalesce(sum(v.cash), 0) FROM recon_staging_commands c " +
-                                      "JOIN recon_account_view v ON v.account_id = c.account_id " +
-                                      "WHERE c.workflow_id = :wf AND c.applied_event_order IS NOT NULL")
-                         .bind("wf", importId)
-                         .mapTo(BigDecimal.class)
-                         .one();
-            return new ViewProgress(behind, total);
-        });
+    public static ViewProgress accountViewProgress(JdbcOperations jdbc, String importId) {
+        Long behind = jdbc.queryForObject("SELECT count(*) FROM recon_staging_commands c LEFT JOIN recon_account_view v ON v.account_id = c.account_id " +
+                                          "WHERE c.workflow_id = ? AND c.applied_event_order IS NOT NULL " +
+                                          "AND (v.account_id IS NULL OR v.last_event_order < c.applied_event_order)",
+                                          Long.class, importId);
+        var total = jdbc.queryForObject("SELECT coalesce(sum(v.cash), 0) FROM recon_staging_commands c " +
+                                        "JOIN recon_account_view v ON v.account_id = c.account_id " +
+                                        "WHERE c.workflow_id = ? AND c.applied_event_order IS NOT NULL",
+                                        BigDecimal.class, importId);
+        return new ViewProgress(behind == null ? 0 : behind, total);
     }
 
     /**
      * Step 9: writes the import report in the caller's transaction, once per {@code reportId}
      */
-    public static void writeReport(Handle handle, String reportId, String importId, WriteReport request) {
-        handle.createUpdate("INSERT INTO recon_reports (report_id, workflow_id, outcome, chunks_applied, chunks_not_applied, note) " +
-                            "VALUES (:id, :wf, :outcome, :applied, :notApplied, :note) ON CONFLICT (report_id) DO NOTHING")
-              .bind("id", reportId)
-              .bind("wf", importId)
-              .bind("outcome", request.outcome().name())
-              .bind("applied", request.chunksApplied())
-              .bind("notApplied", request.chunksNotApplied().stream().map(String::valueOf).collect(Collectors.joining(",")))
-              .bind("note", request.note())
-              .execute();
+    public static void writeReport(JdbcOperations jdbc, String reportId, String importId, WriteReport request) {
+        jdbc.update("INSERT INTO recon_reports (report_id, workflow_id, outcome, chunks_applied, chunks_not_applied, note) " +
+                    "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (report_id) DO NOTHING",
+                    reportId, importId, request.outcome().name(), request.chunksApplied(),
+                    request.chunksNotApplied().stream().map(String::valueOf).collect(Collectors.joining(",")), request.note());
     }
 
     /**
