@@ -393,6 +393,33 @@ class WorkflowRegistryTest {
         assertActivityRefused(new RollbackOnlyNotTransactional(), "rollbackOnly but not transactional");
     }
 
+    @Test
+    void a_proxied_activity_registers_with_the_annotation_and_request_type_of_its_target() {
+        var target = new HoldFundsActivity();
+        var proxy = (Activity<?, ?>) java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Activity.class},
+                                                                              (p, method, args) -> method.invoke(target, args));
+        assertActivityRefused(proxy, "is not annotated @WorkflowActivity");
+
+        registry.registerActivity(proxy, HoldFundsActivity.class.getAnnotation(WorkflowActivity.class), TradingMessages.HoldFunds.class);
+
+        assertThat(registry.activityTypeFor(TradingMessages.HoldFunds.class)).contains("Trading.HoldFunds");
+        assertThat(registry.activity("Trading.HoldFunds")).get().extracting(RegisteredActivity::activity).isSameAs(proxy);
+    }
+
+    @Test
+    void a_proxied_activity_is_held_to_the_same_rules() {
+        var proxy = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Activity.class}, (p, method, args) -> null);
+        var rollbackOnly = RollbackOnlyNotTransactional.class.getAnnotation(WorkflowActivity.class);
+        var holdFunds = HoldFundsActivity.class.getAnnotation(WorkflowActivity.class);
+
+        assertThatThrownBy(() -> registry.registerActivity(proxy, rollbackOnly, TradingMessages.Done.class))
+                .isInstanceOf(WorkflowRegistrationException.class).hasMessageContaining("rollbackOnly but not transactional");
+        assertThatThrownBy(() -> registry.registerActivity(proxy, holdFunds, Object.class))
+                .isInstanceOf(WorkflowRegistrationException.class).hasMessageContaining("request type cannot be resolved");
+        assertThatThrownBy(() -> registry.registerActivity(new Object(), holdFunds, TradingMessages.HoldFunds.class))
+                .isInstanceOf(WorkflowRegistrationException.class).hasMessageContaining("implements neither");
+    }
+
     void assertActivityRefused(Object activity, String... messageParts) {
         assertThatThrownBy(() -> registry.registerActivity(activity)).isInstanceOf(WorkflowRegistrationException.class)
                                                                      .hasMessageContainingAll(messageParts);

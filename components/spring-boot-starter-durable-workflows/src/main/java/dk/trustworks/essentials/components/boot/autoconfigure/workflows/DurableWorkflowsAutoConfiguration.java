@@ -22,18 +22,22 @@ import dk.trustworks.essentials.components.eventlog.processor.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore;
 import dk.trustworks.essentials.components.foundation.messaging.queue.DurableQueues;
 import dk.trustworks.essentials.components.workflows.*;
-import dk.trustworks.essentials.components.workflows.activity.WorkflowActivity;
+import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.persistence.*;
 import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgrade;
 import org.slf4j.*;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.*;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.*;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.*;
+import org.springframework.core.ResolvableType;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.util.ClassUtils;
 
+import java.time.Clock;
 import java.util.*;
 
 /**
@@ -43,10 +47,12 @@ import java.util.*;
  * <ul>
  *     <li>{@link WorkflowRegistry}: the definitions named in {@code essentials.workflows.definitions} and those of every
  *     {@link WorkflowDefinitionRegistrar} bean, then every {@link WorkflowActivity @WorkflowActivity} bean, then every
- *     {@link WorkflowUpgrade} bean. A {@link WorkflowDefinition} bean is refused ({@link WorkflowDefinitionBeanGuard})</li>
+ *     {@link WorkflowUpgrade} bean. A {@link WorkflowDefinition} bean is refused ({@link WorkflowDefinitionBeanGuard}).
+ *     An activity bean behind an AOP proxy is registered with its target class's annotation and request type and is
+ *     invoked through the proxy, so the application's advice ({@code @Transactional} and the like) still applies</li>
  *     <li>{@link EventLogDurableWorkflows} (the {@link DurableWorkflows} bean) with the {@link DurableQueues} bean, the
  *     instances view, the schema ownership of {@code essentials.schema.mode}, meters when a MeterRegistry exists and
- *     signed activity tokens. It is an Essentials {@code Lifecycle}: the {@code LifecycleManager} starts it (its queue
+ *     signed activity tokens, and the context's {@link Clock} bean when there is exactly one. It is an Essentials {@code Lifecycle}: the {@code LifecycleManager} starts it (its queue
  *     consumers and view) once the context is refreshed and stops it on shutdown</li>
  *     <li>{@link DurableWorkflowsSchemaContributor}, applied by the schema harness outside {@code create} mode</li>
  * </ul>
@@ -94,13 +100,59 @@ public class DurableWorkflowsAutoConfiguration {
             }
         };
         registrars.orderedStream().forEach(registrar -> registrar.registerDefinitions(definitions));
-        beanFactory.getBeansWithAnnotation(WorkflowActivity.class).values().forEach(registry::registerActivity);
+        registerActivities(registry, beanFactory);
         upgrades.orderedStream().forEach(registry::registerUpgrade);
         if (registry.types().isEmpty()) {
             log.warn("Durable workflows are enabled but no workflow definition is registered: list them in essentials.workflows.definitions " +
                      "or register them from a WorkflowDefinitionRegistrar bean");
         }
         return registry;
+    }
+
+    /**
+     * Registers every {@link WorkflowActivity @WorkflowActivity} bean. A bean behind an AOP proxy (a CGLIB subclass,
+     * e.g. for {@code @Transactional}, or a JDK proxy) does not carry the annotation or the generic request type on its
+     * own class, so both are read from its target class ({@link AopUtils#getTargetClass}), while the proxy is what the
+     * registry holds and the engine invokes. A JDK proxy hides the annotation from
+     * {@link ListableBeanFactory#getBeanNamesForAnnotation}, so the {@link Activity}/{@link AsyncActivity} beans are
+     * candidates too; one without the annotation on its target class is not an activity bean and is skipped.
+     */
+    static void registerActivities(WorkflowRegistry registry, ListableBeanFactory beanFactory) {
+        var candidates = new LinkedHashSet<String>();
+        candidates.addAll(Arrays.asList(beanFactory.getBeanNamesForAnnotation(WorkflowActivity.class)));
+        candidates.addAll(Arrays.asList(beanFactory.getBeanNamesForType(Activity.class)));
+        candidates.addAll(Arrays.asList(beanFactory.getBeanNamesForType(AsyncActivity.class)));
+        for (var beanName : candidates) {
+            var bean = beanFactory.getBean(beanName);
+            var targetClass = AopUtils.getTargetClass(bean);
+            var annotation = AnnotatedElementUtils.findMergedAnnotation(targetClass, WorkflowActivity.class);
+            if (annotation == null) {
+                continue;
+            }
+            if (targetClass == bean.getClass()) {
+                registry.registerActivity(bean);
+            } else {
+                var activityInterface = bean instanceof AsyncActivity<?> ? AsyncActivity.class : Activity.class;
+                var requestType = ResolvableType.forClass(targetClass).as(activityInterface).resolveGeneric(0);
+                registry.registerActivity(bean, annotation, requestType);
+            }
+        }
+    }
+
+    /**
+     * The engine's clock: the context's {@link Clock} bean when there is exactly one, otherwise {@code null} (the
+     * engine keeps its default). Several are ignored, with one INFO line naming them
+     */
+    static Clock engineClock(ListableBeanFactory beanFactory) {
+        var names = beanFactory.getBeanNamesForType(Clock.class);
+        if (names.length == 1) {
+            return beanFactory.getBean(names[0], Clock.class);
+        }
+        if (names.length > 1) {
+            log.info("Durable workflows ignore the {} Clock beans {} and keep the engine's default clock; declare exactly one Clock bean to use it",
+                     names.length, Arrays.toString(names));
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -132,7 +184,8 @@ public class DurableWorkflowsAutoConfiguration {
                                                      ConfigurableEventStore<?> eventStore,
                                                      DurableQueues durableQueues,
                                                      ObjectProvider<PageTransactionSource> pageTransactions,
-                                                     ObjectProvider<DurableWorkflowsMeters> meters) {
+                                                     ObjectProvider<DurableWorkflowsMeters> meters,
+                                                     ListableBeanFactory beanFactory) {
         // Checked first: a missing key is a configuration error, reported before anything touches the database
         var tokenKeys = properties.getActivityTokens().toActivityTokenKeys();
         if (!(eventStore instanceof EventLogEventStore eventLogEventStore)) {
@@ -162,6 +215,10 @@ public class DurableWorkflowsAutoConfiguration {
                                               .setInstancesGaugeRefreshInterval(properties.getInstancesGaugeRefreshInterval());
         if (properties.getWorkerId() != null && !properties.getWorkerId().isBlank()) {
             builder.setWorkerId(properties.getWorkerId());
+        }
+        var clock = engineClock(beanFactory);
+        if (clock != null) {
+            builder.setClock(clock);
         }
         tokenKeys.ifPresentOrElse(keys -> {
                                       builder.setActivityTokenKeys(keys).setAcceptUnsignedTokens(properties.getActivityTokens().isAcceptUnsigned());

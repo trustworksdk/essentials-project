@@ -20,18 +20,30 @@ import dk.trustworks.essentials.components.eventlog.EventLog;
 import dk.trustworks.essentials.components.foundation.messaging.queue.DurableQueues;
 import dk.trustworks.essentials.shared.security.EssentialsSecurityProvider;
 import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.api.DurableWorkflowsApi;
 import dk.trustworks.essentials.components.workflows.persistence.*;
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.aopalliance.intercept.MethodInterceptor;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.*;
 import org.springframework.context.annotation.*;
+import org.springframework.transaction.*;
+import org.springframework.transaction.annotation.*;
 
-import java.time.Duration;
+import java.time.*;
 import java.util.Base64;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.*;
 
 class DurableWorkflowsAutoConfigurationTest {
     static final String SECRET = Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes());
@@ -75,6 +87,60 @@ class DurableWorkflowsAutoConfigurationTest {
         }
     }
 
+    public record Ping(String value) {
+    }
+
+    public record Pong(String value) {
+    }
+
+    /** Proxied by a class-based (CGLIB) proxy because of {@code @Transactional} on its method */
+    @WorkflowActivity("Test.Transactional")
+    public static class TransactionalActivity implements Activity<Ping, String> {
+        @Override
+        @Transactional
+        public String execute(Ping request, ActivityContext ctx) {
+            return "pong " + request.value();
+        }
+    }
+
+    @WorkflowActivity("Test.JdkProxied")
+    public static class JdkProxiedActivity implements Activity<Pong, String> {
+        @Override
+        public String execute(Pong request, ActivityContext ctx) {
+            return "ping " + request.value();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableTransactionManagement(proxyTargetClass = true)
+    static class ProxiedActivities {
+        static final AtomicInteger jdkInterceptions = new AtomicInteger();
+
+        @Bean
+        PlatformTransactionManager transactionManager() {
+            var transactionManager = mock(PlatformTransactionManager.class);
+            when(transactionManager.getTransaction(any())).thenReturn(mock(TransactionStatus.class));
+            return transactionManager;
+        }
+
+        @Bean
+        TransactionalActivity transactionalActivity() {
+            return new TransactionalActivity();
+        }
+
+        /** A JDK proxy: implements Activity only, so neither the annotation nor the request type is on its class */
+        @Bean
+        Activity<?, ?> jdkProxiedActivity() {
+            var factory = new ProxyFactory(new JdkProxiedActivity());
+            factory.setInterfaces(Activity.class);
+            factory.addAdvice((MethodInterceptor) invocation -> {
+                jdkInterceptions.incrementAndGet();
+                return invocation.proceed();
+            });
+            return (Activity<?, ?>) factory.getProxy();
+        }
+    }
+
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
             .withUserConfiguration(Infrastructure.class)
@@ -110,6 +176,60 @@ class DurableWorkflowsAutoConfigurationTest {
             assertThat(registry.activity("Greeting.Greet")).isPresent();
             assertThat(ctx).hasSingleBean(DurableWorkflowsSchemaContributor.class);
             assertThat(ctx).hasSingleBean(DurableWorkflows.class);
+        });
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void proxied_activity_beans_register_with_their_target_class_and_run_through_the_proxy() {
+        ProxiedActivities.jdkInterceptions.set(0);
+        runner.withUserConfiguration(ProxiedActivities.class).run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            var registry = ctx.getBean(WorkflowRegistry.class);
+
+            var transactional = registry.activity("Test.Transactional").orElseThrow();
+            assertThat(transactional.requestType()).isEqualTo(Ping.class);
+            assertThat(AopUtils.isCglibProxy(transactional.activity())).isTrue();
+            assertThat(transactional.activity()).isSameAs(ctx.getBean(TransactionalActivity.class));
+            assertThat(((Activity) transactional.activity()).execute(new Ping("a"), mock(ActivityContext.class))).isEqualTo("pong a");
+            var transactionManager = ctx.getBean(PlatformTransactionManager.class);
+            verify(transactionManager).getTransaction(any());
+            verify(transactionManager).commit(any());
+
+            var jdkProxied = registry.activity("Test.JdkProxied").orElseThrow();
+            assertThat(jdkProxied.requestType()).isEqualTo(Pong.class);
+            assertThat(AopUtils.isJdkDynamicProxy(jdkProxied.activity())).isTrue();
+            assertThat(((Activity) jdkProxied.activity()).execute(new Pong("b"), mock(ActivityContext.class))).isEqualTo("ping b");
+            assertThat(ProxiedActivities.jdkInterceptions).hasValue(1);
+
+            assertThat(registry.activity("Greeting.Greet")).isPresent();
+        });
+    }
+
+    @Test
+    void the_engine_clock_is_the_single_clock_bean_and_several_are_ignored_with_one_info_line() {
+        var clock = Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC);
+        new ApplicationContextRunner().run(ctx -> assertThat(DurableWorkflowsAutoConfiguration.engineClock(ctx)).isNull());
+        new ApplicationContextRunner().withBean("clock", Clock.class, () -> clock)
+                                      .run(ctx -> assertThat(DurableWorkflowsAutoConfiguration.engineClock(ctx)).isSameAs(clock));
+
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(DurableWorkflowsAutoConfiguration.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        var level = logger.getLevel();
+        logger.setLevel(Level.INFO);
+        logger.addAppender(appender);
+        try {
+            new ApplicationContextRunner().withBean("clockA", Clock.class, () -> clock)
+                                          .withBean("clockB", Clock.class, Clock::systemUTC)
+                                          .run(ctx -> assertThat(DurableWorkflowsAutoConfiguration.engineClock(ctx)).isNull());
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(level);
+        }
+        assertThat(appender.list).singleElement().satisfies(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.INFO);
+            assertThat(event.getFormattedMessage()).contains("clockA", "clockB");
         });
     }
 

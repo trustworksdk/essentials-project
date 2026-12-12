@@ -110,6 +110,9 @@ public final class WorkflowRegistry implements ActivityTypeResolver {
     }
 
     /**
+     * Registers an activity, reading its {@link WorkflowActivity @WorkflowActivity} annotation and its request type
+     * from the activity's own class.
+     *
      * @throws WorkflowRegistrationException when the activity breaks a rule, or its request type or activity type is
      *                                       already registered
      */
@@ -120,6 +123,33 @@ public final class WorkflowRegistry implements ActivityTypeResolver {
         if (annotation == null) {
             throw new WorkflowRegistrationException("Activity " + activityClass.getName() + " is not annotated @" + WorkflowActivity.class.getSimpleName());
         }
+        var isSync = activity instanceof Activity<?, ?>;
+        var requestType = requestTypeOf(activityClass, isSync ? Activity.class : AsyncActivity.class);
+        return registerActivity(activity, activityClass, annotation, requestType);
+    }
+
+    /**
+     * Registers an activity whose annotation and request type are not readable from {@code activity.getClass()},
+     * typically an activity behind an AOP proxy (a CGLIB subclass or a JDK proxy) that must be invoked through the
+     * proxy so its advice ({@code @Transactional} and the like) applies. The caller reads {@code annotation} and
+     * {@code requestType} from the proxy's target class; the engine invokes {@code activity}, the proxy. The same
+     * rules apply as for {@link #registerActivity(Object)}.
+     *
+     * @param activity    the object the engine invokes; must implement exactly one of {@link Activity} and
+     *                    {@link AsyncActivity}
+     * @param annotation  the activity's {@link WorkflowActivity @WorkflowActivity}
+     * @param requestType the request type the activity handles ({@code REQ} of {@code Activity<REQ, RES>} or
+     *                    {@code AsyncActivity<REQ>})
+     * @throws WorkflowRegistrationException when the activity breaks a rule, or its request type or activity type is
+     *                                       already registered
+     */
+    public synchronized WorkflowRegistry registerActivity(Object activity, WorkflowActivity annotation, Class<?> requestType) {
+        requireNonNull(activity, "No activity provided");
+        requireNonNull(annotation, "No @WorkflowActivity annotation provided");
+        return registerActivity(activity, activity.getClass(), annotation, requestType);
+    }
+
+    private WorkflowRegistry registerActivity(Object activity, Class<?> activityClass, WorkflowActivity annotation, Class<?> requestType) {
         if (annotation.value() == null || annotation.value().isBlank()) {
             throw new WorkflowRegistrationException("Activity " + activityClass.getName() + " has a blank @WorkflowActivity value (the activity type)");
         }
@@ -135,7 +165,6 @@ public final class WorkflowRegistry implements ActivityTypeResolver {
             throw new WorkflowRegistrationException("Activity " + activityClass.getName() + (isSync ? " implements both " : " implements neither ") +
                                                     Activity.class.getSimpleName() + " nor " + AsyncActivity.class.getSimpleName() + "; it must implement exactly one");
         }
-        var requestType = requestTypeOf(activityClass, isSync ? Activity.class : AsyncActivity.class);
         if (requestType == null || requestType == Object.class) {
             throw new WorkflowRegistrationException("Activity " + activityClass.getName() + ": its request type cannot be resolved from " +
                                                     (isSync ? "Activity<REQ, RES>" : "AsyncActivity<REQ>") +
