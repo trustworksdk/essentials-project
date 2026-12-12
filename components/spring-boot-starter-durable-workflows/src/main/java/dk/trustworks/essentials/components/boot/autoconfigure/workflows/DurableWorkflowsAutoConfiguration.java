@@ -115,7 +115,10 @@ public class DurableWorkflowsAutoConfiguration {
      * own class, so both are read from its target class ({@link AopUtils#getTargetClass}), while the proxy is what the
      * registry holds and the engine invokes. A JDK proxy hides the annotation from
      * {@link ListableBeanFactory#getBeanNamesForAnnotation}, so the {@link Activity}/{@link AsyncActivity} beans are
-     * candidates too; one without the annotation on its target class is not an activity bean and is skipped.
+     * candidates too; one without the annotation on its target class is not an activity bean and is skipped. The
+     * annotation is the merged one ({@link AnnotatedElementUtils#findMergedAnnotation}), so it may also be a
+     * meta-annotation (an annotation of the application's own that is annotated {@code @WorkflowActivity}) or come
+     * from a superclass.
      */
     static void registerActivities(WorkflowRegistry registry, ListableBeanFactory beanFactory) {
         var candidates = new LinkedHashSet<String>();
@@ -129,13 +132,11 @@ public class DurableWorkflowsAutoConfiguration {
             if (annotation == null) {
                 continue;
             }
-            if (targetClass == bean.getClass()) {
-                registry.registerActivity(bean);
-            } else {
-                var activityInterface = bean instanceof AsyncActivity<?> ? AsyncActivity.class : Activity.class;
-                var requestType = ResolvableType.forClass(targetClass).as(activityInterface).resolveGeneric(0);
-                registry.registerActivity(bean, annotation, requestType);
-            }
+            // Always the overload with the merged annotation: the registry's own lookup reads only an annotation
+            // declared directly on the bean's class, so it would miss one used as a meta-annotation
+            var activityInterface = bean instanceof AsyncActivity<?> ? AsyncActivity.class : Activity.class;
+            var requestType = ResolvableType.forClass(targetClass).as(activityInterface).resolveGeneric(0);
+            registry.registerActivity(bean, annotation, requestType);
         }
     }
 
@@ -185,6 +186,7 @@ public class DurableWorkflowsAutoConfiguration {
                                                      DurableQueues durableQueues,
                                                      ObjectProvider<PageTransactionSource> pageTransactions,
                                                      ObjectProvider<DurableWorkflowsMeters> meters,
+                                                     ObjectProvider<DurableWorkflowsCustomizer> customizers,
                                                      ListableBeanFactory beanFactory) {
         // Checked first: a missing key is a configuration error, reported before anything touches the database
         var tokenKeys = properties.getActivityTokens().toActivityTokenKeys();
@@ -228,6 +230,7 @@ public class DurableWorkflowsAutoConfiguration {
                                   () -> log.warn("Durable workflows activity token signing is switched off (essentials.workflows.activity-tokens.enabled=false): " +
                                                  "every activity token is accepted unverified"));
         meters.orderedStream().forEach(m -> m.apply(builder));
+        customizers.orderedStream().forEach(c -> c.customize(builder));
         return builder.build();
     }
 

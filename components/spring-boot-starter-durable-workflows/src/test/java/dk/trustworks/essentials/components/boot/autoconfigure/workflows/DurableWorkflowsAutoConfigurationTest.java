@@ -34,9 +34,11 @@ import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.*;
 import org.springframework.context.annotation.*;
+import org.springframework.core.annotation.AliasFor;
 import org.springframework.transaction.*;
 import org.springframework.transaction.annotation.*;
 
+import java.lang.annotation.*;
 import java.time.*;
 import java.util.Base64;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -108,6 +110,44 @@ class DurableWorkflowsAutoConfigurationTest {
         @Override
         public String execute(Pong request, ActivityContext ctx) {
             return "ping " + request.value();
+        }
+    }
+
+    /** An application's own activity annotation, carrying {@code @WorkflowActivity} as a meta-annotation */
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.TYPE)
+    @WorkflowActivity("") // the value comes from the alias below
+    public @interface AuditedActivity {
+        @AliasFor(annotation = WorkflowActivity.class, attribute = "value")
+        String value();
+    }
+
+    @AuditedActivity("Test.MetaAnnotated")
+    public static class MetaAnnotatedActivity implements Activity<Ping, String> {
+        @Override
+        public String execute(Ping request, ActivityContext ctx) {
+            return "meta " + request.value();
+        }
+    }
+
+    /** Not annotated itself: inherits the activity of its superclass, as a test double that overrides one step does */
+    public static class SubclassedActivity extends JdkProxiedActivity {
+        @Override
+        public String execute(Pong request, ActivityContext ctx) {
+            return "sub " + request.value();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class UnproxiedActivities {
+        @Bean
+        MetaAnnotatedActivity metaAnnotatedActivity() {
+            return new MetaAnnotatedActivity();
+        }
+
+        @Bean
+        SubclassedActivity subclassedActivity() {
+            return new SubclassedActivity();
         }
     }
 
@@ -203,6 +243,24 @@ class DurableWorkflowsAutoConfigurationTest {
             assertThat(ProxiedActivities.jdkInterceptions).hasValue(1);
 
             assertThat(registry.activity("Greeting.Greet")).isPresent();
+        });
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void unproxied_activity_beans_register_with_a_meta_annotation_or_an_inherited_one() {
+        runner.withUserConfiguration(UnproxiedActivities.class).run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            var registry = ctx.getBean(WorkflowRegistry.class);
+
+            var meta = registry.activity("Test.MetaAnnotated").orElseThrow();
+            assertThat(meta.requestType()).isEqualTo(Ping.class);
+            assertThat(meta.activity()).isSameAs(ctx.getBean(MetaAnnotatedActivity.class));
+            assertThat(((Activity) meta.activity()).execute(new Ping("a"), mock(ActivityContext.class))).isEqualTo("meta a");
+
+            var inherited = registry.activity("Test.JdkProxied").orElseThrow();
+            assertThat(inherited.requestType()).isEqualTo(Pong.class);
+            assertThat(inherited.activity()).isSameAs(ctx.getBean(SubclassedActivity.class));
         });
     }
 

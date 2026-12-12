@@ -15,6 +15,7 @@
  */
 package dk.trustworks.essentials.components.boot.autoconfigure.workflows;
 
+import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.persistence.EventLogDurableWorkflows;
 import org.junit.jupiter.api.*;
@@ -27,6 +28,7 @@ import org.testcontainers.junit.jupiter.*;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -55,7 +57,17 @@ class DurableWorkflowsStarterIT {
         GreetingFlow.GreetActivity greetActivity(JdbcTemplate jdbc) {
             return new GreetingFlow.GreetActivity(jdbc);
         }
+
+        @Bean
+        DurableWorkflowsCustomizer redelivery() {
+            return builder -> {
+                builder.setRedeliveryPolicy(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(100), 5));
+                CUSTOMIZED.incrementAndGet();
+            };
+        }
     }
+
+    static final AtomicInteger CUSTOMIZED = new AtomicInteger();
 
     private ApplicationContextRunner runner() {
         return new ApplicationContextRunner()
@@ -71,8 +83,10 @@ class DurableWorkflowsStarterIT {
 
     @Test
     void runs_a_workflow_with_a_transactional_activity_to_completion() {
+        CUSTOMIZED.set(0);
         runner().run(ctx -> {
             assertThat(ctx).hasNotFailed();
+            assertThat(CUSTOMIZED).as("the DurableWorkflowsCustomizer bean is applied to the engine's builder").hasValue(1);
             var workflows = ctx.getBean(DurableWorkflows.class);
             assertThat(workflows).isInstanceOf(EventLogDurableWorkflows.class);
             await().atMost(Duration.ofSeconds(10)).until(() -> ((EventLogDurableWorkflows) workflows).isStarted());
