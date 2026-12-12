@@ -142,15 +142,45 @@ succeeds, process-level versioning, a process-level dry run and a view of where 
 about 1.8 times the workflow version's. `docs/design/durable-workflows-e1-baseline-comparison.md` compares the two in
 detail, including what the baseline does more simply.
 
+## Running the page
+
+`web/ReconciliationController` serves a small page (Thymeleaf templates in `templates/reconciliation`, vanilla JS and
+CSS in `static/reconciliation`, no JavaScript build) for trying the import by hand. Start a PostgreSQL database and run
+`ReconciliationApplication` (its `main` method, from the IDE) with these environment variables:
+
+```bash
+RECONCILIATION_DB_URL=jdbc:postgresql://localhost:5432/reconciliation   # the defaults, from application.yml
+RECONCILIATION_DB_USER=reconciliation
+RECONCILIATION_DB_PASSWORD=reconciliation
+RECONCILIATION_ACTIVITY_TOKEN_KEY=<Base64 of 32 random bytes, e.g. from: head -c 32 /dev/urandom | base64>
+RECONCILIATION_HTTP_PORT=8080   # optional, 8080 is the default
+```
+
+Open http://localhost:8080/reconciliation. Note that no action on the page is authenticated: it is an example, and
+anyone who can reach the port can approve an import.
+
+- **Open demo accounts** opens 20 accounts (`demo-account-0` to `-19`, counterparty refs `DEMO-0` to `DEMO-19`, 10 000.00
+  each) in one unit of work. It is offered only while they are not open.
+- **Generate and import** writes a file with `ReconciliationFileGenerator` against the demo refs and imports it
+  (`ReconciliationImports.importFile`). With **Make the checks fail**, a fifth of the lines reference no account, so a
+  file of more than 250 lines has over 50 breaks and the import waits at step 6.
+- **Upload and import** imports a file you choose; a file without a valid trailer is refused with its error.
+- **Imports** lists the 50 newest files (`ReconciliationImports.recentImports`: a row in `recon_files` is one import,
+  id `recon-<sha256>`) with the workflow status and current step, refreshed every 3 seconds. An import waiting for a
+  decision shows **Approve** and **Reject** forms, which send the step 6 signals.
+- The import's link shows its workflow status and, once the last step has run, its report: outcome, chunks applied, the
+  chunks not applied and the note.
+
 ## Tests
 
 | Test | What it proves |
 |---|---|
 | `ReconciliationApplicationIT` | The application boots from its starters and configuration, imports 2 500 lines exactly once, and refuses to start without a token key |
+| `ReconciliationPageIT` | The page against the real application: demo accounts, an upload, two generated files waiting at step 6, one approved and one rejected, and their reports |
 | `ReconciliationImportIT` | One-node smoke test with a strict no-hole check over the account events |
 | `ReconciliationGateIT` | 500 000 lines with concurrent load on a tenth of the accounts: drift rounds, no `global_order` hole, exact balances, a pool of 12 never exhausted |
 | `ReconciliationFaultGateIT` | Two nodes; a node crashes in steps 2, 4 and 7, and the database restarts in step 7; each import completes exactly once |
 | `ReconciliationUpgradeGateIT` | Version 2 deployed node by node mid-run, an upgrade of an instance waiting for approval, the same file uploaded on both nodes at once, 1 000 000 lines |
 | `BaselineReconciliationIT`, `BaselineReconciliationCrashIT` | The hand-built baseline gives the same results |
 
-All `*IT` tests need Docker.
+All `*IT` tests need Docker. `ReconciliationControllerTest` covers the page's wiring with `ReconciliationImports` mocked, without Docker.

@@ -80,6 +80,14 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   otherwise; every node sharing a database must use the same) and `queues(messageHandlingTimeout, maxClaimRefreshDuration)`
   (5 s, with a 2 minute claim refresh so a live node keeps its claims), which is how long a crashed node's claimed messages
   wait before the other node gets them.
+- The page is `web/ReconciliationController` (Thymeleaf `templates/reconciliation`, vanilla JS in `static/reconciliation`,
+  no auth by design). It lists imports from `recon_files` through `ReconciliationImports.recentImports` and treats
+  `WAITING_TIMER`/`WAITING_SIGNAL` with no open step as waiting for approval: a `WorkflowStatus` names no signal, and
+  step 6 is E1's only wait. Add another wait to `ReconciliationImport` and that must change. Tests:
+  `ReconciliationControllerTest` (MockMvc, mocked facade), `ReconciliationPageIT` (Docker; its own class because
+  `ReconciliationApplicationIT` asserts table-wide counts). Port: `server.port` is `${RECONCILIATION_HTTP_PORT:8080}`;
+  `@SpringBootTest` uses a mock servlet environment, and `ReconciliationApp` nodes start with `WebApplicationType.NONE`,
+  so two nodes in one JVM never bind a port.
 - Open accounts in bulk with `ReconciliationImports.openAccounts(List<OpeningBalance>)` (one unit of work per call).
 - `ReconciliationSteps` holds E1's domain work (parse, match, preview, apply with the drift check, escalate, view
   progress, report) with no orchestration type; the activities delegate to it, and so does the baseline below.

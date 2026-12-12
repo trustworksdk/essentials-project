@@ -26,6 +26,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.*;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
@@ -105,6 +106,47 @@ public class ReconciliationImports {
                           reportId)
                    .stream()
                    .findFirst();
+    }
+
+    /** True when an account is already mapped to the counterparty's {@code externalRef} */
+    public boolean hasAccountFor(String externalRef) {
+        requireNonNull(externalRef, "No externalRef provided");
+        return !jdbc.queryForList("SELECT account_id FROM recon_account_directory WHERE external_ref = ?", String.class, externalRef).isEmpty();
+    }
+
+    /**
+     * One uploaded file and its import. {@code status} is null while the engine has no instance for the workflow id
+     * (the file row and the start of its import commit together, so this is only seen for an instance cleaned up later)
+     */
+    public record ImportSummary(WorkflowId workflowId, long sizeBytes, Instant uploadedAt, WorkflowStatus status) {
+        /**
+         * Step 6: the checks failed and the import waits for {@link #approve} or {@link #reject}. A {@link WorkflowStatus}
+         * names no signal: while an instance waits for one it has no open step, and it reports {@code WAITING_TIMER}
+         * while the wait's timeout is pending ({@code WAITING_SIGNAL} once none is). The two waits of step 6
+         * ({@code approval} and {@code approval-escalated}) are the only places {@link ReconciliationImport} waits
+         * with no step open, so a waiting status here means a decision is due. A workflow with other waits would have
+         * to record which one it is in (a table row, say) for this to stay true.
+         */
+        public boolean waitingForApproval() {
+            return status != null
+                    && (status.status() == WorkflowInstanceStatus.WAITING_TIMER || status.status() == WorkflowInstanceStatus.WAITING_SIGNAL)
+                    && status.currentStep() == null;
+        }
+    }
+
+    /**
+     * The most recently uploaded files, newest first, each with its import's status. There is no import table: every
+     * row in {@code recon_files} started exactly one import, whose id is {@code recon-<sha256>} (see {@link #importFile}).
+     * The status is read per row from the engine, so keep {@code limit} small.
+     */
+    public List<ImportSummary> recentImports(int limit) {
+        record FileRow(WorkflowId workflowId, long sizeBytes, Instant uploadedAt) {}
+        var files = jdbc.query("SELECT sha256, size_bytes, uploaded_at FROM recon_files ORDER BY uploaded_at DESC, file_id LIMIT ?",
+                               (rs, n) -> new FileRow(WorkflowId.of("recon-" + rs.getString(1)), rs.getLong(2), rs.getTimestamp(3).toInstant()),
+                               limit);
+        return files.stream()
+                    .map(f -> new ImportSummary(f.workflowId(), f.sizeBytes(), f.uploadedAt(), status(f.workflowId()).orElse(null)))
+                    .toList();
     }
 
     /** The import's report ids, written by its last step */

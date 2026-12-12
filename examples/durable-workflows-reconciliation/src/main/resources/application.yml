@@ -10,6 +10,15 @@ spring:
       # with 16 connections for the application and the engine; the event log now shares this pool too (its writers,
       # the account view's page transaction and its wake-up listener need about 8 more), hence 24.
       maximum-pool-size: 24
+  servlet:
+    multipart:
+      # The page's upload form; a generated file of 100 000 lines is about 6 MB
+      max-file-size: 64MB
+      max-request-size: 64MB
+
+server:
+  # The page is at http://localhost:${server.port}/reconciliation
+  port: ${RECONCILIATION_HTTP_PORT:8080}
 
 reconciliation:
   # How long a parse attempt holds its lease before another node may take the parse over

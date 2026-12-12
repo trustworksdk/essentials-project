@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Reconciliation import</title>
+    <link rel="stylesheet" th:href="@{/reconciliation/app.css}">
+</head>
+<body>
+<p><a th:href="@{/reconciliation}">All imports</a></p>
+<h1 th:text="${workflowId}">recon-…</h1>
+
+<h2>Workflow</h2>
+<p th:if="${status == null}">The engine has no instance with this id.</p>
+<dl th:if="${status != null}">
+    <dt>Status</dt><dd th:text="${status.status()}">RUNNING</dd>
+    <dt>Current step</dt><dd th:text="${status.currentStep()}">parse</dd>
+    <dt>Attempt</dt><dd th:text="${status.attempt()}">1</dd>
+    <dt>Started</dt><dd th:text="${status.startedAt()}"></dd>
+    <dt>Updated</dt><dd th:text="${status.updatedAt()}"></dd>
+    <dt th:if="${status.lastError() != null}">Last error</dt><dd th:if="${status.lastError() != null}" th:text="${status.lastError()}"></dd>
+</dl>
+
+<h2>Report</h2>
+<p th:if="${#lists.isEmpty(reports)}">No report yet: the last step writes it.</p>
+<dl th:each="r : ${reports}">
+    <dt>Outcome</dt><dd class="outcome" th:text="${r.outcome()}">APPLIED</dd>
+    <dt>Chunks applied</dt><dd th:text="${r.chunksApplied()}">0</dd>
+    <dt>Chunks not applied</dt><dd th:text="${r.chunksNotApplied()}"></dd>
+    <dt>Note</dt><dd th:text="${r.note()}"></dd>
+</dl>
+</body>
+</html>

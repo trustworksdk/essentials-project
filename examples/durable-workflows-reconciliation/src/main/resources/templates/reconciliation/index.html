@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Reconciliation imports</title>
+    <link rel="stylesheet" th:href="@{/reconciliation/app.css}">
+</head>
+<body>
+<h1>Reconciliation imports</h1>
+<p class="note">Example only: no action on this page is authenticated.</p>
+
+<p class="message" th:if="${message}" th:text="${message}"></p>
+<p class="error" th:if="${error}" th:text="${error}"></p>
+
+<section>
+    <h2>1. Accounts</h2>
+    <p th:if="${demoAccountsOpen}">The demo accounts (DEMO-0 to DEMO-19) are open.</p>
+    <form th:unless="${demoAccountsOpen}" method="post" th:action="@{/reconciliation/demo-accounts}">
+        <button type="submit">Open demo accounts</button>
+    </form>
+</section>
+
+<section>
+    <h2>2. Import a file</h2>
+    <form method="post" th:action="@{/reconciliation/generate}">
+        <label>Lines <input type="number" name="lineCount" value="1000" min="1" th:max="${maxLines}" required></label>
+        <label><input type="checkbox" name="failChecks" value="true"> Make the checks fail (a fifth of the lines match no account, so the import waits for approval)</label>
+        <button type="submit">Generate and import</button>
+    </form>
+    <form method="post" th:action="@{/reconciliation/upload}" enctype="multipart/form-data">
+        <label>Or upload a file <input type="file" name="file" required></label>
+        <button type="submit">Upload and import</button>
+    </form>
+</section>
+
+<section>
+    <h2>3. Imports</h2>
+    <div id="imports" th:fragment="imports">
+        <p th:if="${#lists.isEmpty(imports)}">No imports yet.</p>
+        <table th:unless="${#lists.isEmpty(imports)}">
+            <thead>
+            <tr><th>Import</th><th>Uploaded</th><th>Bytes</th><th>Status</th><th>Step</th><th>Decision</th></tr>
+            </thead>
+            <tbody>
+            <tr th:each="i : ${imports}">
+                <td><a th:href="@{/reconciliation/imports/{id}(id=${i.workflowId()})}" th:text="${#strings.abbreviate(i.workflowId().toString(), 22)}">recon-…</a></td>
+                <td th:text="${i.uploadedAt()}">2026-01-01T00:00:00Z</td>
+                <td th:text="${i.sizeBytes()}">0</td>
+                <td th:text="${i.status() != null ? i.status().status() : 'unknown'}">RUNNING</td>
+                <td th:text="${i.status() != null ? i.status().currentStep() : ''}">parse</td>
+                <td>
+                    <div th:if="${i.waitingForApproval()}" class="decision">
+                        <form method="post" th:action="@{/reconciliation/imports/{id}/approve(id=${i.workflowId()})}">
+                            <input type="text" name="by" value="demo-user" required aria-label="Approver">
+                            <button type="submit">Approve</button>
+                        </form>
+                        <form method="post" th:action="@{/reconciliation/imports/{id}/reject(id=${i.workflowId()})}">
+                            <input type="text" name="by" value="demo-user" required aria-label="Rejected by">
+                            <input type="text" name="reason" value="too many breaks" required aria-label="Reason">
+                            <button type="submit">Reject</button>
+                        </form>
+                    </div>
+                </td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<script th:src="@{/reconciliation/app.js}"></script>
+</body>
+</html>
