@@ -217,6 +217,7 @@
         <module>components/postgresql-event-log-processor</module>
         <module>components/postgresql-event-log-migration</module>
         <module>components/durable-workflows</module>
+        <module>components/spring-boot-starter-durable-workflows</module>
         <module>components/spring-boot-starter-durable-workflows-admin</module>
         <module>components/postgresql-queue-shard-owned-adapter</module>
         <module>components/spring-boot-starter-postgresql-queue-shard-owned</module>

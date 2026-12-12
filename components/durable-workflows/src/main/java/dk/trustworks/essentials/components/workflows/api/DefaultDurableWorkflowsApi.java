@@ -294,10 +294,12 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     static ApiShadowResult result(ShadowRunResult result, boolean payloads) {
         String outcome;
         String reason = null;
+        String resultType = null;
         JsonNode value = null;
         switch (result.outcome()) {
             case ShadowOutcome.Completed c -> {
                 outcome = "COMPLETED";
+                resultType = c.result() == null ? null : c.result().getClass().getName();
                 value = c.result() == null || !payloads ? null : WorkflowJson.mapper().valueToTree(c.result());
             }
             case ShadowOutcome.Failed f -> {
@@ -318,7 +320,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                           .map(e -> new ApiShadowTraceEntry(e.at(), payloads ? String.valueOf(e.fact()) : redacted(e.fact()),
                                                             e.effects().stream().map(f -> payloads ? String.valueOf(f) : redacted(f)).toList()))
                           .toList();
-        return new ApiShadowResult(outcome, reason, value, trace, result.unstubbed().stream().map(Object::toString).toList(), result.replayed());
+        return new ApiShadowResult(outcome, reason, resultType, value, trace, result.unstubbed().stream().map(Object::toString).toList(), result.replayed());
     }
 
     /** The fact's {@code toString} with every application payload replaced by its type name */

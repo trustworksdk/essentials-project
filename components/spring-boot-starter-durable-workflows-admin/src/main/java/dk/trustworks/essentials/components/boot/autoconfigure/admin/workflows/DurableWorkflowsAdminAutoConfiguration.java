@@ -40,7 +40,9 @@ import org.springframework.web.bind.annotation.RestController;
  * methods are declared in dependency order: a condition on a bean defined in this class only sees it when its method
  * comes first.
  */
-@AutoConfiguration(after = EssentialsAdminApiAutoConfiguration.class)
+@AutoConfiguration(after = EssentialsAdminApiAutoConfiguration.class,
+                   // The engine and registry beans of spring-boot-starter-durable-workflows, when it is present
+                   afterName = "dk.trustworks.essentials.components.boot.autoconfigure.workflows.DurableWorkflowsAutoConfiguration")
 @ConditionalOnClass(RestController.class)
 @ConditionalOnWebApplication
 @ConditionalOnProperty(prefix = "essentials.admin-api", name = "enabled", matchIfMissing = true)

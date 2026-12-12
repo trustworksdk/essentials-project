@@ -1673,6 +1673,11 @@
             "type": "string",
             "nullable": true
           },
+          "resultType": {
+            "type": "string",
+            "nullable": true,
+            "description": "The class name of the completed run's result, also when the result itself is redacted."
+          },
           "result": {
             "description": "The completed run's result as JSON. Null unless the caller holds the essentials_workflow_payload_reader or essentials_admin role.",
             "nullable": true

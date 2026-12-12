@@ -163,7 +163,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 throw new IllegalArgumentException("The workflow instances view needs the EventLog: call setEventLog(...) when the event store is not an " +
                                                    "EventLogEventStore, or setInstancesView(false)");
             }
-            this.instancesView = new WorkflowInstancesView(eventLog, historyStore, unitOfWorkFactory);
+            this.instancesView = new WorkflowInstancesView(eventLog, historyStore, unitOfWorkFactory, builder.pageTransactions);
         } else {
             this.instancesView = null;
         }
@@ -1676,6 +1676,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private io.micrometer.core.instrument.MeterRegistry                     meterRegistry;
         private ActivityTokenKeys                                               activityTokenKeys;
         private boolean                                                         acceptUnsignedTokens;
+        private dk.trustworks.essentials.components.eventlog.PageTransactionSource pageTransactions;
         private Duration                                                        instancesGaugeRefreshInterval = Duration.ofSeconds(30); // not MicrometerWorkflowMeters.DEFAULT_...: that would load Micrometer classes without a registry
 
         public Builder setRegistry(WorkflowRegistry registry) {
@@ -1924,6 +1925,17 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
          */
         public Builder setAcceptUnsignedTokens(boolean acceptUnsignedTokens) {
             this.acceptUnsignedTokens = acceptUnsignedTokens;
+            return this;
+        }
+
+        /**
+         * @param pageTransactions the page transactions of the instances view's projections; by default a
+         *                         {@code UnitOfWorkPageTransactions} over the event store's unit-of-work factory, which
+         *                         must then expose its Jdbi. The Spring Boot starter passes the event-log starter's
+         *                         {@code PageTransactionSource} bean (a Spring-managed unit-of-work factory does not)
+         */
+        public Builder setPageTransactions(dk.trustworks.essentials.components.eventlog.PageTransactionSource pageTransactions) {
+            this.pageTransactions = pageTransactions;
             return this;
         }
 

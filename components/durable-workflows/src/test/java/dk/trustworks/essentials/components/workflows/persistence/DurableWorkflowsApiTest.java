@@ -381,6 +381,7 @@ class DurableWorkflowsApiTest {
         var shadow = api.shadow("p", NAME, shadowWithPayloads());
         assertThat(shadow.outcome()).isEqualTo("COMPLETED");
         assertThat(shadow.result()).isNull();
+        assertThat(shadow.resultType()).isEqualTo(String.class.getName());
         var lines = shadowLines(shadow);
         assertThat(lines).noneMatch(line -> line.contains("reserve:") || line.contains("by=ops") || line.contains("shipped") || line.contains("done"));
         assertThat(lines).anyMatch(line -> line.contains("<redacted " + UpgradeFlow.Input.class.getName() + ">"))

@@ -55,14 +55,20 @@ public final class WorkflowInstancesView implements Lifecycle {
 
     private final EventLog                                         eventLog;
     private final EventLogHistoryStore                             historyStore;
-    private final UnitOfWorkPageTransactions                       transactions;
+    private final PageTransactionSource                            transactions;
     private final Map<WorkflowName, ViewProjection>                projections = new ConcurrentHashMap<>();
     private volatile boolean                                       started;
 
-    WorkflowInstancesView(EventLog eventLog, EventLogHistoryStore historyStore, EventStoreUnitOfWorkFactory<EventStoreUnitOfWork> unitOfWorkFactory) {
+    /**
+     * @param transactions the page transactions of the view's projections; {@code null} for
+     *                     {@code new UnitOfWorkPageTransactions(unitOfWorkFactory)}
+     */
+    WorkflowInstancesView(EventLog eventLog, EventLogHistoryStore historyStore, EventStoreUnitOfWorkFactory<EventStoreUnitOfWork> unitOfWorkFactory,
+                          PageTransactionSource transactions) {
         this.eventLog = requireNonNull(eventLog, "No eventLog provided");
         this.historyStore = requireNonNull(historyStore, "No historyStore provided");
-        this.transactions = new UnitOfWorkPageTransactions(requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided"));
+        this.transactions = transactions != null ? transactions
+                                                 : new UnitOfWorkPageTransactions(requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided"));
     }
 
     /**

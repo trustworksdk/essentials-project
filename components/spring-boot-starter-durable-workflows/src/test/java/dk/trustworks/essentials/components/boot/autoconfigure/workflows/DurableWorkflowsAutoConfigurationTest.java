@@ -1,0 +1,235 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package dk.trustworks.essentials.components.boot.autoconfigure.workflows;
+
+import dk.trustworks.essentials.components.boot.autoconfigure.admin.workflows.DurableWorkflowsAdminAutoConfiguration;
+import dk.trustworks.essentials.components.eventlog.EventLog;
+import dk.trustworks.essentials.components.foundation.messaging.queue.DurableQueues;
+import dk.trustworks.essentials.shared.security.EssentialsSecurityProvider;
+import dk.trustworks.essentials.components.workflows.*;
+import dk.trustworks.essentials.components.workflows.api.DurableWorkflowsApi;
+import dk.trustworks.essentials.components.workflows.persistence.*;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.*;
+import org.springframework.context.annotation.*;
+
+import java.time.Duration;
+import java.util.Base64;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+
+class DurableWorkflowsAutoConfigurationTest {
+    static final String SECRET = Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes());
+
+    /** Infrastructure the event-log starter would provide, mocked; the engine is mocked too, since building it needs PostgreSQL */
+    @Configuration(proxyBeanMethods = false)
+    static class Infrastructure {
+        @Bean
+        EventLog eventLog() {
+            return mock(EventLog.class);
+        }
+
+        @Bean
+        DurableQueues durableQueues() {
+            return mock(DurableQueues.class);
+        }
+
+        @Bean
+        EventLogDurableWorkflows engine() {
+            var engine = mock(EventLogDurableWorkflows.class);
+            org.mockito.Mockito.when(engine.queries()).thenReturn(mock(DurableWorkflowsQueries.class));
+            return engine;
+        }
+
+        @Bean
+        GreetingFlow.GreetActivity greetActivity() {
+            return new GreetingFlow.GreetActivity(null);
+        }
+
+        @Bean
+        WorkflowDefinitionRegistrar v2() {
+            return definitions -> definitions.register(GreetingFlow.V2.class);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class DefinitionBean {
+        @Bean
+        GreetingFlow greetingFlow() {
+            return new GreetingFlow();
+        }
+    }
+
+    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
+            .withUserConfiguration(Infrastructure.class)
+            .withPropertyValues("essentials.workflows.enabled=true",
+                                "essentials.workflows.definitions=" + GreetingFlow.class.getName(),
+                                "essentials.workflows.activity-tokens.keys.k1=" + SECRET);
+
+    static Throwable rootCause(Throwable failure) {
+        var cause = failure;
+        while (cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
+    }
+
+    @Test
+    void disabled_by_default() {
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
+                                      .withUserConfiguration(Infrastructure.class)
+                                      .run(ctx -> {
+                                          assertThat(ctx).hasNotFailed();
+                                          assertThat(ctx).doesNotHaveBean(WorkflowRegistry.class);
+                                          assertThat(ctx).doesNotHaveBean(EssentialsDurableWorkflowsProperties.class);
+                                      });
+    }
+
+    @Test
+    void enabled_registers_definitions_from_the_property_and_registrars_and_the_activity_beans() {
+        runner.run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            var registry = ctx.getBean(WorkflowRegistry.class);
+            assertThat(registry.types()).containsExactlyInAnyOrder(WorkflowType.of("GreetingFlow", 1), WorkflowType.of("GreetingFlow", 2));
+            assertThat(registry.activity("Greeting.Greet")).isPresent();
+            assertThat(ctx).hasSingleBean(DurableWorkflowsSchemaContributor.class);
+            assertThat(ctx).hasSingleBean(DurableWorkflows.class);
+        });
+    }
+
+    @Test
+    void inactive_without_the_event_log() {
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
+                                      .withPropertyValues("essentials.workflows.enabled=true")
+                                      .run(ctx -> assertThat(ctx).hasNotFailed().doesNotHaveBean(WorkflowRegistry.class));
+    }
+
+    @Test
+    void a_workflow_definition_bean_is_refused() {
+        runner.withUserConfiguration(DefinitionBean.class)
+              .run(ctx -> assertThat(rootCause(ctx.getStartupFailure())).hasMessageContaining("Bean 'greetingFlow'")
+                                         .hasMessageContaining("must not be Spring beans"));
+    }
+
+    @Test
+    void an_unknown_definition_class_is_refused() {
+        runner.withPropertyValues("essentials.workflows.definitions=com.acme.Missing")
+              .run(ctx -> assertThat(rootCause(ctx.getStartupFailure())).hasMessageContaining("com.acme.Missing"));
+    }
+
+    @Test
+    void properties_are_bound() {
+        runner.withPropertyValues("essentials.workflows.parallel-consumers=7",
+                                  "essentials.workflows.max-concurrent-activities=9",
+                                  "essentials.workflows.snapshot-every=0",
+                                  "essentials.workflows.max-history-events=500",
+                                  "essentials.workflows.max-scheduled-per-transition=11",
+                                  "essentials.workflows.max-payload-bytes=2048",
+                                  "essentials.workflows.allow-missing-versions=true",
+                                  "essentials.workflows.verify-determinism=GreetingFlow",
+                                  "essentials.workflows.shutdown-grace-period=5s",
+                                  "essentials.workflows.instances-view.enabled=false",
+                                  "essentials.workflows.instances-gauge-refresh-interval=1m")
+              .run(ctx -> {
+                  var p = ctx.getBean(EssentialsDurableWorkflowsProperties.class);
+                  assertThat(p.getParallelConsumers()).isEqualTo(7);
+                  assertThat(p.getMaxConcurrentActivities()).isEqualTo(9);
+                  assertThat(p.getSnapshotEvery()).isZero();
+                  assertThat(p.getMaxHistoryEvents()).isEqualTo(500);
+                  assertThat(p.getMaxScheduledPerTransition()).isEqualTo(11);
+                  assertThat(p.getMaxPayloadBytes()).isEqualTo(2048);
+                  assertThat(p.isAllowMissingVersions()).isTrue();
+                  assertThat(p.toDeterminismVerification().appliesTo(WorkflowName.of("GreetingFlow"))).isTrue();
+                  assertThat(p.toDeterminismVerification().appliesTo(WorkflowName.of("Other"))).isFalse();
+                  assertThat(p.getShutdownGracePeriod()).isEqualTo(Duration.ofSeconds(5));
+                  assertThat(p.getInstancesView().isEnabled()).isFalse();
+                  assertThat(p.getInstancesGaugeRefreshInterval()).isEqualTo(Duration.ofMinutes(1));
+              });
+    }
+
+    @Test
+    void defaults_match_the_engine_builder() {
+        var p = new EssentialsDurableWorkflowsProperties();
+        assertThat(p.getMaxScheduledPerTransition()).isEqualTo(dk.trustworks.essentials.components.workflows.engine.TransitionLimits.DEFAULT_MAX_SCHEDULED_PER_TRANSITION);
+        assertThat(p.getMaxPayloadBytes()).isEqualTo(dk.trustworks.essentials.components.workflows.engine.TransitionLimits.DEFAULT_MAX_PAYLOAD_BYTES);
+        assertThat(p.getMaxHistoryEvents()).isEqualTo(dk.trustworks.essentials.components.workflows.engine.TransitionLimits.DEFAULT_MAX_HISTORY_EVENTS);
+        assertThat(p.getSnapshotEvery()).isEqualTo(WorkflowSnapshots.DEFAULT_SNAPSHOT_EVERY);
+        assertThat(p.getInstancesGaugeRefreshInterval()).isEqualTo(MicrometerWorkflowMeters.DEFAULT_INSTANCES_REFRESH_INTERVAL);
+        assertThat(p.getActivityTokens().isEnabled()).isTrue();
+        assertThat(p.toDeterminismVerification().appliesTo(WorkflowName.of("GreetingFlow"))).isFalse();
+    }
+
+    @Test
+    void keys_are_bound_and_never_shown() {
+        runner.withPropertyValues("essentials.workflows.activity-tokens.keys.k2=" + SECRET,
+                                  "essentials.workflows.activity-tokens.current-key-id=k2",
+                                  "essentials.workflows.activity-tokens.accept-unsigned=true")
+              .run(ctx -> {
+                  var tokens = ctx.getBean(EssentialsDurableWorkflowsProperties.class).getActivityTokens();
+                  var keys = tokens.toActivityTokenKeys().orElseThrow();
+                  assertThat(keys.current().keyId()).isEqualTo("k2");
+                  assertThat(keys.keyIds()).containsExactlyInAnyOrder("k1", "k2");
+                  assertThat(tokens.isAcceptUnsigned()).isTrue();
+                  assertThat(tokens.toString() + ctx.getBean(EssentialsDurableWorkflowsProperties.class) + keys).doesNotContain(SECRET);
+              });
+    }
+
+    @Test
+    void refuses_to_start_without_a_key() {
+        // The real engine bean (not the mock) checks the key before it touches the database
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
+                                      .withBean(EventLog.class, () -> mock(EventLog.class))
+                                      .withBean(DurableQueues.class, () -> mock(DurableQueues.class))
+                                      .withBean(dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore.class,
+                                                () -> mock(dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore.class))
+                                      .withPropertyValues("essentials.workflows.enabled=true")
+                                      .run(ctx -> assertThat(rootCause(ctx.getStartupFailure()))
+                                                                 .hasMessageContaining("no key is configured")
+                                                                 .hasMessageContaining("essentials.workflows.activity-tokens.enabled=false"));
+    }
+
+    @Test
+    void signing_switched_off_needs_no_key() {
+        var tokens = new EssentialsDurableWorkflowsProperties.ActivityTokens();
+        tokens.setEnabled(false);
+        assertThat(tokens.toActivityTokenKeys()).isEmpty();
+    }
+
+    @Test
+    void the_admin_auto_configuration_picks_up_the_engine_and_registry() {
+        new WebApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(DurableWorkflowsAdminAutoConfiguration.class, DurableWorkflowsAutoConfiguration.class))
+                .withUserConfiguration(Infrastructure.class)
+                .withBean(EssentialsSecurityProvider.class, () -> mock(EssentialsSecurityProvider.class))
+                .withPropertyValues("essentials.workflows.enabled=true",
+                                    "essentials.workflows.definitions=" + GreetingFlow.class.getName(),
+                                    "essentials.workflows.activity-tokens.enabled=false")
+                .run(ctx -> assertThat(ctx).hasNotFailed().hasSingleBean(DurableWorkflowsApi.class));
+    }
+
+    @Test
+    void configuration_metadata_is_generated() throws Exception {
+        try (var in = getClass().getClassLoader().getResourceAsStream("META-INF/spring-configuration-metadata.json")) {
+            assertThat(in).as("META-INF/spring-configuration-metadata.json (needs -proc:full)").isNotNull();
+            var json = new String(in.readAllBytes());
+            assertThat(json).contains("essentials.workflows.activity-tokens.keys", "essentials.workflows.definitions",
+                                      "essentials.workflows.instances-view.enabled", "essentials.workflows.verify-determinism");
+        }
+    }
+}

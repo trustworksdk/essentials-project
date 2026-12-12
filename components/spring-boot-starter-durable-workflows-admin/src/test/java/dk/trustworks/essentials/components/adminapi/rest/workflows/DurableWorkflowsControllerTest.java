@@ -275,7 +275,7 @@ class DurableWorkflowsControllerTest {
     @Test
     void binds_a_shadow_request_and_renders_its_result() throws Exception {
         var result = JsonNodeFactory.instance.objectNode().put("status", "PAID");
-        when(api.shadow(any(), any(), any())).thenReturn(new ApiShadowResult("COMPLETED", null, result,
+        when(api.shadow(any(), any(), any())).thenReturn(new ApiShadowResult("COMPLETED", null, "com.acme.OrderStatus", result,
                                                                              List.of(new ApiShadowTraceEntry(STARTED, "WorkflowStarted", List.of("RunActivity reserve"))),
                                                                              List.of("com.acme.Ship"), 0));
 
@@ -290,6 +290,7 @@ class DurableWorkflowsControllerTest {
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.outcome").value("COMPLETED"))
                .andExpect(jsonPath("$.reason").value(nullValue()))
+               .andExpect(jsonPath("$.resultType").value("com.acme.OrderStatus"))
                .andExpect(jsonPath("$.result.status").value("PAID"))
                .andExpect(jsonPath("$.trace[0].at").value("2026-12-01T10:00:00Z"))
                .andExpect(jsonPath("$.trace[0].fact").value("WorkflowStarted"))

@@ -1053,6 +1053,18 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G126 | Declaring signal types | Stays with `WorkflowDefinition.signalTypes()` (G117): the step DSL learns which signals a definition awaits only while it runs, so the admin API cannot derive the allow-list from it up front |
 | G127 | What "retry now" retries | It re-queues the instance's open steps (G118), so a step waiting for its retry backoff runs at once. It does not re-run a step that failed for good: that failure is a fact the definition has already decided on |
 
+## Settled in phase 10 (2026-12-12)
+
+| # | Question | Settled |
+|---|---|---|
+| G134 | Where the starter lives | `spring-boot-starter-durable-workflows` (`skipPublishing`, P4), on top of `spring-boot-starter-postgresql-event-log`: it declares no event log, event store, unit-of-work factory or queue bean of its own. `DurableWorkflowsAutoConfiguration` is active with `essentials.workflows.enabled=true` and an `EventLog` bean |
+| G135 | How definitions are registered | By class, never as beans (registration layer 1): class names in `essentials.workflows.definitions` (instantiated through the no-argument constructor) and `@Bean WorkflowDefinitionRegistrar` callbacks, which may register a class or an instance they build themselves. A `WorkflowDefinition` bean fails the context at bean-factory post-processing (`WorkflowDefinitionBeanGuard`), naming the bean. Then every `@WorkflowActivity` bean and every `WorkflowUpgrade` bean, in that order |
+| G136 | The engine bean | `EventLogDurableWorkflows`, the `DurableWorkflows` bean, built from `essentials.workflows.*` (`EssentialsDurableWorkflowsProperties`, defaults equal to the builder's) with the `DurableQueues` bean, the instances view, `schemaOwnership()` from `essentials.schema.mode`, and Micrometer meters when a `MeterRegistry` exists. Started and stopped by the `LifecycleManager` like every Essentials `Lifecycle`. `DurableWorkflowsSchemaContributor` is a bean, applied by the harness outside `create`. `verify-determinism` takes workflow type names, `*` for all |
+| G137 | Activity token signing in the starter | On by default (G111): `essentials.workflows.activity-tokens.keys.<id>=<base64>`, `current-key-id` (optional with one key), `accept-unsigned` (G113), `enabled` (true). Without a key the context refuses to start unless `enabled=false`; the message names the properties, never a secret, and only key ids are logged |
+| G138 | The admin module and the starter | `DurableWorkflowsAdminAutoConfiguration` orders itself after the starter (`afterName`) and builds `DurableWorkflowsApi` from its engine and registry |
+| G140 | The instances view under Spring transactions | `SpringTransactionAwareEventStoreUnitOfWorkFactory` exposes no Jdbi, so the view's default `UnitOfWorkPageTransactions` cannot be built from it. `Builder.setPageTransactions(PageTransactionSource)` takes the page transactions of the view's projections; the starter passes the event-log starter's `PageTransactionSource` bean (`SpringPageTransactions`). Without it the default is unchanged |
+| G139 | A redacted shadow result's type | `ApiShadowResult.resultType`: the class name of a completed run's result, present also when the result is redacted (G124). In the OpenAPI fragment |
+
 ## Later
 
 Built on the same machinery, out of scope now:

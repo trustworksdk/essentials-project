@@ -419,6 +419,15 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
 - `LLM/LLM-durable-workflows.md`, the remaining ESS trap entries (at least once for external activities, the hidden
   side effect in `run`, swallowed suspension), the plugin's references regenerated, a new `plugin.json` version.
 - Plugin skill support: an automation slice can be a workflow.
+- **10A, done:** `spring-boot-starter-durable-workflows` (`skipPublishing`): auto-configuration on top of the event-log
+  starter, `essentials.workflows.*` properties with signing on by default, definitions by class (property list and
+  `WorkflowDefinitionRegistrar`, definition beans refused), the admin module wired after it, `ApiShadowResult.resultType`,
+  `Builder.setPageTransactions` for the instances view under Spring transactions.
+  Tests: `DurableWorkflowsAutoConfigurationTest`, `DurableWorkflowsStarterIT`. Settled as G134-G140.
+- **10B, next:** the idiomatic E1 rewrite on the starter (move the reconciliation import from its hand-built engine onto
+  the starter's properties and beans).
+- **Deferred to the release:** `LLM/LLM-durable-workflows.md`, the ESS trap entries, the plugin's references and
+  version, and the plugin skill support above.
 
 ## Phase 11: performance gate
 
