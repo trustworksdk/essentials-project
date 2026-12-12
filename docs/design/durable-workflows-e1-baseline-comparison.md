@@ -61,19 +61,23 @@ Known differences, all deliberate and listed so the comparison is not read as eq
 ## Size
 
 Counting method: lines of Java in `src/main`, excluding the license header, blank lines, comment and javadoc lines,
-`package` and `import` lines. Shared domain code (`ReconciliationSteps` 168, `LineMatcher`, `StagingCommands`, the
+`package` and `import` lines. Shared domain code (`ReconciliationSteps` 154, `LineMatcher`, `StagingCommands`, the
 `account` and `file` packages, `ReconciliationSchema`) is excluded from both.
 
 | | Workflow version | Baseline |
 |---|---|---|
-| Process logic | `ReconciliationImport` 95 | `ReconciliationProcess` 186 + `ProcessEvent` 17 + `ReconciliationProcessHandlers` 185 = 388 |
-| Step adapters | 7 activities 133 + `ReconciliationMessages` 27 = 160 | none (handlers call `ReconciliationSteps` directly) |
+| Process logic | `ReconciliationImport` 95 | `ReconciliationProcess` 186 + `ProcessEvent` 17 + `ReconciliationProcessHandlers` 179 = 382 |
+| Step adapters | 7 activities 113 + `ReconciliationMessages` 27 = 140 | none (handlers call `ReconciliationSteps` directly) |
 | Dry-run guard | in the engine (`@WorkflowActivity(rollbackOnly = true)`) | `RollbackOnlyPreviews` 39 |
-| **Orchestration total** | **255** | **427** |
-| Wiring (not orchestration) | `ReconciliationApp` 253 | `BaselineReconciliationApp` 186 |
+| **Orchestration total** | **235** | **421** |
+| Wiring and entry point (not orchestration) | `ReconciliationApplication` 27 + `ReconciliationImports` 59 + `CausationRecordingMapper` 8 = 94, plus 19 lines of `application.yml` | `BaselineReconciliationApp` 190 |
 
-The baseline's wiring is smaller only because its builder has fewer options (no registry, engine or lease settings).
-Most of the wiring (pool, schema, event log, event store, account view, queues) is the same code in both.
+The two wiring rows are not like for like. The workflow version is a Spring Boot application: the PostgreSQL,
+event-log and durable-workflows starters create the pool, schema, event log, event store, account view, queues and
+engine, so its own wiring is only what is particular to the example. The baseline wires the same infrastructure by
+hand, without Spring, and its 190 lines also hold its entry points (open accounts, import, approve, reject). Before it
+moved to Spring Boot the workflow version was hand-wired the same way, in 253 lines; `ReconciliationApp` in test
+sources is now only a helper that boots one node of the multi-node gates as its own Spring Boot context.
 
 ## Files and concepts a reader must understand
 
@@ -158,12 +162,12 @@ timers, so the approval and expiry paths are tested only in the integration test
 - **Exactly-once per step comes from one transaction.** Work, state change, next message and acknowledgement commit
   together. That is easy to reason about, and the crash test passes without any lease logic.
 - **Fewer moving parts per step.** There are no activity adapter classes or request/result records; handlers call the
-  domain directly. The adapters account for 160 of the workflow version's 255 lines.
+  domain directly. The adapters account for 140 of the workflow version's 235 lines.
 - **Freedom to deviate.** The parse checkpoint is simply the committed lines; the dry run guard is 40 lines the team
   owns and can read.
 
 What the comparison bears out is the design's claim in its narrower form: the baseline can be made correct, and here
 it is, but its correctness rests on conventions spread over handlers (lock, guard, record, queue), it has no answer for
-a step that never succeeds, no process-level versioning and no process dry run, and it is about 1.7 times the
+a step that never succeeds, no process-level versioning and no process dry run, and it is about 1.8 times the
 orchestration code. Another team would make different choices at each of those points, which is the "each slightly
 differently" part of the claim.

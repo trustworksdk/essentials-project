@@ -424,8 +424,16 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   `WorkflowDefinitionRegistrar`, definition beans refused), the admin module wired after it, `ApiShadowResult.resultType`,
   `Builder.setPageTransactions` for the instances view under Spring transactions.
   Tests: `DurableWorkflowsAutoConfigurationTest`, `DurableWorkflowsStarterIT`. Settled as G134-G140.
-- **10B, next:** the idiomatic E1 rewrite on the starter (move the reconciliation import from its hand-built engine onto
-  the starter's properties and beans).
+- **10B, done:** E1 is a Spring Boot application (`ReconciliationApplication`, `application.yml`) on the PostgreSQL,
+  event-log and durable-workflows starters; the activities and `AccountView` are component-scanned beans and the
+  definition is registered through a `WorkflowDefinitionRegistrar`. `ReconciliationApplicationIT` boots it and imports a
+  file; the fault, upgrade and 500k gates run on two Spring Boot contexts against one database, every assertion kept.
+  Booting E1 found two starter bugs, both fixed: the instances view wrote through `context.handle()`, which the Spring
+  page transactions do not bind, and an unset token-key placeholder was reported as invalid Base64. The baseline
+  comparison's line counts and the example's README follow the new code.
+- **10B follow-ups (maintainer decision):** E1 gets the workflows admin page through the admin UI's contributed-view
+  extension point (once that lands), and a small Thymeleaf + vanilla JS page of its own: upload a generated file, list
+  imports with their status, approve or reject at step 6, view the report.
 - **Deferred to the release:** `LLM/LLM-durable-workflows.md`, the ESS trap entries, the plugin's references and
   version, and the plugin skill support above.
 
