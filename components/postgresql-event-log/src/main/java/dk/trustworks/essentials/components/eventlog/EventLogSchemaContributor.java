@@ -25,7 +25,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 import static dk.trustworks.essentials.components.eventlog.EventLogSchema.*;
-import static dk.trustworks.essentials.components.foundation.postgresql.PostgresqlSchemaStatements.createIndexUnlessPresent;
+import static dk.trustworks.essentials.components.foundation.postgresql.PostgresqlSchemaStatements.*;
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
@@ -183,8 +183,10 @@ public final class EventLogSchemaContributor implements DynamicSchemaContributor
                         "    updated_at        timestamptz NOT NULL DEFAULT now(),\n" +
                         "    PRIMARY KEY (subscriber, aggregate_type, instance_name)\n" +
                         ") WITH (fillfactor = 70)",
-                // The stored filter digest; added to a table created without it
-                "ALTER TABLE " + PROGRESS_TABLE + " ADD COLUMN IF NOT EXISTS filter_digest text",
+                // The stored filter digest; added to a table created without it. Checks the catalog first: ADD COLUMN
+                // takes ACCESS EXCLUSIVE on the table even when the column exists, which blocks every running instance
+                addColumnUnlessPresent(PROGRESS_TABLE, "filter_digest",
+                                       "ALTER TABLE " + PROGRESS_TABLE + " ADD COLUMN IF NOT EXISTS filter_digest text"),
                 "CREATE TABLE IF NOT EXISTS " + PARKED_EVENTS_TABLE + " (\n" +
                         "    subscriber      text        NOT NULL,\n" +
                         "    aggregate_type  text        NOT NULL,\n" +
@@ -206,15 +208,15 @@ public final class EventLogSchemaContributor implements DynamicSchemaContributor
                         ")",
                 // An operator's retry or discard request on a parked head, served by the node that runs the
                 // subscription; added to a table created without it
-                "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS requested text CHECK (requested IN ('RETRY', 'DISCARD'))",
-                "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS requested_at timestamptz",
+                addColumnUnlessPresent(PARKED_EVENTS_TABLE, "requested", "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS requested text CHECK (requested IN ('RETRY', 'DISCARD'))"),
+                addColumnUnlessPresent(PARKED_EVENTS_TABLE, "requested_at", "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS requested_at timestamptz"),
                 // The automatic retry of a parked head: failed retries so far, when the next is due (null for a held row
                 // and a terminal head), whether only an operator may retry it (a ParkEventException), the last failure;
                 // added to a table created without them
-                "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS retries integer NOT NULL DEFAULT 0",
-                "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS next_retry_at timestamptz",
-                "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS terminal boolean NOT NULL DEFAULT false",
-                "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS last_failed_at timestamptz",
+                addColumnUnlessPresent(PARKED_EVENTS_TABLE, "retries", "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS retries integer NOT NULL DEFAULT 0"),
+                addColumnUnlessPresent(PARKED_EVENTS_TABLE, "next_retry_at", "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS next_retry_at timestamptz"),
+                addColumnUnlessPresent(PARKED_EVENTS_TABLE, "terminal", "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS terminal boolean NOT NULL DEFAULT false"),
+                addColumnUnlessPresent(PARKED_EVENTS_TABLE, "last_failed_at", "ALTER TABLE " + PARKED_EVENTS_TABLE + " ADD COLUMN IF NOT EXISTS last_failed_at timestamptz"),
                 createIndexUnlessPresent(PARKED_EVENTS_TABLE, PARKED_EVENTS_TABLE + "_aggregate",
                                          "CREATE INDEX IF NOT EXISTS " + PARKED_EVENTS_TABLE + "_aggregate ON " + PARKED_EVENTS_TABLE +
                                                  " (subscriber, aggregate_type, instance_name, aggregate_id, global_order)"),
