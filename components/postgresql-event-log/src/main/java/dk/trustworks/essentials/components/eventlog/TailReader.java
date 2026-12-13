@@ -661,6 +661,17 @@ final class TailReader implements AutoCloseable {
         return !lastReadContiguous && candidates.isEmpty() || lastRows >= settings.tailPageSize();
     }
 
+    /** {@link WatermarkMutant#ROLLBACK_WAKE_RETIRES_HOLES} only: take the cursor as final, as no wake may */
+    void takeCursorAsFinal() {
+        assert ownedByCurrentThread();
+        holes.clear();
+        ranges.clear();
+        candidates.clear();
+        initialized = true;
+        finalUpTo = Math.max(finalUpTo, cursor);
+        publishState();
+    }
+
     boolean hasOutstandingCandidates() {
         return !candidates.isEmpty();
     }

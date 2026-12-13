@@ -16,12 +16,15 @@ remove it, instead of keeping it because nobody can tell._
 **So far:**
 
 - Shard-owned queues: `purgeQueue` inside a unit of work commits or rolls back with it (§1.1.1).
+- Shard-owned queues: an `IllegalArgumentException` or another permanent error is dead-lettered on its first
+  delivery, as on `PostgresqlDurableQueues`, instead of being retried until the policy runs out (§1.1.2).
 - A new event store engine, as a **preview** and off by default (`essentials.event-log.enabled`): its modules, a
   Spring Boot starter, admin operations and an admin console view (§2.2-§2.7). Existing event processors must be
   ported to run on it. Its parked aggregates retry by themselves, with meters, bulk admin operations and a health
   indicator (§2.12).
 - Aggregate snapshots: `DelayedAddAndDeleteAggregateSnapshotDelegate` no longer runs blocking database work on the JDK common pool, and logs its failures (§3).
 - `immutable-jackson3`: a property declared as an interface or abstract class (e.g. a sealed interface with `@JsonTypeInfo`) deserializes instead of failing in Objenesis (§3).
+- Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
 
 ---
 
@@ -44,6 +47,9 @@ remove it, instead of keeping it because nobody can tell._
    - [2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#212-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
    - [2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#213-new-event-store-engine-messagehandlerinterceptors-run-in-every-processor-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
    - [2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#214-new-event-store-engine-messagehandlerunitofwork--in-reactors-and-view-processors-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
+   - [2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)](#215-new-event-store-engine-a-rolled-back-append-no-longer-stalls-contiguous-subscribers-for-up-to-100-ms-postgresql-event-log-postgresql-event-log-processor)
+   - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
+   - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -76,6 +82,43 @@ that unit of work then rolls back, and its rows stay locked until the unit of wo
 
 **What to do:** nothing, unless you relied on a purge inside a unit of work surviving that unit of work's rollback;
 then call it outside the unit of work.
+
+#### 1.1.2 Shard-owned queues dead-letter permanent errors on the first delivery, as `PostgresqlDurableQueues` does (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
+
+`PostgresqlDurableQueues` dead-letters a message on its first delivery in two cases. The first is when the handler
+throws a type on the built-in permanent-error list, anywhere in the cause chain. The second is when the
+`RedeliveryPolicy`'s `MessageDeliveryErrorHandler` says the error is permanent. The list holds
+`IllegalArgumentException` (including `NumberFormatException`), `ClassCastException`,
+`DurableQueueDeserializationException`, `MismatchedInputException` and `NoClassDefFoundError`.
+`IllegalArgumentException` is the one that matters most, because it is what `FailFast.requireNonNull(...)` /
+`requireTrue(...)` and Kotlin's `require(...)` throw. `ShardOwnedDurableQueues` applied neither case. It retried every
+failure until the policy's `maximumNumberOfRedeliveries` ran out, and only then dead-lettered the message. It now
+classifies a handler's failure with the same rules, in the same order, as the classic consumer
+(`MessageDeliveryClassifier`).
+
+To make that possible, the engine gains `spi.DeadLetterRequested`, the counterpart of `spi.RedeliveryRequested`. A
+`MessageHandler` throws it, wrapping the real failure, to have the message dead-lettered on this attempt. The attempt is
+counted and the `QueueObserver` is told of the failure. The message then goes to the dead letters through the same
+fenced move as an exhausted one, and on the ordered lane its key is blocked behind it. The dead letter's error names
+the wrapped failure, not the request.
+
+**What changes for you:** on the shard-owned engine, a message whose handler throws an `IllegalArgumentException`
+(for example from a `requireNonNull` guard), or anything else the classic queue treats as permanent, now goes to the
+dead letters at once. It used to be retried until the redelivery policy ran out. On the ordered lane, that message's
+key is blocked from that moment, as it already was once the retries ran out. Failures on a consumer that is stopping,
+where the handler thread has been interrupted, are not classified and are retried as before.
+
+To observe it, consume with `RedeliveryPolicy.fixedBackoff(Duration.ofMillis(10), 4)` and a handler that throws
+`new IllegalArgumentException(...)`. Before this release the handler ran five times and then
+`getDeadLetterMessage(id)` was present. Now it runs once and the message is a dead letter straight away, with
+`getLastDeliveryError()` naming the `IllegalArgumentException`.
+
+**What to do:** if a handler throws one of these types for a condition that may become true later, and you relied
+on the retries, keep the old behaviour by opting the type out of the list:
+`RedeliveryPolicy.builder()....setDeliveryErrorHandler(MessageDeliveryErrorHandler.builder().alwaysRetryOn(IllegalArgumentException.class, ClassCastException.class).build())`.
+Only `IllegalArgumentException` and `ClassCastException` can be opted out. `DurableQueueDeserializationException`,
+`MismatchedInputException` and `NoClassDefFoundError` are always permanent, on both engines. Alternatively, throw a
+retryable exception for such a condition. Maintainer decision QP-d1c6d3ae56.
 
 ---
 
@@ -588,6 +631,75 @@ handler that calls an external system `unitOfWork = UnitOfWorkMode.NONE`.
 `EventLogReactor` and `EventLogInboxProcessor` instead of running it inside the transaction without a word.
 `EventLogInboxProcessor` already honoured the attribute, and `EventLogPartitionedViewProcessor` already refused `NONE`.
 
+### 2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+An append whose transaction rolls back leaves a hole in its aggregate type's `global_order`, and every `CONTIGUOUS`
+subscriber of the type waits at that hole until a probe of the running transactions proves nothing can still commit
+into it. Those probes were spaced up to `essentials.event-log.hole-probe-wait-max` (100 ms) apart, so every rollback
+after an append paused the type's `CONTIGUOUS` subscribers for about 100 ms, although the process that rolled back
+knew the hole was dead.
+
+The engine is now told about rollbacks. New `EventLog.afterRollback(Collection<String> aggregateTypes)`, called by
+`EventLog.commitCallback()` after a unit of work rolls back (so by `EventLogEventStore` and every unit-of-work path) and
+by the Spring synchronization of `EventLogCommits.afterSpringCommit` on a rolled-back transaction, wakes the type's reader
+and runs its next two probes at once. Measured from the rollback to a `CONTIGUOUS` subscriber delivering a later commit
+above the hole: about 107-114 ms (p50) before, 5-9 ms after. A burst of rollbacks costs at most two extra probes per
+type, and a run without rollbacks is unchanged.
+
+It is a hint: a hole still retires only on a probe that proves no writer of it is left, so a call for a transaction
+that is still running delays nothing and loses nothing. Other JVMs are not notified and retire the hole on their own
+clock, within `hole-probe-wait-max`, as before.
+
+**What changes for you:** nothing with the starter, `EventLogEventStore` or `commitCallback()`. Code that appends on a
+connection it rolls back itself can call `eventLog.afterRollback(types)` after `rollback()` to get the same effect.
+
+### 2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+New `EventLog.lockStreamHeads(connection, aggregateType, aggregateIds)` and, for applications on the `EventStore`
+adapter, `EventLogEventStore.lockStreamHeads(aggregateType, aggregateIds)` (joins the current unit of work). They lock
+the given streams' heads in the caller's transaction, in `aggregate_id` order so two callers with overlapping sets never
+deadlock, and return each stream's last event order (`AppendRequest.NEW_STREAM` /
+`EventOrder.NO_EVENTS_PREVIOUSLY_PERSISTED` for a stream without events, which has no head to lock). This is for "check
+for drift, then apply": lock, compare with the versions a preview was made from, then append with the returned orders
+in the same transaction. A concurrent append to a locked stream waits for the commit and then loses its optimistic check
+without drawing a `global_order`. Detecting the drift through `OptimisticAppendToStreamException` at commit instead
+rolls back appends that already drew `global_order` values; those become holes that pause every `CONTIGUOUS` subscriber
+of the type until the reader resolves them. If you query the engine's head table yourself for this
+(`…tables.headTable()` with `FOR UPDATE`), switch to the new method. Additive; nothing to do on upgrade.
+
+---
+
+### 2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)
+
+The admin console had no way for another module to add a view; the only route was to replace its
+`AdminUiController` bean and depend on its markup and `admin.js` internals. It now has a small, additive extension
+point.
+
+Register a `ContributedAdminView` bean giving an `id`, a `navLabel`, the `requiredRoles` (any one of them, or
+`essentials_admin`, shows the view), `scriptUrls` and optional `stylesheetUrls`, an optional `order`, and optional
+named `capabilities` (e.g. `write`) for the view's own buttons. The console collects every such bean through the new
+`ContributedAdminViews` bean and, for a viewer with a required role, adds a nav entry under a new *Extensions* group,
+an empty section, the stylesheets after `admin.css` and the scripts after `admin.js`. A viewer without a required role
+gets none of these, not even the script. The script registers the view with
+`EssentialsAdmin.registerView(id, {title, subtitle, render})`; `render(ctx)` returns the view's HTML and gets
+`ctx.host`, `ctx.can(capability)` and `ctx.refresh()`. `window.EssentialsAdmin` also exports the console's helpers
+(`api`, `esc`, `card`, `table`, `tile`, `badge`, `errorState`, `openDialog`, `closeDialog` and others), and is the only
+surface a contributed view should use.
+
+Every script and stylesheet URL must be a same-origin path under `/essentials-admin/contrib/<id>/`, served from the
+contributing jar's `static/essentials-admin/contrib/<id>/`. An invalid id, a missing role, a duplicate id, or an
+absolute, protocol-relative or `..` URL fails startup with a message naming the view. Nav labels are rendered as
+escaped text. As with the console's own role flags, the gating is presentation only; the endpoints a view calls
+authorize each request themselves. Reference: `LLM/LLM-admin-api.md`, "Admin UI: contributed views".
+
+**What changes for you:** nothing unless you add such a bean. The console's own views are unchanged. If you replaced
+`AdminUiController` with your own bean, it keeps working through the existing three-argument constructor and shows no
+contributed views; use the new four-argument constructor to show them.
+
 ---
 
 ## 3. Bug fixes
@@ -607,6 +719,7 @@ handler that calls an external system `unitOfWork = UnitOfWorkMode.NONE`.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-4** — the admin reference describes the admin console's extension point for contributed views (§2.17).
 - **0.61.1-1** — the event-log reference for the new event store engine (preview, §2.7): a new reference,
   `LLM-postgresql-event-log.md`, covering when to choose the engine, the starter, the processor base classes including
   `EventLogPartitionedViewProcessor` (§2.5), consistency and page transactions, porting from the `EventProcessor`

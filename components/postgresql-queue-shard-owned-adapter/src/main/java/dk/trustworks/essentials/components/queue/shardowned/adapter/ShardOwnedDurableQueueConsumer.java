@@ -17,12 +17,14 @@
 package dk.trustworks.essentials.components.queue.shardowned.adapter;
 
 import dk.trustworks.essentials.components.foundation.json.JSONSerializer;
+import dk.trustworks.essentials.components.foundation.messaging.MessageDeliveryVerdict;
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.operations.ConsumeFromQueue;
 // Single-type imports, not the package: shardowned.spi and foundation...queue both export QueueName,
 // Message and QueuedMessage, and this class deals in the foundation's.
 import dk.trustworks.essentials.components.queue.shardowned.spi.ConsumerOptions;
+import dk.trustworks.essentials.components.queue.shardowned.spi.DeadLetterRequested;
 import dk.trustworks.essentials.components.queue.shardowned.spi.MessageHandler;
 import dk.trustworks.essentials.components.queue.shardowned.spi.MessageId;
 import dk.trustworks.essentials.components.queue.shardowned.spi.MessageQueue;
@@ -657,10 +659,54 @@ class ShardOwnedDurableQueueConsumer implements DurableQueueConsumer {
                                                                    QueueEntryIdCodec.encode(queueName(), messageId),
                                                                    message);
 
-        delivery.handle(queuedMessage, operation.getQueueMessageHandler());
+        try {
+            delivery.handle(queuedMessage, operation.getQueueMessageHandler());
+        } catch (RuntimeException | Error e) {
+            Exceptions.rethrowIfCriticalError(e);
+            if (isPermanentError(queuedMessage, e)) {
+                throw new DeadLetterRequested(e);
+            }
+            throw e;
+        }
 
         if (queuedMessage.isManuallyMarkedForRedelivery()) {
             throw new ManualRedeliveryRequested(queuedMessage.getRedeliveryDelay());
+        }
+    }
+
+    /**
+     * Whether the classic {@code DurableQueues} consumer would dead-letter this failure on its first delivery, so the
+     * engine is asked to do the same ({@link DeadLetterRequested}) instead of retrying it until the policy runs out.
+     * <p>
+     * The rules are {@link MessageDeliveryClassifier}'s, applied in its order: the policy's
+     * {@code MessageDeliveryErrorHandler} verdict first ({@code PERMANENT_ERROR} dead-letters), then the built-in
+     * permanent-error list matched over the whole cause chain, which a {@code RETRY} verdict ({@code alwaysRetryOn})
+     * overrides only for the overridable types. {@link MessageDeliveryClassifier#isPermanentError} itself is not called:
+     * it reads {@link QueuedMessage#getTotalDeliveryAttempts()}, which the partial message delivered here does not
+     * answer, and the attempt count plays no part in a permanent verdict - the redelivery cap stays the engine's.
+     * <p>
+     * Not classified, and so retried as before: a failure on a thread that has been interrupted - the consumer
+     * stopping, as the classic consumer skips classification while it stops, so a message is not dead-lettered for an
+     * interrupt it did not cause - or on a retired consumer; and a failure while classifying, such as a custom error
+     * handler reaching for the attempt count, which is logged.
+     */
+    private boolean isPermanentError(QueuedMessage queuedMessage, Throwable error) {
+        if (retired || Thread.currentThread().isInterrupted()) {
+            return false;
+        }
+        try {
+            var policy  = operation.getRedeliveryPolicy();
+            var verdict = policy.verdict(queuedMessage, error);
+            if (verdict == MessageDeliveryVerdict.PERMANENT_ERROR) {
+                return true;
+            }
+            return MessageDeliveryClassifier.findBuiltInPermanentError(error)
+                                            .map(match -> !(verdict == MessageDeliveryVerdict.RETRY && match.overridable()))
+                                            .orElse(false);
+        } catch (RuntimeException e) {
+            log.warn("Consumer '{}' on queue '{}' could not classify a delivery failure, so the message is retried: {}",
+                     consumerName(), queueName(), e.toString());
+            return false;
         }
     }
 

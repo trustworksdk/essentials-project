@@ -191,6 +191,11 @@ enum WatermarkMutant {
      * subscriber, for seconds
      */
     HOLE_PROBE_WAIT_UNCAPPED,
+    /**
+     * A rollback wake takes the type's cursor as final: holes and candidates at or below it go without a running set,
+     * though the rollback may be another transaction's than the one holding the hole
+     */
+    ROLLBACK_WAKE_RETIRES_HOLES,
 
     // ---- wake-ups; on the event log's wake seams ({@code EventLog.wakeSeams}) ----
 

@@ -31,6 +31,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Essentials Admin</title>
     <link rel="stylesheet" th:href="@{/essentials-admin/admin.css}">
+    <!--/* Contributed views (ContributedAdminView): only those the viewer may see, after the console's own CSS.
+           Every URL was validated at startup as a same-origin path under /essentials-admin/contrib/<id>/. */-->
+    <th:block th:each="cv : ${contributedViews}">
+        <link rel="stylesheet" th:each="href : ${cv.stylesheetUrls()}" th:href="@{${href}}">
+    </th:block>
 </head>
 <body th:attr="data-api=${apiBasePath},
                data-can-write-locks=${canWriteLocks},
@@ -100,6 +105,14 @@
                 th:title="${canReadSubscriptions} ? null : 'Requires essentials_subscription_reader'">
             <span class="ic">⤺</span> Event causation
         </button>
+
+        <!--/* Contributed views are hidden, not disabled, for a viewer without a required role: the console
+               cannot explain a capability it knows nothing about, and their scripts are not loaded either. */-->
+        <th:block th:unless="${#lists.isEmpty(contributedViews)}">
+            <div class="nav-group" style="margin-top:12px">Extensions</div>
+            <button class="nav-item" th:each="cv : ${contributedViews}" th:attr="data-view=${cv.id()}"
+                    data-contributed="true"><span class="ic">◇</span> <span th:text="${cv.navLabel()}">View</span></button>
+        </th:block>
     </nav>
 
     <div class="sidebar-footer">
@@ -133,6 +146,8 @@
     <section class="section" data-section="aggregates"></section>
     <section class="section" data-section="aggregateLookup"></section>
     <section class="section" data-section="causation"></section>
+    <section class="section" th:each="cv : ${contributedViews}"
+             th:attr="data-section=${cv.id()},data-granted=${cv.grantedCapabilities()}"></section>
 </main>
 
 <div class="scrim" id="scrim"></div>
@@ -141,5 +156,9 @@
 <div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div>
 
 <script th:src="@{/essentials-admin/admin.js}"></script>
+<!--/* After admin.js, so window.EssentialsAdmin exists when they run. */-->
+<th:block th:each="cv : ${contributedViews}">
+    <script th:each="src : ${cv.scriptUrls()}" th:src="@{${src}}"></script>
+</th:block>
 </body>
 </html>

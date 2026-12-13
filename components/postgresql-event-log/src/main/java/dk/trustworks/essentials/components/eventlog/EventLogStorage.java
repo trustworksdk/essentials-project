@@ -641,8 +641,12 @@ static final String LEASE_CLAIM_NEW = leaseClaimNew(null);
      * The statements generated once per aggregate type. Every append binds, after its head-path parameters,
      * {@code aggregate_id, tenant} and the eight arrays {@code uuid[] id, uuid[] caused_by, uuid[] correlation,
      * int2[] type, int2[] revision, text[] timestamp, text[] payload, text[] metadata}.
+     * <p>
+     * {@code lockHeads} binds {@code text[] aggregate_ids} and row-locks the existing head rows in {@code aggregate_id}
+     * order: the {@code LockRows} node sits above the sort, so every caller locks in the same order and two lockers with
+     * overlapping sets never deadlock. It is the lock the append's head update waits on.
      */
-    record TableStatements(String appendAfter, String appendNewStream, String appendWithoutExpectation, String loadStream, String findEvent) {
+    record TableStatements(String appendAfter, String appendNewStream, String appendWithoutExpectation, String loadStream, String findEvent, String lockHeads) {
         static TableStatements of(AggregateTypeTables tables) {
             var events = tables.eventTable();
             var heads  = tables.headTable();
@@ -668,7 +672,8 @@ static final String LEASE_CLAIM_NEW = leaseClaimNew(null);
                     "            RETURNING hd.version - ?::bigint AS v)\n" + insert;
             return new TableStatements(after, newStream, without,
                                        "SELECT " + EVENT_COLUMNS + " FROM " + events + " WHERE aggregate_id = ? AND event_order >= ? AND event_order <= ? ORDER BY event_order",
-                                       "SELECT " + EVENT_COLUMNS + " FROM " + events + " WHERE event_id = ?");
+                                       "SELECT " + EVENT_COLUMNS + " FROM " + events + " WHERE event_id = ?",
+                                       "SELECT aggregate_id, version FROM " + heads + " WHERE aggregate_id = ANY(?::text[]) ORDER BY aggregate_id FOR UPDATE");
         }
     }
 }

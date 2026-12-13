@@ -16,8 +16,7 @@
 
 package dk.trustworks.essentials.components.queue.shardowned;
 
-import dk.trustworks.essentials.components.queue.shardowned.spi.MessageId;
-import dk.trustworks.essentials.components.queue.shardowned.spi.RedeliveryRequested;
+import dk.trustworks.essentials.components.queue.shardowned.spi.*;
 import dk.trustworks.essentials.shared.Exceptions;
 import org.slf4j.*;
 
@@ -1046,13 +1045,16 @@ final class ShardOwner implements LeasedOwner {
             onRedeliveryRequested(connection, row, request);
             return;
         }
+        // A dead letter request is a failure that may not be retried: recorded as what the handler threw, and
+        // dead-lettered on this attempt through the same fenced move as an exhausted message
+        var failure = cause instanceof DeadLetterRequested request ? request.failure() : cause;
         var attempts = countAttempt(connection, row.seq());
         // Emitted here rather than at the call site, because this is the only place that knows which
         // attempt this was. The SPI's `attempt` argument used to be hardcoded to zero.
-        metrics.observer().deliveryFailed(null, attempts, cause);
-        if (redeliveryPolicy.isExhausted(attempts)) {
+        metrics.observer().deliveryFailed(null, attempts, failure);
+        if (cause instanceof DeadLetterRequested || redeliveryPolicy.isExhausted(attempts)) {
             var moved = storage.moveToDeadLetterIfOwned(connection, ShardOwnedSchema.UNORDERED_TABLE, "unordered", shard,
-                                                        row.seq(), DeliveryErrorText.describe(cause),
+                                                        row.seq(), DeliveryErrorText.describe(failure),
                                                         instanceId, fence);
             synchronized (stateLock) {
                 attemptsBySeq.remove(row.seq());
@@ -1073,7 +1075,7 @@ final class ShardOwner implements LeasedOwner {
             // count with it
             metrics.deadLettered.increment();
             metrics.observer().deadLettered(new MessageId(MessageId.Lane.UNORDERED, shard, row.seq()),
-                                            attempts, cause);
+                                            attempts, failure);
             return;
         }
         var delay = redeliveryPolicy.delayAfter(attempts);

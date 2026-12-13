@@ -704,6 +704,58 @@ public final class EventLog {
     }
 
     /**
+     * Lock the heads of the given streams of one aggregate type on the caller's connection, in the caller's transaction,
+     * and return each stream's last event order - for an application that checks a set of streams for drift and then
+     * appends to them in the same transaction ("check, then apply").
+     * <p>
+     * The head rows are row-locked ({@code FOR UPDATE}) in one statement, in {@code aggregate_id} order, so two callers
+     * with overlapping sets never deadlock on each other. The locks are held until the caller's transaction ends;
+     * this method never commits. A concurrent append to a locked stream waits for that end and, if this transaction
+     * moved the stream, loses its optimistic check without drawing a {@code global_order} (I10). An append in this
+     * transaction after the lock, expecting the returned order, succeeds.
+     * <p>
+     * Why lock instead of letting the append's optimistic check find the drift: an append that loses its check after
+     * other appends of the same transaction drew {@code global_order} values rolls them back, and the values become
+     * holes every {@code CONTIGUOUS} subscriber of the type waits on until the reader resolves them.
+     * <p>
+     * A stream without events has no head row, so nothing is locked for it and it maps to
+     * {@link AppendRequest#NEW_STREAM}; a concurrent creation of it is still found only by the new-stream append's
+     * check.
+     *
+     * @param connection    the caller's connection, in a transaction (autocommit off), or the locks end with the statement
+     * @param aggregateType a registered aggregate type
+     * @param aggregateIds  the streams to lock; repeated ids are locked once. Empty: no statement, an empty map
+     * @return every requested id with its last event order ({@link AppendRequest#NEW_STREAM} for a stream without
+     * events), the locked streams first in lock order, then the streams without events in the order given; unmodifiable
+     */
+    public Map<String, Long> lockStreamHeads(Connection connection, String aggregateType, Collection<String> aggregateIds) throws SQLException {
+        requireNonNull(connection, "No connection provided");
+        requireNonNull(aggregateIds, "No aggregateIds provided");
+        requireStarted();
+        var type = registered(aggregateType);
+        var ids  = new LinkedHashSet<String>(aggregateIds.size());
+        for (var id : aggregateIds) {
+            ids.add(requireNonBlank(id, "An aggregateId is null or blank"));
+        }
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        var heads = new LinkedHashMap<String, Long>(ids.size() * 2);
+        try (var statement = connection.prepareStatement(type.statements.lockHeads())) {
+            statement.setArray(1, connection.createArrayOf("text", ids.toArray(String[]::new)));
+            try (var resultSet = statement.executeQuery()) {
+                while (resultSet.next()) {
+                    heads.put(resultSet.getString(1), resultSet.getLong(2));
+                }
+            }
+        }
+        for (var id : ids) {
+            heads.putIfAbsent(id, AppendRequest.NEW_STREAM);
+        }
+        return Collections.unmodifiableMap(heads);
+    }
+
+    /**
      * Tell the engine that a transaction which appended to {@code aggregateTypes} has committed:
      * each type active in this event log's reader is woken, so its subscriptions see the commit at once instead of
      * within the backstop interval; with {@link EventLogSettings#crossJvmWakeUp()} each registered type is also sent, coalesced,
@@ -722,6 +774,32 @@ public final class EventLog {
         for (var aggregateType : aggregateTypes) {
             if (aggregateType != null) {
                 committed(aggregateType);
+            }
+        }
+    }
+
+    /**
+     * Tell the engine that a transaction which appended to {@code aggregateTypes} has rolled back: the
+     * {@code global_order}s it drew are holes that nothing will ever commit into. Each type active in this event log's
+     * reader is woken and its next two running-set reads are due at once, so the hole retires within a few
+     * milliseconds instead of on the hole probe clock ({@link EventLogSettings#holeProbeWaitMax()}), and the type's
+     * {@code CONTIGUOUS} subscribers move on. Call it after {@code rollback()} returns; with foundation's
+     * {@code UnitOfWork} the engine's commit callback does it.
+     * <p>
+     * A hint, never a statement of fact: it changes only when the reader probes. A hole still retires only on a
+     * running set that proves none of its writers can commit any more, so a call for a transaction that committed, or
+     * is still running, costs at most a tail read and two probes, never an event (I1). Repeated calls before the reader
+     * runs cost the same as one. Other JVMs' readers are not told: a {@code NOTIFY} sent inside the rolled-back
+     * transaction is discarded with it, and theirs retire the hole on their own probe clock. Never blocks and never
+     * throws for an unknown or inactive type.
+     *
+     * @param aggregateTypes the aggregate types the rolled-back transaction appended to
+     */
+    public void afterRollback(Collection<String> aggregateTypes) {
+        requireNonNull(aggregateTypes, "No aggregateTypes provided");
+        for (var aggregateType : aggregateTypes) {
+            if (aggregateType != null) {
+                readerLoop.rolledBack(aggregateType);
             }
         }
     }

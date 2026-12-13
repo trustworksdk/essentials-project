@@ -18,7 +18,7 @@ package dk.trustworks.essentials.components.queue.shardowned;
 
 import com.zaxxer.hikari.*;
 import dk.trustworks.essentials.components.queue.shardowned.ShardOwnedStorage.OrderedPayload;
-import dk.trustworks.essentials.components.queue.shardowned.spi.RedeliveryRequested;
+import dk.trustworks.essentials.components.queue.shardowned.spi.*;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.*;
 import org.testcontainers.junit.jupiter.*;
@@ -142,6 +142,61 @@ class ShardOwnedFailurePathIT {
                       .until(() -> liveAttempts(ShardOwnedSchema.ORDERED_TABLE) == 1);
             assertThat(liveLastError(ShardOwnedSchema.ORDERED_TABLE))
                     .contains("IllegalArgumentException: the real reason", "IllegalStateException: wrapper");
+        }
+    }
+
+    @Test
+    void a_dead_letter_request_from_an_unordered_handler_dead_letters_the_message_on_its_first_attempt() throws Exception {
+        var deliveries = new AtomicInteger();
+
+        try (var queue = new ShardOwnedQueue(dataSource, QUEUE_ID, SHARD_COUNT, "instance-1")) {
+            queue.startConsuming((messageId, payload, payloadType) -> {
+                deliveries.incrementAndGet();
+                throw new DeadLetterRequested(new IllegalArgumentException("can never succeed"));
+            }, ShardOwnerSettings.defaults(), SHARD_COUNT, RedeliveryPolicy.fixed(Duration.ofMillis(10), 5));
+
+            queue.enqueue(List.of(bytes("poison")), 1);
+
+            Awaitility.await().atMost(Duration.ofSeconds(30))
+                      .untilAsserted(() -> assertThat(queue.deadLetterCount()).isEqualTo(1L));
+            assertThat(deliveries.get()).as("dead-lettered on the first attempt, although the policy allows 5").isEqualTo(1);
+            var deadLetter = queue.deadLetters().getFirst();
+            assertThat(deadLetter.error()).as("the dead letter names the handler's failure, not the request")
+                                          .contains("IllegalArgumentException: can never succeed")
+                                          .doesNotContain("DeadLetterRequested");
+            assertThat(queue.metrics().deadLettered.sum()).isEqualTo(1L);
+        }
+    }
+
+    @Test
+    void a_dead_letter_request_from_an_ordered_handler_dead_letters_the_message_on_its_first_attempt_and_blocks_its_key() throws Exception {
+        var deliveredOrders = new CopyOnWriteArrayList<String>();
+
+        try (var queue = new ShardOwnedQueue(dataSource, QUEUE_ID, SHARD_COUNT, "instance-1")) {
+            queue.startConsumingOrdered((messageId, key, payload, payloadType) -> {
+                var body = new String(payload, StandardCharsets.UTF_8);
+                deliveredOrders.add(body);
+                if (body.equals("key-1:0")) {
+                    throw new DeadLetterRequested(new IllegalArgumentException("can never succeed"));
+                }
+            }, ShardOwnerSettings.defaults(), SHARD_COUNT, RedeliveryPolicy.fixed(Duration.ofMillis(10), 5));
+
+            queue.enqueueOrdered(List.of(new OrderedPayload("key-1", 0, bytes("key-1:0"), 1, Duration.ZERO),
+                                         new OrderedPayload("key-1", 1, bytes("key-1:1"), 1, Duration.ZERO),
+                                         new OrderedPayload("key-2", 0, bytes("key-2:0"), 1, Duration.ZERO)));
+
+            // key-1:1 is dead-lettered behind its blocked key, never delivered
+            Awaitility.await().atMost(Duration.ofSeconds(30))
+                      .untilAsserted(() -> {
+                          assertThat(queue.deadLetterCount()).isEqualTo(2L);
+                          assertThat(deliveredOrders).contains("key-2:0");
+                      });
+            assertThat(deliveredOrders).as("key-1:0 delivered once, key-1:1 never")
+                                       .containsExactlyInAnyOrder("key-1:0", "key-2:0");
+            var failed = queue.deadLetters().stream().filter(deadLetter -> deadLetter.keyOrder() == 0 && "key-1".equals(deadLetter.key()))
+                              .findFirst().orElseThrow();
+            assertThat(failed.error()).contains("IllegalArgumentException: can never succeed")
+                                      .doesNotContain("DeadLetterRequested");
         }
     }
 

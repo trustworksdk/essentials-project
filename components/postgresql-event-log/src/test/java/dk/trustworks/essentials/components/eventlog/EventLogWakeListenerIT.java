@@ -26,7 +26,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
-import java.util.function.IntPredicate;
+import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -162,42 +163,91 @@ class EventLogWakeListenerIT extends AbstractSubscriptionIT {
 
     @Test
     void the_drain_keeps_up_with_sustained_traffic() throws Exception {
-        assertThat(lateUnderTraffic(null, late -> late <= 1)).isLessThanOrEqualTo(1);
+        // No density precondition: sparse noise only makes keeping up easier, so every attempt counts
+        var traffic = lateUnderTraffic(null, attempt -> attempt.late() <= 1);
+        assertThat(traffic.late()).as("%s", traffic).isLessThanOrEqualTo(1);
     }
 
     @Test
     void must_fail_the_stock_drain_holds_wakes_inside_the_driver() throws Exception {
-        assertThat(lateUnderTraffic(WatermarkMutant.STOCK_DRAIN, late -> late > 1)).isGreaterThan(1);
+        var measured = new ArrayList<Traffic>();
+        for (var attempt = 1; attempt <= ATTEMPTS; attempt++) {
+            var traffic = lateUnderTraffic(WatermarkMutant.STOCK_DRAIN, attempt);
+            if (traffic.denseEnough()) {
+                log.info("Attempt {} of {} with the stock drain counts: {}", attempt, ATTEMPTS, traffic);
+                assertThat(traffic.late()).as("%s", traffic).isGreaterThan(1);
+                return;
+            }
+            log.info("Attempt {} of {} with the stock drain is inconclusive, the noise was too sparse: {}", attempt, ATTEMPTS, traffic);
+            measured.add(traffic);
+        }
+        Assumptions.abort("In none of " + ATTEMPTS + " attempts was the noise denser than pgjdbc's 1 ms peek for a whole " + TAGGED_BOUND.toMillis() +
+                          " ms after at least " + DENSE_WINDOWS + " of " + TAGGED + " tagged commits, so the stock drain could not be shown to hold wakes: " +
+                          measured);
     }
 
     /**
      * Whether the stock drain holds a wake depends on the noise staying denser than pgjdbc's 1 ms socket peek for the
-     * whole {@link #TAGGED_BOUND}, and whether the pinned drain keeps up depends on the listener thread getting a CPU:
-     * both are at the mercy of the scheduler on a loaded runner (a CI run saw the stock drain deliver all 15 on time).
-     * A real defect shows in every attempt, a scheduling hiccup in one, so the measurement runs up to
-     * {@link #ATTEMPTS} times and stops at the first attempt whose result is {@code conclusive}.
+     * whole {@link #TAGGED_BOUND}: pgjdbc's {@code getNotifications} keeps reading while a peek finds data within 1 ms,
+     * so one pause of 1 ms or more in the noise hands over everything held so far. On a loaded runner a GC pause or the
+     * scheduler stalls every noise thread at once often enough that no window stays dense (a CI run saw 0 of 15 late in
+     * all three attempts), so {@link #must_fail_the_stock_drain_holds_wakes_inside_the_driver} measures the density
+     * ({@link Traffic#denseEnough()}) and counts only an attempt where it held. Whether the pinned drain keeps up depends
+     * on the listener thread getting a CPU; sparse noise only makes that easier. A real defect shows in every attempt, a
+     * scheduling hiccup in one, so this runs up to {@link #ATTEMPTS} times and stops at the first attempt whose result is
+     * {@code conclusive}.
      *
-     * @return the late count of the conclusive attempt, or of the last one
+     * @return the conclusive attempt, or the last one
      */
-    private int lateUnderTraffic(WatermarkMutant mutant, IntPredicate conclusive) throws Exception {
-        var late = -1;
+    private Traffic lateUnderTraffic(WatermarkMutant mutant, Predicate<Traffic> conclusive) throws Exception {
+        Traffic traffic = null;
         for (var attempt = 1; attempt <= ATTEMPTS; attempt++) {
-            late = lateUnderTraffic(mutant, attempt);
-            if (conclusive.test(late)) {
-                return late;
+            traffic = lateUnderTraffic(mutant, attempt);
+            if (conclusive.test(traffic)) {
+                log.info("Attempt {} of {} with mutant {} conclusive: {}", attempt, ATTEMPTS, mutant, traffic);
+                return traffic;
             }
-            log.info("Attempt {} of {} with mutant {}: {} of {} tagged commits late, not conclusive", attempt, ATTEMPTS, mutant, late, TAGGED);
+            log.info("Attempt {} of {} with mutant {} not conclusive: {}", attempt, ATTEMPTS, mutant, traffic);
         }
-        return late;
+        return traffic;
+    }
+
+    /**
+     * One attempt's outcome and the noise density it ran under.
+     *
+     * @param late            tagged commits that took more than {@link #TAGGED_BOUND} from commit to handler
+     * @param windowGapsNanos per tagged commit, the longest pause between noise statements returning in the
+     *                        {@link #TAGGED_BOUND} after its commit (the window's edges count as returns)
+     */
+    record Traffic(int late, long[] windowGapsNanos) {
+        /** A window is dense when its noise never paused as long as pgjdbc's 1 ms peek */
+        int denseWindows() {
+            return (int) Arrays.stream(windowGapsNanos).filter(gap -> gap < PEEK.toNanos()).count();
+        }
+
+        /** Enough windows dense that the stock drain must hold more than one tagged wake */
+        boolean denseEnough() {
+            return denseWindows() >= DENSE_WINDOWS;
+        }
+
+        @Override
+        public String toString() {
+            var gaps = Arrays.stream(windowGapsNanos).mapToObj(gap -> String.format(Locale.ROOT, "%.2f", gap / 1e6)).toList();
+            return late + " of " + windowGapsNanos.length + " late; " + denseWindows() + " windows dense (longest noise pause < " + PEEK.toMillis() +
+                   " ms); longest noise pause per window in ms " + gaps;
+        }
     }
 
     /**
      * P0.17's burst shape, shortened: paced noise threads keep the wake channel dense (notifications for no active type) while
      * the other event log commits a tagged event every 100 ms.
      *
-     * @return how many tagged commits took more than {@link #TAGGED_BOUND} from commit to handler
+     * Each noise thread records when each of its statements returned (its 10 notifications were sent at that statement's
+     * commit) into a preallocated array, so the recording allocates nothing in the loop.
+     *
+     * @return how many tagged commits were late, and the noise's longest pause after each
      */
-    private int lateUnderTraffic(WatermarkMutant mutant, int attempt) throws Exception {
+    private Traffic lateUnderTraffic(WatermarkMutant mutant, int attempt) throws Exception {
         var received = new ConcurrentHashMap<Long, Long>();
         stopOther();
         restartEventLog(dataSource, LONG);
@@ -210,6 +260,8 @@ class EventLogWakeListenerIT extends AbstractSubscriptionIT {
 
         var stop  = new AtomicBoolean();
         var noise = new ArrayList<Thread>();
+        var sent  = new long[NOISE_THREADS][NOISE_RECORDED];
+        var sends = new int[NOISE_THREADS];
         for (var t = 0; t < NOISE_THREADS; t++) {
             var id = t;
             noise.add(Thread.ofPlatform().name("noise-" + t).start(() -> {
@@ -218,6 +270,9 @@ class EventLogWakeListenerIT extends AbstractSubscriptionIT {
                     var next = System.nanoTime();
                     while (!stop.get()) {
                         statement.execute();
+                        if (sends[id] < NOISE_RECORDED) {
+                            sent[id][sends[id]++] = System.nanoTime();
+                        }
                         next += NOISE_PERIOD.toNanos();
                         var wait = next - System.nanoTime();
                         if (wait > 0) {
@@ -257,7 +312,25 @@ class EventLogWakeListenerIT extends AbstractSubscriptionIT {
                 late++;
             }
         }
-        return late;
+        // Thread.join made every thread's recording visible here
+        var noiseSent = IntStream.range(0, NOISE_THREADS).mapToObj(t -> Arrays.stream(sent[t], 0, sends[t])).flatMapToLong(times -> times).sorted().toArray();
+        var gaps      = committed.values().stream().mapToLong(at -> longestPause(noiseSent, at, at + TAGGED_BOUND.toNanos())).toArray();
+        return new Traffic(late, gaps);
+    }
+
+    /** The longest stretch of {@code [from, to]} with no time of {@code sorted} in it; the whole window once a recording ran out */
+    static long longestPause(long[] sorted, long from, long to) {
+        var i = Arrays.binarySearch(sorted, from);
+        if (i < 0) {
+            i = -i - 1;
+        }
+        var longest  = 0L;
+        var previous = from;
+        for (; i < sorted.length && sorted[i] <= to; i++) {
+            longest = Math.max(longest, sorted[i] - previous);
+            previous = sorted[i];
+        }
+        return Math.max(longest, to - previous);
     }
 
     /**
@@ -272,6 +345,15 @@ class EventLogWakeListenerIT extends AbstractSubscriptionIT {
     static final int      TAGGED        = 15;
     static final Duration TAGGED_BOUND  = Duration.ofMillis(100);
     static final int      ATTEMPTS      = 3;
+    /** pgjdbc's socket peek: a pause this long in the noise ends {@code getNotifications}, which hands over what it held */
+    static final Duration PEEK          = Duration.ofMillis(1);
+    /**
+     * Dense windows an attempt needs before it counts for the stock drain. Each holds its tagged wake, so asserting more
+     * than one late leaves margin for a pause the senders cannot see (the database's queue, the listener's socket)
+     */
+    static final int      DENSE_WINDOWS = 5;
+    /** Per noise thread; a statement every {@link #NOISE_PERIOD} for the ~2 s of an attempt needs about 5 000 */
+    static final int      NOISE_RECORDED = 1 << 15;
 
     // ---- own notifications dropped ----
 

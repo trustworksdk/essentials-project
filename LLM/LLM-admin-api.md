@@ -28,6 +28,7 @@
 - [Security](#security)
 - [Configuration](#configuration)
 - [Clients](#clients)
+- [Admin UI: contributed views](#admin-ui-contributed-views)
 - [Gotchas](#gotchas)
 
 ## Modules
@@ -95,6 +96,49 @@ apiClient.updateBaseUri("https://host/api/essentials/admin/v1");
 ```
 
 The `native` library generates no auth helpers by design, matching the contract — attach credentials via `ApiClient.setRequestInterceptor(...)`.
+
+## Admin UI: contributed views
+
+Another jar adds a view to the `spring-boot-starter-admin-ui` console by registering a
+`dk.trustworks.essentials.components.boot.autoconfigure.admin.ui.ContributedAdminView` bean. Never replace
+`AdminUiController`, include the console's template, or touch `admin.js` globals or DOM ids - those are internal.
+
+| `ContributedAdminView` method | Meaning |
+|---|---|
+| `String id()` | `[a-z][a-zA-Z0-9-]{0,63}`, unique, not a built-in view id (`queues`, `locks`, ...) |
+| `String navLabel()` | Nav text, rendered escaped |
+| `Set<String> requiredRoles()` | Any one of them shows the view; `essentials_admin` always does. Not empty |
+| `List<String> scriptUrls()` | At least one; each `/essentials-admin/contrib/<id>/...js`, loaded after `admin.js` |
+| `default List<String> stylesheetUrls()` | Each `/essentials-admin/contrib/<id>/...css`, linked after `admin.css` |
+| `default int order()` | Nav position under the *Extensions* group; ties by id |
+| `default Map<String, Set<String>> capabilities()` | Named flags (e.g. `write`) granted by any of their roles; read in JS with `ctx.can(name)` |
+
+Put the files in the contributing jar under `src/main/resources/static/essentials-admin/contrib/<id>/`. Every URL is
+validated at startup: an absolute or protocol-relative URL, another view's folder, a query, a fragment or a `..`
+segment fails the application context. A viewer without a required role gets no nav entry, no section and no
+script or stylesheet. Role and capability flags are presentation only - the endpoints the view calls must authorize
+every request themselves, like the admin API's `EssentialsSecurityProvider` check.
+
+The script uses only `window.EssentialsAdmin` (stable, additive; `apiVersion: 1`):
+
+```js
+EssentialsAdmin.registerView('workflows', {
+    title: 'Workflows',                     // page title, set as text
+    subtitle: 'Running and stopped instances', // optional
+    render: async (ctx) => {                 // on every show and Refresh; returns HTML for the view's section
+        const rows = await EssentialsAdmin.api('/workflows');   // prefixed with the admin API base path
+        return EssentialsAdmin.card('Instances', EssentialsAdmin.table(
+            [{ label: 'Id' }], rows.map((r) => `<tr><td>${EssentialsAdmin.esc(r.id)}</td></tr>`)));
+    }
+});
+```
+
+`ctx` is `{ host, can(name), refresh() }`: `host` is the view's section element (attach delegated listeners to it
+once; it survives re-renders). A throw from `render` (e.g. a non-2xx from `api()`, which rejects with
+`{status, error, message}`) is shown with `errorState`. Exported helpers: `api`, `apiBasePath`, `esc`, `nil`, `num`,
+`millis`, `ts`, `epoch`, `badge`, `bar`, `table`, `card`, `tile`, `loadingRows`, `errorState`,
+`openDialog({title, body, confirmLabel, danger?, requireText?, onConfirm})`, `closeDialog`. Escape every API value
+with `esc` before putting it into returned HTML; `card`/`table`/`badge` escape their titles and labels, not cell or body HTML.
 
 ## Gotchas
 

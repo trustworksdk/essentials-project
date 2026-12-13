@@ -100,11 +100,19 @@ RETURNING global_order, event_order
 - **A lost optimistic check consumes no order (I10).** The head update matches no row, `h` is empty and the insert
   draws nothing; the engine raises `StreamAppendConflictException`.
 - `event_order` is computed on the server from the head, so a stream is one row lookup and one index range.
+- **Locking heads before an append.** `EventLog.lockStreamHeads` (`TableStatements.lockHeads`) row-locks the head
+  rows of a set of streams `FOR UPDATE`, `ORDER BY aggregate_id` (the lock node sits above the sort, so every caller
+  locks in the same order: no deadlock between overlapping sets), and returns their versions; a missing stream has no
+  row and is not locked. A later append in the same transaction updates rows it already holds; a concurrent one waits,
+  then fails its `version = expected` check and draws nothing (I10). It replaces drift detection by a failing
+  optimistic append, whose rollback turns the orders drawn by earlier appends of the transaction into holes.
+  `EventLogLockStreamHeadsIT`.
 - Every array is bound as `text[]` and cast, so payload bytes round-trip exactly.
 
 After a commit, the application calls `EventLog.afterCommit(types)`; in practice `EventLogCommitCallback` (a foundation
 `UnitOfWorkLifecycleCallback`) or the processor module's `EventLogCommits` (the Spring path) does it. That wakes the
-readers (§6).
+readers (§6). After a rollback the same two paths call `EventLog.afterRollback(types)`, which makes the rolled-back
+writer's holes retire on probes run at once (§4, §6).
 
 ## 4. The tail reader
 
@@ -188,6 +196,20 @@ every `CONTIGUOUS` subscriber of the type, until it does. Under load the uncappe
 (§13). While holes wait, the 1 % budget is therefore a soft target. Two further rules keep the cost honest: a flush that
 read several types keeps the previous probe cost rather than its own wall time (`ReaderLoop.probeCostAfter`), and a
 read without the running set still re-reads outstanding holes (`rereadTail`).
+
+**The rollback wake.** A hole retires on two running sets: the probe that makes its candidate and a later one disjoint
+from it. With the cap that is about `holeProbeWaitMax` after the hole is read (measured 107-114 ms p50 at the defaults,
+`EventLogRollbackWakeIT`), even when the appender has already rolled back and its process knows the hole is dead.
+`EventLog.afterRollback(types)` (called by `EventLogCommitCallback.afterRollback` and by the Spring synchronization on
+`STATUS_ROLLED_BACK`) sets `ActiveType.rolledBack` and wakes the type. The loop takes the flag with the wake flag and
+sets `rollbackProbes` to `ROLLBACK_PROBES` (2): while it is positive the probe clock is due at once
+(`ReaderLoop.probeDueNanos`), and each running-set read takes one. It is set, never added to, so any burst of rollbacks
+before the loop runs costs one wake and at most two probes; with no hole outstanding the reader wants no running set,
+the woken read is a plain tail, and the credit waits for the next hole (the usual order: the rollback lands before the
+commit above it reveals the hole). Measured: 5-9 ms p50 from the rollback to a `CONTIGUOUS` delivery of the commit above.
+The wake changes only when the reader probes: retirement still needs a running set disjoint from the candidate's, so a
+rollback hint for a writer that is still running retires nothing (mutant `ROLLBACK_WAKE_RETIRES_HOLES`). Other JVMs are
+not told: a `NOTIFY` sent in the rolled-back transaction is discarded, and their readers keep the capped clock.
 
 **Flushes.** When two or more types are due at once (at most `MAX_FLUSH_TYPES`), their tail statements go out in one
 pgjdbc flush with exactly one running set, last. The flush shares one implicit transaction, in which backend status is
@@ -314,7 +336,9 @@ retired instance.
 
 Three tiers wake a reader; a wake only sets a flag (`ActiveType.wake`) and unparks the loop, and never moves reader state.
 
-1. **Same `EventLog`:** `afterCommit(types)` sets the wake flags directly.
+1. **Same `EventLog`:** `afterCommit(types)` sets the wake flags directly; `afterRollback(types)` also sets the
+   type's rollback flag, which lets its next two probes through the probe clock at once (§4, the rollback wake). No
+   `NOTIFY` is sent for a rollback, so other JVMs retire its hole on their own clock.
 2. **Other JVMs** (`crossJvmWakeUp`, default on): `WakeNotifier` coalesces committed types and sends one
    `SELECT pg_notify('el_wake', p) FROM unnest(?::text[]) p` at most every `notifySendMin` (2 ms) on a borrowed
    connection; a failed send is dropped. `WakeListener` (one platform thread and one `LISTEN` connection per `EventLog`,
