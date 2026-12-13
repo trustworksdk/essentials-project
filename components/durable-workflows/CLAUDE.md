@@ -87,7 +87,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   it (fixed upstream in #84).
 - E1 (reconciliation import) lives in `examples/durable-workflows-reconciliation` since phase 5 B1, with its shadow
   test, activities and ITs; that module depends on this one, never the reverse. E2 (trading order lifecycle,
-  withdrawal) lives in `src/test/java/.../examples` as a specification and moves into the trading demo in phase 11.
+  withdrawal) lives in `src/test/java/.../examples` as a specification; since phase 11 a copy of the order lifecycle runs in the trading demo
+  (`examples/essentials-trading-demo`, `_durable_workflows/e2`), kept in step by hand: change the spec here first.
   The shadow tests of both run since phase 2; never delete them.
 - Definitions are pure: no clock, no services, value-type fields only. Business-calendar dates go in the input.
 - Never change `postgresql-event-log`, `postgresql-event-log-processor`, `foundation` or `eventsourced-aggregates` as

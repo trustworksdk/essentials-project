@@ -1,0 +1,20 @@
+# Durable workflows on the demo (phase 11 of docs/plans/durable-workflows-implementation-plan.md): E2, one OrderLifecycle
+# workflow per order, and the hand-written baseline beside it (_durable_workflows/CLAUDE.md). Needs the event-log engine:
+# run as `event-log,workflows` (with `compose` or `compose,simulators` for a local run).
+trading-demo:
+  workflows:
+    # Which side a new order starts on: E2, BASELINE or OFF (switchable at run time, GateModes)
+    mode: E2
+    # The compressed business clock: the close one minute after the order, T+2 two minutes after it (a business day per
+    # real minute, as the simulators' clock runs)
+    day-close-after: PT1M
+    settlement-after: PT2M
+
+essentials:
+  workflows:
+    enabled: true
+    definitions:
+      - dk.trustworks.essentials.examples.trading._durable_workflows.e2.OrderLifecycle
+    # Every activity is transactional: no activity token leaves the process, so there is nothing to sign
+    activity-tokens:
+      enabled: false
