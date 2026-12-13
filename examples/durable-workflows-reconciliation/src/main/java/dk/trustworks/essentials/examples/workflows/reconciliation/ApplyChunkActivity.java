@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
+import dk.trustworks.essentials.components.eventlog.processor.EventLogEventStore;
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
 import dk.trustworks.essentials.components.foundation.postgresql.PostgresqlUtil;
 import dk.trustworks.essentials.components.workflows.activity.*;
@@ -34,8 +35,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * Step 7: applies one chunk's commands, in the unit of work that also records the step's completion, so the apply
  * happens exactly once with the workflow's progress.
  * <p>
- * Drift is checked before anything is appended: one statement locks the event log's stream head row of every account
- * in the chunk ({@code SELECT ... FOR UPDATE}, in account order) and compares each head's event order with the one
+ * Drift is checked before anything is appended: {@code EventLogEventStore.lockStreamHeads} locks the stream head of
+ * every account in the chunk (in account order) and compares each head's event order with the one
  * the preview saw. When any account moved, nothing is changed and the chunk is reported as drifted, without drawing a
  * {@code global_order}. Otherwise the locks are held until the unit of work commits, so no other writer can move one of
  * these accounts in between: a concurrent append waits and then loses its own optimistic check, which draws no
@@ -49,27 +50,29 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 public class ApplyChunkActivity implements Activity<ApplyChunk, ChunkApplied> {
     private final StatefulAggregateRepository<String, AccountEvent, Account> accounts;
     private final EventStoreUnitOfWorkFactory<? extends EventStoreUnitOfWork>  unitOfWorkFactory;
-    private final String                                                     lockHeads;
+    private final EventLogEventStore                                         eventStore;
 
     /**
      * @param accounts          the account repository (registers {@link Account#AGGREGATE_TYPE} with the event store, so it comes first)
      * @param unitOfWorkFactory the unit of work factory the workflow engine runs the activity in
-     * @param eventStore        the event store, whose configuration of {@link Account#AGGREGATE_TYPE} names the stream head table
+     * @param eventStore        the event store; must be the event log's {@link EventLogEventStore}, which locks the stream heads
      */
     public ApplyChunkActivity(StatefulAggregateRepository<String, AccountEvent, Account> accounts,
                               EventStoreUnitOfWorkFactory<? extends EventStoreUnitOfWork> unitOfWorkFactory,
                               ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore) {
         this.accounts = requireNonNull(accounts, "No accounts provided");
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
-        // TODO: use the event store's lockStreamHeads once it is on this branch, instead of locking the head rows by SQL
-        this.lockHeads = ReconciliationSteps.lockAccountHeadsSql(requireNonNull(eventStore, "No eventStore provided")
-                                                                         .getAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE).tables.headTable());
+        // The starter declares the event store bean as ConfigurableEventStore; locking stream heads is the event log's
+        if (!(requireNonNull(eventStore, "No eventStore provided") instanceof EventLogEventStore eventLogEventStore)) {
+            throw new IllegalStateException("ApplyChunkActivity needs the event log's EventLogEventStore, got " + eventStore.getClass().getName());
+        }
+        this.eventStore = eventLogEventStore;
     }
 
     @Override
     public ChunkApplied execute(ApplyChunk request, ActivityContext ctx) {
         var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
-        boolean applied = ReconciliationSteps.apply(accounts, handle, lockHeads, ctx.workflowId().toString(), request.chunk(), request.expectedEventOrders());
+        boolean applied = ReconciliationSteps.apply(accounts, eventStore, handle, ctx.workflowId().toString(), request.chunk(), request.expectedEventOrders());
         return new ChunkApplied(request.chunk(), !applied);
     }
 }

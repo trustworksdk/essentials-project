@@ -104,8 +104,8 @@ The annotation states the guarantee each step needs, and the engine provides it:
 `maxConcurrent` caps how many attempts of an activity run at once on a node, whatever `forEachChunk` asks for.
 
 The drift check in `ReconciliationSteps.apply` is the part that keeps the account events free of holes. Before
-appending anything it locks the event log's stream head row of every account in the chunk (`SELECT ... FOR UPDATE`,
-in account order, so two applies never deadlock) and compares each head's event order with the one the preview
+appending anything it locks the stream head of every account in the chunk with `EventLogEventStore.lockStreamHeads`
+(in account order, so two applies never deadlock; the locks join the step's unit of work) and compares each head's event order with the one the preview
 recorded. If any account moved, the chunk changes nothing and reports `drifted`, and the workflow previews it again.
 Otherwise the locks hold until the step commits, so a concurrent writer waits and then fails its own optimistic check.
 Without the lock, an account changed late in a chunk would roll back the appends already made to the accounts before

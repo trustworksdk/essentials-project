@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.examples.workflows.reconciliation.baseline;
 
+import dk.trustworks.essentials.components.eventlog.processor.EventLogEventStore;
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
@@ -80,7 +81,7 @@ public class ReconciliationProcessHandlers extends PatternMatchingQueuedMessageH
     private final StatefulAggregateRepository<String, AccountEvent, Account>                 accounts;
     private final RollbackOnlyPreviews                                                       previews;
     private final String                                                                     lockProcess;
-    private final String                                                                     lockAccounts;
+    private final EventLogEventStore                                                               eventStore;
     private final Timers                                                                     timers;
     private final JdbcOperations                                                             jdbc;
 
@@ -88,7 +89,7 @@ public class ReconciliationProcessHandlers extends PatternMatchingQueuedMessageH
     record Wiring(Jdbi jdbi, JdbcOperations jdbc, EventStoreManagedUnitOfWorkFactory unitOfWorkFactory, DurableQueues queues,
                   StatefulAggregateRepository<String, ProcessEvent, ReconciliationProcess> processes,
                   StatefulAggregateRepository<String, AccountEvent, Account> accounts, RollbackOnlyPreviews previews,
-                  String processHeadTable, String accountHeadTable, Timers timers) {}
+                  String processHeadTable, EventLogEventStore eventStore, Timers timers) {}
 
     ReconciliationProcessHandlers(Wiring wiring) {
         this.jdbi = requireNonNull(wiring.jdbi(), "No jdbi provided");
@@ -99,7 +100,7 @@ public class ReconciliationProcessHandlers extends PatternMatchingQueuedMessageH
         this.previews = requireNonNull(wiring.previews(), "No previews provided");
         PostgresqlUtil.checkIsValidTableOrColumnName(wiring.processHeadTable());
         this.lockProcess = "SELECT aggregate_id FROM " + wiring.processHeadTable() + " WHERE aggregate_id = :id FOR UPDATE";
-        this.lockAccounts = ReconciliationSteps.lockAccountHeadsSql(wiring.accountHeadTable());
+        this.eventStore = requireNonNull(wiring.eventStore(), "No eventStore provided");
         this.timers = requireNonNull(wiring.timers(), "No timers provided");
         this.jdbc = requireNonNull(wiring.jdbc(), "No jdbc provided");
     }
@@ -196,7 +197,7 @@ public class ReconciliationProcessHandlers extends PatternMatchingQueuedMessageH
     void on(ApplyChunk m) {
         inProcess(m.importId(), (uow, p) -> {
             if (!p.chunkOpen(m.chunk())) return;
-            if (ReconciliationSteps.apply(accounts, uow.handle(), lockAccounts, m.importId(), m.chunk(), p.expectedEventOrders(m.chunk()))) {
+            if (ReconciliationSteps.apply(accounts, eventStore, uow.handle(), m.importId(), m.chunk(), p.expectedEventOrders(m.chunk()))) {
                 p.chunkApplied(m.chunk());
             } else {
                 // Drift: preview again (rollback-only) and apply again, at most MAX_DRIFT_ROUNDS times

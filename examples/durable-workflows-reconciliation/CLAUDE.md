@@ -21,8 +21,8 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
 - `LineMatcher` folds all of an account's lines into one command, so a chunk never shares an account with another and
   a file never drifts against itself: drift comes only from load outside the import.
 - `PreviewChunkActivity` is rollback-only: it adjusts loaded accounts and discards them, appending nothing (so no
-  `global_order` hole). `ApplyChunkActivity` first locks every account's event-log stream head row
-  (`SELECT aggregate_id, version FROM <head table> ... ORDER BY aggregate_id FOR UPDATE`; `version` is the stream's last
+  `global_order` hole). `ApplyChunkActivity` first locks every account's event-log stream head
+  (`EventLogEventStore.lockStreamHeads`, in `aggregate_id` order, joining the unit of work; it returns each stream's last
   event order) and compares it with the previewed order, reporting drift before anything is appended. Never move the
   drift check after an append: the appends happen at commit, one account at a time, and an account that changed late
   in the chunk rolled back the earlier appends, leaving a `global_order` hole per event (measured: 3 rolled-back

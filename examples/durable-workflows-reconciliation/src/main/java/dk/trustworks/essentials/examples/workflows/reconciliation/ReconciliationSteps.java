@@ -17,7 +17,7 @@
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.eventsourced.aggregates.stateful.StatefulAggregateRepository;
-import dk.trustworks.essentials.components.foundation.postgresql.PostgresqlUtil;
+import dk.trustworks.essentials.components.eventlog.processor.EventLogEventStore;
 import dk.trustworks.essentials.examples.workflows.reconciliation.LineMatcher.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.account.*;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.*;
@@ -174,38 +174,24 @@ public final class ReconciliationSteps {
     }
 
     /**
-     * The statement that locks the event log's stream head row of every account in a chunk, in account order
+     * Step 7: applies one chunk's commands in the caller's unit of work (its appends happen at the caller's commit).
+     * Drift is checked before anything is appended: {@link EventLogEventStore#lockStreamHeads} locks every account's
+     * stream head, in account order so two applies never deadlock, and returns its last event order, which is compared
+     * with the one the preview saw. When any account moved nothing is changed. The locks are held until the caller
+     * commits, so no other writer can move one of these accounts in between.
      *
-     * @param accountHeadTable the event log's stream head table of {@link Account#AGGREGATE_TYPE}
-     */
-    // Raw SQL on purpose: the event log has no API to lock several stream heads at once, and the drift check needs the
-    // head rows locked (SELECT ... FOR UPDATE) until the applying transaction commits
-    public static String lockAccountHeadsSql(String accountHeadTable) {
-        PostgresqlUtil.checkIsValidTableOrColumnName(accountHeadTable);
-        return "SELECT aggregate_id, version FROM " + accountHeadTable + " WHERE aggregate_id = ANY(:ids) ORDER BY aggregate_id FOR UPDATE";
-    }
-
-    /**
-     * Step 7: applies one chunk's commands in the caller's transaction (its appends happen at the caller's commit).
-     * Drift is checked before anything is appended: {@code lockAccountHeadsSql} locks every account's stream head row
-     * and its event order is compared with the one the preview saw. When any account moved nothing is changed. The locks
-     * are held until the caller commits, so no other writer can move one of these accounts in between.
-     *
+     * @param eventStore the event store whose current unit of work the locks join
      * @return true when applied, false when the chunk drifted (nothing changed)
      */
-    public static boolean apply(StatefulAggregateRepository<String, AccountEvent, Account> accounts, Handle handle, String lockAccountHeadsSql,
+    public static boolean apply(StatefulAggregateRepository<String, AccountEvent, Account> accounts, EventLogEventStore eventStore, Handle handle,
                                 String importId, long chunk, Map<String, Long> expectedEventOrders) {
         var commands = StagingCommands.chunk(handle, importId, chunk);
-        var ids      = commands.stream().map(AccountCommand::accountId).distinct().toArray(String[]::new);
-        // The head row's version is the stream's last event order; locked in account order, so two applies never deadlock
-        var heads = new HashMap<String, Long>(ids.length * 2);
-        handle.createQuery(lockAccountHeadsSql)
-              .bindArray("ids", String.class, (Object[]) ids)
-              .map((rs, c) -> Map.entry(rs.getString(1), rs.getLong(2)))
-              .forEach(e -> heads.put(e.getKey(), e.getValue()));
+        var ids      = commands.stream().map(AccountCommand::accountId).distinct().toList();
+        var heads    = eventStore.lockStreamHeads(Account.AGGREGATE_TYPE, ids);
         for (var id : ids) {
             var expected = expectedEventOrders.get(id);
-            if (expected == null || !expected.equals(heads.get(id))) return false;
+            var head     = heads.get(id);
+            if (expected == null || head == null || expected != head.longValue()) return false;
         }
         for (var command : commands) {
             var account = accounts.load(command.accountId());

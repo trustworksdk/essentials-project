@@ -121,7 +121,7 @@ public final class BaselineReconciliationApp implements AutoCloseable {
             handlers = settings.handlers.apply(new ReconciliationProcessHandlers.Wiring(
                     jdbi, new JdbcTemplate(appDataSource), unitOfWorkFactory, durableQueues, processes, accounts, previews,
                     eventStore.getAggregateEventStreamConfiguration(ReconciliationProcess.AGGREGATE_TYPE).tables.headTable(),
-                    eventStore.getAggregateEventStreamConfiguration(Account.AGGREGATE_TYPE).tables.headTable(),
+                    eventStore,
                     settings.timers));
             durableQueues.consumeFromQueue(ConsumeFromQueue.builder()
                                                            .setQueueName(ReconciliationProcessHandlers.QUEUE_NAME)
