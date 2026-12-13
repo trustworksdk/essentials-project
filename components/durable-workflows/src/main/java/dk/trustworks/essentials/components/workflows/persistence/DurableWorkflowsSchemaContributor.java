@@ -20,6 +20,8 @@ import dk.trustworks.essentials.components.foundation.schema.*;
 
 import java.util.List;
 
+import static dk.trustworks.essentials.components.foundation.postgresql.PostgresqlSchemaStatements.createIndexUnlessPresent;
+
 /**
  * The durable-workflows module's own schema. The history tables come from the event log
  * ({@code EventLogSchemaContributor}) when {@link EventLogDurableWorkflows} registers the {@code wf_<name>} aggregate
@@ -115,12 +117,18 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
                                    .describedAs("Durable workflows: the latest history snapshot of each workflow instance generation, a cache of its folded state"),
                        SchemaChange.repeatable("instances-type-version-status-index",
                                                INSTANCES_TABLE + "_type_version_status",
-                                               "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_type_version_status ON " + INSTANCES_TABLE +
-                                                       " (type_name, version, status)")
+                                               // Checks the catalog first: CREATE INDEX takes SHARE on the table even when the index
+                                               // exists, which blocks the writes of the instances already running
+                                               createIndexUnlessPresent(INSTANCES_TABLE,
+                                                                        INSTANCES_TABLE + "_type_version_status",
+                                                                        "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_type_version_status ON " + INSTANCES_TABLE +
+                                                                                " (type_name, version, status)"))
                                    .describedAs("Durable workflows: lists and per-version counts of one workflow type"),
                        SchemaChange.repeatable("instances-status-index",
                                                INSTANCES_TABLE + "_status",
-                                               "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_status ON " + INSTANCES_TABLE + " (status, updated_at)")
+                                               createIndexUnlessPresent(INSTANCES_TABLE,
+                                                                        INSTANCES_TABLE + "_status",
+                                                                        "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_status ON " + INSTANCES_TABLE + " (status, updated_at)"))
                                    .describedAs("Durable workflows: lists of every workflow type by status"));
     }
 }
