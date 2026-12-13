@@ -69,6 +69,6 @@ payload reader with and without the reader role),
    committed contract and drop the hand-written fragment and its test.
 3. Move `essentials_workflow_reader`/`essentials_workflow_writer`/`essentials_workflow_payload_reader` into `EssentialsSecurityRoles` (keep
    `DurableWorkflowsRoles` delegating, or deprecate it).
-4. Add the workflows page to `spring-boot-starter-admin-ui`.
+4. Fold the workflows view from `spring-boot-starter-durable-workflows-admin-ui` into `spring-boot-starter-admin-ui` (steps in that module's CLAUDE.md).
 5. Regenerate `admin-api-client-java` from the new contract.
 6. Delete this module: its `<module>` line in the root `pom.xml` and the directory.

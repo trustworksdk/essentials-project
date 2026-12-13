@@ -389,9 +389,18 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   `Resume`), `history(type, id)` and `WorkflowDefinition.signalTypes()`; the replay check skips an engine-written
   `WorkflowFailed` (`byEngine`). Tests: `DurableWorkflowsApiTest`, `LiveShadowRunTest`, `DurableWorkflowsApiIT`,
   the starter's controller and fragment tests. Settled as G115-G122.
-- **9B, next:** the admin UI *Workflows* page (instance list with filters, per-instance timeline of facts and effects
-  with each step's attempts, the write actions behind `WORKFLOW_WRITER`, a shadow form), in the unreleased module or a
-  sibling of it, built as the existing admin UI pages are (Thymeleaf and vanilla JS, no npm).
+- **9B, done:** the admin UI *Workflows* page as a contributed view of the console, in a second unreleased module,
+  `spring-boot-starter-durable-workflows-admin-ui` (`skipPublishing`); `spring-boot-starter-admin-ui` unchanged. A
+  `ContributedAdminView` bean (`WorkflowsAdminView`: id `workflows`, required role `WORKFLOW_READER`, capability
+  `write` = `WORKFLOW_WRITER`) adds the nav entry, section and assets under `/essentials-admin/contrib/workflows/`;
+  `workflows.js` registers the view with `EssentialsAdmin.registerView` and uses only `window.EssentialsAdmin`. An
+  earlier draft (branch `wip/phase9b-ui`) replaced the console's `AdminUiController`; dropped for the extension point.
+  Instance list (type, version and status filters, paging, running counts per version with upgrade-all), detail
+  (instance summary, last error, next timer, steps with attempts, the timeline with payloads only when returned), the
+  writer actions behind confirmation dialogs, a shadow form with the trace. Tests: `WorkflowsUiContractParityTest`
+  (page paths against the OpenAPI fragment, both directions; only `window.EssentialsAdmin` names),
+  `WorkflowsAdminViewRenderTest` (the console's template with and without the reader role), the auto-configuration
+  test. Settled as G130-G133.
 - **Folding into the published modules (the release that ships durable workflows):**
   1. Move `WORKFLOW_READER`/`WORKFLOW_WRITER` into `EssentialsSecurityRoles` with the same role names, and switch
      `DefaultDurableWorkflowsApi` to `validateHasAnyEssentialsSecurityRoles`.
@@ -401,7 +410,8 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
   3. Move `DurableWorkflowsController` and its 409 advice into `spring-boot-starter-admin-api` (package
      `adminapi.rest`), register the controller bean in `EssentialsAdminApiAutoConfiguration` and its contract tag in
      the startup summary; add the `durable-workflows` dependency there as `provided`.
-  4. Move the 9B UI page into `spring-boot-starter-admin-ui`.
+  4. Move the 9B UI page into `spring-boot-starter-admin-ui` (as a contributed view or a built-in one; steps in
+     `spring-boot-starter-durable-workflows-admin-ui/CLAUDE.md`); delete that module and its `<module>` line.
   5. Regenerate `admin-api-client-java` from the new contract.
   6. Delete `spring-boot-starter-durable-workflows-admin` and its release exclusions; add release notes.
 
