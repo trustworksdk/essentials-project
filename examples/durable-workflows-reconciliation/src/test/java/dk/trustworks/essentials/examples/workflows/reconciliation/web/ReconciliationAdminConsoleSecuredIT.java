@@ -69,10 +69,10 @@ class ReconciliationAdminConsoleSecuredIT {
            .andExpect(content().string(not(containsString(">Workflows<"))))
            .andExpect(content().string(not(containsString(DemoAdminSecurity.DEMO_PRINCIPAL))));
 
-        var status = mvc.perform(get("/api/essentials/admin/v1/workflows/instances").param("type", "ReconciliationImport"))
-                        .andReturn().getResponse().getStatus();
-        assertThat(status).isIn(401, 403);
+        // The starter's no-access default has no authenticated user, which the admin API answers with 401
+        mvc.perform(get("/api/essentials/admin/v1/workflows/instances").param("type", "ReconciliationImport"))
+           .andExpect(status().isUnauthorized());
         mvc.perform(post("/api/essentials/admin/v1/workflows/instances/{type}/{id}/terminate", "ReconciliationImport", "recon-unknown"))
-           .andExpect(result -> assertThat(result.getResponse().getStatus()).isIn(401, 403));
+           .andExpect(status().isUnauthorized());
     }
 }
