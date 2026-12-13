@@ -205,10 +205,12 @@
             <artifactId>testcontainers-postgresql</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- runtime, not test: a direct declaration overrides spring-boot-starter-logging's transitive scope, and with
+             test scope the application has no SLF4J provider and logs nothing of its own -->
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
-            <scope>test</scope>
+            <scope>runtime</scope>
         </dependency>
     </dependencies>
 
