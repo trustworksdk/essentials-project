@@ -71,6 +71,16 @@ public class OrderProcessHandlers extends PatternMatchingQueuedMessageHandler {
         this.fills = requireNonNull(fills, "No fills provided");
     }
 
+    /**
+     * Every message in a transaction of its own, as E2 runs every transition in one: the shard-owned queue engine hands
+     * a message over outside any transaction (on {@code PostgresqlDurableQueues} this joins the queue's own), and without
+     * it the row lock, the updates and the follow-up messages would each commit alone.
+     */
+    @Override
+    public void handle(QueuedMessage queuedMessage) {
+        tx.executeWithoutResult(status -> super.handle(queuedMessage));
+    }
+
     /** A signal from outside: queued, as E2 takes a signal in its own transition */
     void fill(String orderId, Fill fill) {
         tx.executeWithoutResult(status -> enqueue(new FillReceived(orderId, fill.fillId(), fill.quantity(), fill.price())));

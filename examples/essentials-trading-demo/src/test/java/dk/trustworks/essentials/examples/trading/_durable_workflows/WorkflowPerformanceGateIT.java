@@ -69,6 +69,8 @@ class WorkflowPerformanceGateIT {
             .withDatabaseName("trading-demo-workflows-gate-db")
             .withUsername("test")
             .withPassword("test")
+            // Docker's default 64 MB /dev/shm is too small for parallel queries over 200 000 instances
+            .withSharedMemorySize(1024L * 1024 * 1024)
             .withCommand("postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB");
 
     @DynamicPropertySource
