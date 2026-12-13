@@ -24,6 +24,7 @@ remove it, instead of keeping it because nobody can tell._
   indicator (§2.12).
 - Aggregate snapshots: `DelayedAddAndDeleteAggregateSnapshotDelegate` no longer runs blocking database work on the JDK common pool, and logs its failures (§3).
 - `immutable-jackson3`: a property declared as an interface or abstract class (e.g. a sealed interface with `@JsonTypeInfo`) deserializes instead of failing in Objenesis (§3).
+- Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
 
 ---
 
@@ -48,6 +49,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#214-new-event-store-engine-messagehandlerunitofwork--in-reactors-and-view-processors-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
    - [2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)](#215-new-event-store-engine-a-rolled-back-append-no-longer-stalls-contiguous-subscribers-for-up-to-100-ms-postgresql-event-log-postgresql-event-log-processor)
    - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
+   - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -653,8 +655,6 @@ clock, within `hole-probe-wait-max`, as before.
 **What changes for you:** nothing with the starter, `EventLogEventStore` or `commitCallback()`. Code that appends on a
 connection it rolls back itself can call `eventLog.afterRollback(types)` after `rollback()` to get the same effect.
 
----
-
 ### 2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)
 
 **Preview:** part of the new event store engine (§2.7), off by default.
@@ -670,6 +670,35 @@ without drawing a `global_order`. Detecting the drift through `OptimisticAppendT
 rolls back appends that already drew `global_order` values; those become holes that pause every `CONTIGUOUS` subscriber
 of the type until the reader resolves them. If you query the engine's head table yourself for this
 (`…tables.headTable()` with `FOR UPDATE`), switch to the new method. Additive; nothing to do on upgrade.
+
+---
+
+### 2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)
+
+The admin console had no way for another module to add a view; the only route was to replace its
+`AdminUiController` bean and depend on its markup and `admin.js` internals. It now has a small, additive extension
+point.
+
+Register a `ContributedAdminView` bean giving an `id`, a `navLabel`, the `requiredRoles` (any one of them, or
+`essentials_admin`, shows the view), `scriptUrls` and optional `stylesheetUrls`, an optional `order`, and optional
+named `capabilities` (e.g. `write`) for the view's own buttons. The console collects every such bean through the new
+`ContributedAdminViews` bean and, for a viewer with a required role, adds a nav entry under a new *Extensions* group,
+an empty section, the stylesheets after `admin.css` and the scripts after `admin.js`. A viewer without a required role
+gets none of these, not even the script. The script registers the view with
+`EssentialsAdmin.registerView(id, {title, subtitle, render})`; `render(ctx)` returns the view's HTML and gets
+`ctx.host`, `ctx.can(capability)` and `ctx.refresh()`. `window.EssentialsAdmin` also exports the console's helpers
+(`api`, `esc`, `card`, `table`, `tile`, `badge`, `errorState`, `openDialog`, `closeDialog` and others), and is the only
+surface a contributed view should use.
+
+Every script and stylesheet URL must be a same-origin path under `/essentials-admin/contrib/<id>/`, served from the
+contributing jar's `static/essentials-admin/contrib/<id>/`. An invalid id, a missing role, a duplicate id, or an
+absolute, protocol-relative or `..` URL fails startup with a message naming the view. Nav labels are rendered as
+escaped text. As with the console's own role flags, the gating is presentation only; the endpoints a view calls
+authorize each request themselves. Reference: `LLM/LLM-admin-api.md`, "Admin UI: contributed views".
+
+**What changes for you:** nothing unless you add such a bean. The console's own views are unchanged. If you replaced
+`AdminUiController` with your own bean, it keeps working through the existing three-argument constructor and shows no
+contributed views; use the new four-argument constructor to show them.
 
 ---
 
@@ -690,6 +719,7 @@ of the type until the reader resolves them. If you query the engine's head table
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-4** — the admin reference describes the admin console's extension point for contributed views (§2.17).
 - **0.61.1-1** — the event-log reference for the new event store engine (preview, §2.7): a new reference,
   `LLM-postgresql-event-log.md`, covering when to choose the engine, the starter, the processor base classes including
   `EventLogPartitionedViewProcessor` (§2.5), consistency and page transactions, porting from the `EventProcessor`

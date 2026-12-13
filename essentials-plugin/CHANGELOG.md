@@ -3,6 +3,14 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-4 — targets Essentials 0.61.1
+
+- **Admin console: contributed views** — the admin reference has a new section, "Admin UI: contributed views": how
+  another jar adds a view to `spring-boot-starter-admin-ui` with a `ContributedAdminView` bean (id, nav label, required
+  roles, same-origin script and stylesheet paths under `/essentials-admin/contrib/<id>/`, order, capabilities) and
+  `EssentialsAdmin.registerView(id, {title, subtitle, render})`, the helpers on `window.EssentialsAdmin`, and that
+  role gating is presentation only. No skill, rule or script changed.
+
 ## 0.61.1-3 — targets Essentials 0.61.1
 
 - **Event log: lock stream heads before appending** — the event-log reference documents
