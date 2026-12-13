@@ -194,6 +194,38 @@ which activates `web/DemoAdminSecurity`: every request is the local user `local-
 **Never set this property anywhere but a laptop**: anyone who can reach the port could then terminate workflows, purge
 queues and release locks. A real application supplies its own two beans, backed by its own authentication.
 
+### Several instances: `run-instance.sh`
+
+`run-instance.sh` runs one instance from the command line, the way the trading demo's script does, so you can start
+several against one database and watch them share the work:
+
+```bash
+# once, and again after changing a durable-workflows module: the instance runs offline from ~/.m2
+./mvnw -o install -DskipTests -DskipDependencyCheck=true -pl examples/durable-workflows-reconciliation -am
+
+examples/durable-workflows-reconciliation/run-instance.sh 1   # http://localhost:8080/reconciliation
+examples/durable-workflows-reconciliation/run-instance.sh 2   # http://localhost:8081/reconciliation (another terminal)
+```
+
+For instance `n` the script:
+
+- starts PostgreSQL from `compose.yml` if it is not running (`postgres:18.4`, host port 5433 so it can run beside the
+  trading demo's database on 5432; user, password and database `reconciliation`). It outlives the instances:
+  `docker compose -f examples/durable-workflows-reconciliation/compose.yml down` stops it, and `-v` also deletes the data.
+- uses one activity token key for every instance, because an instance must verify the tokens another one issued.
+  Unless `RECONCILIATION_ACTIVITY_TOKEN_KEY` is set, it generates a key once into
+  `target/run-instance/activity-token.key` (`mvn clean` deletes it; a new key only invalidates the tokens of imports in
+  flight).
+- serves HTTP on port `8079 + n` and names its PostgreSQL sessions `recon-n` (`application_name`, visible in
+  `pg_stat_activity`). The engine's worker id is the JVM's `pid@host`, which already differs between processes.
+- turns on the demo admin user, so the admin console works at once. Set `RECONCILIATION_DEMO_ADMIN_ENABLED=false` to
+  run with the secure default.
+- runs with full JIT (`spring-boot:run` otherwise limits the JVM to C1 for a faster start).
+
+`RECONCILIATION_DB_URL`, `RECONCILIATION_DB_USER` and `RECONCILIATION_DB_PASSWORD` override the database. Ctrl-C stops
+an instance gracefully. Every instance's page and console show the same imports: start a large import on instance 1,
+stop instance 1 with Ctrl-C while it runs, and instance 2 finishes the import from the last checkpoint.
+
 ## Tests
 
 | Test | What it proves |

@@ -96,6 +96,11 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   `ReconciliationApp` nodes (`WebApplicationType.NONE`) get none of them. Tests: `ReconciliationPageIT` (property on:
   Workflows nav entry, API lists the imports), `ReconciliationAdminConsoleSecuredIT` (off: refused),
   `DemoAdminSecurityTest`.
+- `run-instance.sh <n>` runs one instance through `spring-boot:run` (the pom's `spring-boot-maven-plugin`), offline
+  from `~/.m2`, on port `8079 + n` with `ApplicationName` `recon-n`, against `compose.yml`'s PostgreSQL on port 5433,
+  with the demo admin user on. Every instance needs the same activity token key: the script keeps one in
+  `target/run-instance/activity-token.key`. The demo admin switch goes in as a command-line argument; the env var
+  `RECONCILIATION_DEMO_ADMIN_ENABLED` also binds (checked against Spring's resolver).
 - Open accounts in bulk with `ReconciliationImports.openAccounts(List<OpeningBalance>)` (one unit of work per call).
 - `ReconciliationSteps` holds E1's domain work (parse, match, preview, apply with the drift check, escalate, view
   progress, report) with no orchestration type; the activities delegate to it, and so does the baseline below.
