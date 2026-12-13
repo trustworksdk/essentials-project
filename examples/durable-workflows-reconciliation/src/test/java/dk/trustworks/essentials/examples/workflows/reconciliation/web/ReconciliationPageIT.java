@@ -45,7 +45,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * The page against the real application context and database: open the demo accounts, upload a file, generate files
  * whose checks fail, and approve one and reject the other at step 6. Its own class (and container), because
- * {@code ReconciliationApplicationIT} asserts table-wide counts that the demo accounts would change.
+ * {@code ReconciliationApplicationIT} asserts table-wide counts that the demo accounts would change. Runs with
+ * {@link DemoAdminSecurity} on, so it also shows the Essentials admin console with its Workflows view, and the
+ * workflows admin API listing the imports; {@code ReconciliationAdminConsoleSecuredIT} covers the default (off).
  */
 @Testcontainers
 @SpringBootTest(classes = ReconciliationApplication.class)
@@ -64,6 +66,7 @@ class ReconciliationPageIT {
         registry.add("RECONCILIATION_DB_USER", postgres::getUsername);
         registry.add("RECONCILIATION_DB_PASSWORD", postgres::getPassword);
         registry.add("RECONCILIATION_ACTIVITY_TOKEN_KEY", () -> Base64.getEncoder().encodeToString(key));
+        registry.add(DemoAdminSecurity.ENABLED_PROPERTY, () -> "true");
     }
 
     @Autowired
@@ -75,7 +78,8 @@ class ReconciliationPageIT {
     void a_person_imports_files_and_approves_or_rejects_them_through_the_page() throws Exception {
         mvc.perform(get("/reconciliation"))
            .andExpect(status().isOk())
-           .andExpect(content().string(containsString("Open demo accounts")));
+           .andExpect(content().string(containsString("Open demo accounts")))
+           .andExpect(content().string(containsString("href=\"/essentials/admin\"")));
 
         mvc.perform(post("/reconciliation/demo-accounts")).andExpect(status().is3xxRedirection());
         mvc.perform(post("/reconciliation/demo-accounts")).andExpect(flash().attribute("message", "The demo accounts are already open"));
@@ -111,6 +115,19 @@ class ReconciliationPageIT {
         mvc.perform(get("/reconciliation/imports/{id}", toReject.toString())).andExpect(content().string(containsString("REJECTED")));
         mvc.perform(get("/reconciliation/imports/{id}", uploaded.toString())).andExpect(content().string(containsString("APPLIED")));
         assertThat(imports.recentImports(10)).hasSize(3).noneMatch(ImportSummary::waitingForApproval);
+
+        // The Essentials admin console, as the demo user holding every role: the Workflows view is contributed
+        mvc.perform(get("/essentials/admin"))
+           .andExpect(status().isOk())
+           .andExpect(content().string(containsString(DemoAdminSecurity.DEMO_PRINCIPAL)))
+           .andExpect(content().string(containsString(">Workflows<")))
+           .andExpect(content().string(containsString("/essentials-admin/contrib/workflows/workflows.js")));
+        // ... and the workflows admin API lists the three imports
+        mvc.perform(get("/api/essentials/admin/v1/workflows/instances").param("type", "ReconciliationImport"))
+           .andExpect(status().isOk())
+           .andExpect(content().string(containsString(uploaded.toString())))
+           .andExpect(content().string(containsString(toApprove.toString())))
+           .andExpect(content().string(containsString(toReject.toString())));
     }
 
     private void awaitStatus(WorkflowId id, WorkflowInstanceStatus expected) {

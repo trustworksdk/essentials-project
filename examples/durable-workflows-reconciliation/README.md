@@ -171,6 +171,29 @@ anyone who can reach the port can approve an import.
 - The import's link shows its workflow status and, once the last step has run, its report: outcome, chunks applied, the
   chunks not applied and the note.
 
+### The Essentials admin console
+
+The application also serves the Essentials admin console (`spring-boot-starter-admin-api` and
+`spring-boot-starter-admin-ui`, with the durable workflows API and view from `spring-boot-starter-durable-workflows-admin`
+and `spring-boot-starter-durable-workflows-admin-ui`) at http://localhost:8080/essentials/admin; the page header links to
+it. Its **Workflows** view lists the `ReconciliationImport` instances (filter by type, version and status, running counts
+per version), and for a clicked instance shows its status, current step, steps and attempts, last error and the timeline
+of facts, effects and engine records, with the operator actions (signal, cancel, terminate, retry, resume, upgrade) and
+a shadow run. The other views show the durable queues, the event log subscriptions and the PostgreSQL statistics.
+
+The admin API authenticates nobody: it asks the application's `EssentialsAuthenticatedUser` and
+`EssentialsSecurityProvider` beans. E1 has no login, so by default the starters' no-access beans apply: the console
+loads, shows no view, and every API call is refused (401). To use it on your laptop, start with
+
+```bash
+RECONCILIATION_DEMO_ADMIN_ENABLED=true   # or -Dreconciliation.demo-admin.enabled=true
+```
+
+which activates `web/DemoAdminSecurity`: every request is the local user `local-demo-admin` holding every role
+(`essentials_admin` and the workflow reader, writer and payload reader roles), and a warning is logged at startup.
+**Never set this property anywhere but a laptop**: anyone who can reach the port could then terminate workflows, purge
+queues and release locks. A real application supplies its own two beans, backed by its own authentication.
+
 ## Tests
 
 | Test | What it proves |

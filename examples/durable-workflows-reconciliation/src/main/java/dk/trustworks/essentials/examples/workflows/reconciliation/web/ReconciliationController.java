@@ -21,6 +21,7 @@ import dk.trustworks.essentials.examples.workflows.reconciliation.Reconciliation
 import dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationImports.OpeningBalance;
 import dk.trustworks.essentials.examples.workflows.reconciliation.file.ReconciliationFileGenerator;
 import org.slf4j.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.*;
@@ -63,6 +64,15 @@ public class ReconciliationController {
     /** The counterparty refs the demo accounts are opened with, and the generated files reference */
     static List<String> demoExternalRefs() {
         return IntStream.range(0, DEMO_ACCOUNTS).mapToObj(i -> "DEMO-" + i).toList();
+    }
+
+    /**
+     * Where the Essentials admin console is mounted, for the link in the page header (its Workflows view shows the
+     * imports' workflow instances). Access to it is {@link DemoAdminSecurity}'s business.
+     */
+    @ModelAttribute("adminConsolePath")
+    public String adminConsolePath(@Value("${essentials.admin-ui.base-path:/essentials/admin}") String basePath) {
+        return basePath;
     }
 
     @GetMapping

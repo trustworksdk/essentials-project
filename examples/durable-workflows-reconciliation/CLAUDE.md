@@ -88,6 +88,14 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   `ReconciliationApplicationIT` asserts table-wide counts). Port: `server.port` is `${RECONCILIATION_HTTP_PORT:8080}`;
   `@SpringBootTest` uses a mock servlet environment, and `ReconciliationApp` nodes start with `WebApplicationType.NONE`,
   so two nodes in one JVM never bind a port.
+- The Essentials admin console (admin API and UI starters plus the two unreleased durable workflows admin starters) is
+  served at `/essentials/admin`, linked from the page header (`adminConsolePath`, from `essentials.admin-ui.base-path`).
+  Its security is `web/DemoAdminSecurity`: one local user with every role, only with
+  `reconciliation.demo-admin.enabled=true` (default false, warns at startup; laptop only). Without it the no-access
+  defaults apply and the API answers 401. The admin auto-configurations are `@ConditionalOnWebApplication`, so
+  `ReconciliationApp` nodes (`WebApplicationType.NONE`) get none of them. Tests: `ReconciliationPageIT` (property on:
+  Workflows nav entry, API lists the imports), `ReconciliationAdminConsoleSecuredIT` (off: refused),
+  `DemoAdminSecurityTest`.
 - Open accounts in bulk with `ReconciliationImports.openAccounts(List<OpeningBalance>)` (one unit of work per call).
 - `ReconciliationSteps` holds E1's domain work (parse, match, preview, apply with the drift check, escalate, view
   progress, report) with no orchestration type; the activities delegate to it, and so does the baseline below.
