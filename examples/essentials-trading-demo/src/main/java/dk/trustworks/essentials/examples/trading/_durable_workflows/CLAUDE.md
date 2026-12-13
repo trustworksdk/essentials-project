@@ -15,6 +15,7 @@ and `essentials.workflows.enabled=true`, i.e. profiles `event-log,workflows` (`a
 | `GateModes` | Runtime switch E2/BASELINE/OFF (`trading-demo.workflows.mode`) + compressed business clock (`day-close-after`, `settlement-after`) |
 | `OrderWorkflowFeed` | `EventLogInboxProcessor` on `Orders`: `OrderPlaced` starts a process on the current side, `OrderFilled` signals the side that owns the order |
 | `StepJournal` | `wfgate_steps(order_id, mode, step, at clock_timestamp())`, both sides, in the step's transaction |
+| `GateMeasurements` | Burst runner + SQL stats (throughput, step-to-step), timer lateness (probes vs waiting population, from history), view-lag trigger on `wf_instances` (measuring only) |
 | `GateFills` | Self-fill of `GATE-` orders: after commit, on a virtual thread; same hop for both sides |
 
 ## Gotchas
@@ -28,4 +29,8 @@ and `essentials.workflows.enabled=true`, i.e. profiles `event-log,workflows` (`a
 - **Pool:** the default Hikari pool (10) is exhausted with the engine and the baseline beside the demo's processors
   (`OrderWorkflowsIT` sets 40); the `compose` profile's 60 is enough.
 - Business clock compresses only the input dates; the engine's timers run on the real clock, so lateness is real time.
-- Tests: `OrderWorkflowsIT` (smoke, `-Ddemo.its`).
+- Tests: `OrderWorkflowsIT` (smoke, `-Ddemo.its`); `WorkflowPerformanceGateIT` = the gate (`-Ddemo.its -Dbenchmark.run=true`,
+  skipped by `-Dloadtest.skip=true`; sizes `-Dworkflows.gate.burst|rounds|waiting|probes`; numbers in `GATE` log lines).
+- Burst wall time includes the 1 s settlement timer: keep bursts large (5 000) or the timer, not the engine, sets the rate.
+- Timer lateness: T+2 compressed to 2 h (24x, a business day per hour) for the waiting population, so it is still
+  waiting when the probes (settlement 5 s, 50/s) fire; lateness = `TimerFired.at - TimerStarted.dueAt`.
