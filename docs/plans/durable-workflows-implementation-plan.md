@@ -458,6 +458,18 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
 **Gate: E2 meets the performance gate.** The gate's numbers are set before the run, in this document, once phase 3's
 first measurements show the order of magnitude.
 
+No transition rate or latency had been measured when phase 11 started, so the gate is relative: E2 (one workflow per
+order) against a hand-written reactor-plus-queue process that does the same steps, measured in the same trading demo
+run with equal burst counts. Set with the maintainer on 2026-12-13, before any run:
+
+| Measure | Gate |
+|---|---|
+| Throughput | E2's transitions per second at least 50 % of the baseline's steps per second |
+| Step-to-step latency | p50 at most 2× the baseline's; p99 at most 3×, gated only when both sides ran the same burst count (p99 is reported always) |
+| Timer lateness (open question 4) | p99 at most 1 s with 200 000 workflows waiting on T+2 timers |
+| Faults | the demo's fault scripts leave 0 stuck instances and 0 dead-lettered messages |
+| Instances view | lag p99 at most 2 s (re-checks G95's full-history reads and G96's snapshot interval) |
+
 ## Decisions (2026-12-11)
 
 Decided with the maintainer on 2026-12-11.
