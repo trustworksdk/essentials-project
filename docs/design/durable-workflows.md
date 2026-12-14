@@ -860,6 +860,9 @@ tests and failure behaviour side by side. This is the teaching example and the K
    `WorkflowId` simply be the business key (the proposal), or should there be a separate indexed key?
 4. **Timer precision under load.** A delayed queue message is due "at or after" its time. The expected lateness under
    load is the queue's polling interval; it needs a number before documenting.
+   **Measured 2026-12-14 (phase 11, trading demo, shard-owned queues):** with 200 000 workflows waiting on T+2 timers,
+   2 000 probe timers at 50/s fired p50 10 ms, p99 4 979 ms, max 22 s late (`TimerFired.at - TimerStarted.dueAt`). The
+   gate's 1 s p99 is not met; the cause is not yet known (see the plan's phase 11 results).
 5. **Mongo.** The design uses the event log, which is PostgreSQL only. A Mongo variant would need its own history
    store, and is not planned.
 6. **Where E1 lives — decided 2026-12-07: a new `examples/` module.** It must be excluded from the release in three

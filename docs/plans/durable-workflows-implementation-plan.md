@@ -470,6 +470,33 @@ run with equal burst counts. Set with the maintainer on 2026-12-13, before any r
 | Faults | the demo's fault scripts leave 0 stuck instances and 0 dead-lettered messages |
 | Instances view | lag p99 at most 2 s (re-checks G95's full-history reads and G96's snapshot interval) |
 
+**First run, 2026-12-13/14: the gate is not met.** Two rows fail (timer lateness, instances view lag under volume);
+the fault row was not run, because the plan says to stop at a failing row. Nothing in the engine was tuned.
+
+How it was measured: `WorkflowPerformanceGateIT` in `examples/essentials-trading-demo` (`_durable_workflows/`, its
+`CLAUDE.md`), one Spring context on the `event-log,workflows` profiles against a Testcontainers PostgreSQL 18.4 (pool of 60,
+shard-owned queues, 4 parallel consumers per side), on the devcontainer (8 cores, 15 GB). E2's activities are
+transactional stubs; the baseline is a locked state row plus one queue message per step, each message in one
+transaction. Both write one journal row per step (`wfgate_steps`, `clock_timestamp()`), which every number below is read
+from. A burst is 5 000 self-filled orders started at once from 16 threads, each running start, reserve, submit, fill,
+settlement timer (1 s), settle: six transitions on E2, six handled messages on the baseline. Two rounds per side after a
+discarded warm-up of 500, alternating who goes first. Command:
+`mvn verify -pl examples/essentials-trading-demo -Ddemo.its -Dbenchmark.run=true -Dit.test=WorkflowPerformanceGateIT -DskipUTs -Dfailsafe.failIfNoSpecifiedTests=false -Dfailsafe.forkCount=1`.
+
+| Measure | Measured | Verdict |
+|---|---|---|
+| Throughput | E2 1 220 transitions/s (1 548 and 1 007 per round) against the baseline's 1 612 steps/s (1 987 and 1 356): **0.76** | pass |
+| Step-to-step latency | start-to-reserve and reserve-to-submit gaps, 10 000 per burst, both sides at 5 000 orders per burst. p50 E2 5 696 ms against 2 849 ms: **2.00×**; p99 14 367 ms against 8 225 ms: **1.75×**. The absolute values are queueing behind a 5 000-order burst, not a quiet hop | pass (p50 at the limit) |
+| Timer lateness | 200 000 E2 workflows filled and waiting on their settlement timer, T+2 compressed to 2 hours (a business day per hour; only the input's dates are compressed, the engine's timers run on the real clock); then 2 000 probe orders at 50/s with settlement 5 s ahead. Lateness = `TimerFired.at - TimerStarted.dueAt` from each probe's history: p50 10 ms, **p99 4 979 ms**, max 22 007 ms | **fail** (gate 1 s) |
+| Faults | not run (stopped at the failing rows). `run-faults.sh` takes `EXTRA_PROFILES=event-log,workflows` and reports stuck instances and the workflow queues' dead letters after the run. The gate run itself ended with 0 dead letters on both queues and 0 failed instances | not measured |
+| Instances view | a measuring trigger on `wf_instances` records `clock_timestamp() - updated_at` per row written. During the bursts p99 1 475 ms (max 1 548); while the 200 000 population was built and the probes ran, **p99 25 091 ms** (max 97 550, 683 132 rows) | **fail** under volume (pass during the bursts) |
+
+Also seen, and not yet explained: building the 200 000 waiting workflows took 5 258 s, about 150 transitions/s against
+the 1 000-1 500 of the bursts, so the engine slows as instances and delayed messages accumulate (200 000 pending
+settlement timers plus 200 000 cancelled day-close timer messages still queued until due). That, the view lag and the
+timer lateness may share one cause; it needs a profile before anything is changed. Rounds vary by about 1.5× on both
+sides (the second round is slower), so ratios near a limit (p50 at 2.00×) are not a margin.
+
 ## Decisions (2026-12-11)
 
 Decided with the maintainer on 2026-12-11.
