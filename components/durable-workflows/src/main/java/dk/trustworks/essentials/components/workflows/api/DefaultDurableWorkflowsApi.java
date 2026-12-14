@@ -300,7 +300,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             case ShadowOutcome.Completed c -> {
                 outcome = "COMPLETED";
                 resultType = c.result() == null ? null : c.result().getClass().getName();
-                value = c.result() == null || !payloads ? null : WorkflowJson.mapper().valueToTree(c.result());
+                value = c.result() == null || !payloads ? null : WorkflowJson.toTree(c.result());
             }
             case ShadowOutcome.Failed f -> {
                 outcome = "FAILED";
@@ -414,7 +414,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
 
     private static ApiTimelineEntry entry(int position, java.time.Instant at, String kind, String event, String step, Integer attempt, String summary, Object payload) {
         return new ApiTimelineEntry(position, at, kind, event, step, attempt, summary, payload == null ? null : payload.getClass().getName(),
-                                    payload == null ? null : WorkflowJson.mapper().valueToTree(payload));
+                                    payload == null ? null : WorkflowJson.toTree(payload));
     }
 
     static List<ApiWorkflowStep> steps(List<HistoryEvent> history) {

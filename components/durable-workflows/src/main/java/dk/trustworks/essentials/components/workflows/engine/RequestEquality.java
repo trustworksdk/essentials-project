@@ -16,6 +16,10 @@
 
 package dk.trustworks.essentials.components.workflows.engine;
 
+import tools.jackson.core.exc.StreamWriteException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.Objects;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -60,7 +64,21 @@ public interface RequestEquality {
                 return recorded == reissued;
             }
             return recorded.getClass().getName().equals(reissued.getClass().getName()) &&
-                    mapper.valueToTree(recorded).equals(mapper.valueToTree(reissued));
+                    toTree(mapper, recorded).equals(toTree(mapper, reissued));
         };
+    }
+
+    /**
+     * {@code value} as a JSON tree, as {@code mapper} writes it. The fast path is {@code mapper.valueToTree(value)}. That
+     * writes into a token buffer, which refuses the {@code writeNumber(String)} of a {@code NumberType}'s serializer (an
+     * {@code Amount} in a request) with a {@link StreamWriteException}; only then is the value written as a string and
+     * read back. Without the fallback every transition that re-issued such a request failed.
+     */
+    static JsonNode toTree(ObjectMapper mapper, Object value) {
+        try {
+            return mapper.valueToTree(value);
+        } catch (StreamWriteException e) {
+            return mapper.readTree(mapper.writeValueAsString(value));
+        }
     }
 }

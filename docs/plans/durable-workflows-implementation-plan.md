@@ -41,7 +41,7 @@ then the engine, the performance gate last) and fixes the ordering problems foun
 | 9 | Admin API (three places), admin UI | yes | - |
 | 10 | Spring Boot starter, `LLM/` docs, traps, plugin support | yes | E1 runs under the starter |
 | 11 | Performance gate | yes | **E2 meets the performance gate** |
-| - | E3 (webshop) | - | After phase 10 and a separate webshop port (decision P1) |
+| - | E3 (webshop) | yes | The webshop order flow as a workflow beside the event processors, switched by `webshop-demo.order-flow`; both pass the same ITs; comparison: `docs/design/durable-workflows-e3-webshop-comparison.md` (decision P1) |
 
 Phases 1 and 2 are pure Java and can be reviewed together. From phase 3 on, each phase depends on the one before.
 
@@ -503,7 +503,7 @@ Decided with the maintainer on 2026-12-11.
 
 | # | Decision | Consequence for the plan |
 |---|---|---|
-| P1 | **E3 waits for a webshop port** (design open question 8). The webshop is ported to `main` and the event log as separate work; E3 is added after phase 10, as the Kotlin DSL's first user. | E3 is no gate of phases 0-11. Phase 0 writes only E1 and E2 |
+| P1 | **E3 waits for a webshop port** (design open question 8). The webshop is ported to `main` and the event log as separate work; E3 is added after phase 10. *Amended at E3:* E3 uses the existing Java step DSL from Kotlin, not a new Kotlin DSL (the Java DSL reads well enough from Kotlin; see the E3 comparison, "Kotlin and the Java DSL"). | E3 is no gate of phases 0-11. Phase 0 writes only E1 and E2 |
 | P2 | **The `WorkflowId` is the business key** (design open question 3). `wf_instances.business_key` is an optional column for display, unindexed. | Phase 6's table shape; no lookup API by business key |
 | P3 | **No dry-run for eagerly appending handlers** (design open question 7). The rollback-only activity refuses the append with a clear exception; an in-memory Decider dry-run is not built. | Phase 5 builds the refusal only; revisit when a user asks |
 | P4 | **Durable workflows ship only after the event log leaves preview** (D3 as written). | Work may merge to `main`, but no release entry announces the module until the event log is out of preview; until then its `NEXT_VERSION_RELEASE.md` entries stay out of the published notes |

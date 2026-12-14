@@ -17,6 +17,7 @@
 package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.foundation.json.EssentialsObjectMappers;
+import dk.trustworks.essentials.components.workflows.engine.RequestEquality;
 import tools.jackson.databind.*;
 import tools.jackson.databind.jsontype.BasicPolymorphicTypeValidator;
 
@@ -45,6 +46,15 @@ public final class WorkflowJson {
      */
     public static ObjectMapper mapper() {
         return MAPPER;
+    }
+
+    /**
+     * The JSON tree of {@code value} as {@link #mapper()} writes it: {@code mapper().valueToTree(value)}, falling back to
+     * writing a string and reading it back only when the token buffer refuses a {@code NumberType}'s
+     * {@code writeNumber(String)} (for example an {@code Amount}). See {@code RequestEquality.toTree}.
+     */
+    public static tools.jackson.databind.JsonNode toTree(Object value) {
+        return RequestEquality.toTree(MAPPER, value);
     }
 
     /**

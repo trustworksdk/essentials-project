@@ -66,6 +66,30 @@
             <artifactId>postgresql-event-log-processor</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- The durable workflow version of the order flow (fulfilment/workflow, the `workflow` profile). The engine
+             is only built with essentials.workflows.enabled=true, which that profile sets; the default run (the
+             event-processor version) has these jars on the class path and no engine. The admin starters add the
+             Workflows view to the admin console (they register nothing without the engine). -->
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>spring-boot-starter-durable-workflows</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>durable-workflows</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>spring-boot-starter-durable-workflows-admin</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>spring-boot-starter-durable-workflows-admin-ui</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- The write side of every slice here: Decider, Evolver, AggregateTypeConfiguration and the
              CommandBus adapter that binds them together. -->
         <dependency>

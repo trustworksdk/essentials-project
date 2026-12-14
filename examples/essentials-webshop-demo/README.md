@@ -87,6 +87,27 @@ Everything to the right of an arrow happens on a subscription, which is why the 
 after "place order" the payment status and the packaging list arrive a moment later, and the shop page polls rather
 than pretending otherwise.
 
+## Two versions of the order flow
+
+What happens after an order is placed - the card hold, the capture once the parcel is packed, chasing a capture
+whose answer never came - is written twice, so the two styles can be read side by side:
+
+- **Event processors** (the default): `payment/automations/`. Each policy subscribes to the events it needs, keeps
+  its own state row and acts when the row is complete; a scheduled job re-asks the gateway about unanswered captures.
+- **A durable workflow**: `fulfilment/workflow/OrderFulfilment.kt`. The same flow as one method that reads top to
+  bottom - hold, wait for the warehouse, capture, wait for the answer (re-asking when it does not come), ship - with
+  each step a call to a named activity.
+
+```bash
+mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose,workflow
+```
+
+Both use the same deciders, commands and events, so the shop page looks the same; with the `workflow` profile the
+admin console also has a *Workflows* view showing where each order is in the flow. Start each version on a fresh
+database (`--fresh`), never switch one with orders in flight. The comparison - size, what each gets for free, what
+each costs, where the processors are simpler - is in
+[`docs/design/durable-workflows-e3-webshop-comparison.md`](../../docs/design/durable-workflows-e3-webshop-comparison.md).
+
 ## Trying the unhappy paths
 
 - **Idempotency.** Press *Add product* twice with the same values from the same form, or re-send a price change
@@ -104,11 +125,12 @@ than pretending otherwise.
 ## Tests
 
 ```bash
-mvn test -pl :essentials-webshop-demo      # 30 decider tests, no Docker, ~0.3s
-mvn verify -pl :essentials-webshop-demo    # + 3 integration tests over the whole flow (Docker)
+mvn test -pl :essentials-webshop-demo      # 30 decider tests + 9 workflow shadow runs, no Docker, a few seconds
+mvn verify -pl :essentials-webshop-demo    # + the integration tests over the whole flow, on both versions (Docker)
 ```
 
-`WebshopFlowIT` walks the full path — catalogue, basket, checkout, placement, the automatic hold, packaging,
+`WebshopFlowIT` and `WebshopWorkflowFlowIT` run the same scenarios (`AbstractWebshopFlowIT`) on the two versions of
+the order flow; `OrderFulfilmentShadowTest` runs every path of the workflow without a database. The scenarios walk the full path — catalogue, basket, checkout, placement, the automatic hold, packaging,
 dispatch — and waits on each read model rather than asserting straight after the command, because asserting a
 projection synchronously is asserting a race.
 
