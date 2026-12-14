@@ -497,6 +497,25 @@ settlement timers plus 200 000 cancelled day-close timer messages still queued u
 timer lateness may share one cause; it needs a profile before anything is changed. Rounds vary by about 1.5× on both
 sides (the second round is slower), so ratios near a limit (p50 at 2.00×) are not a margin.
 
+**Volume profile, partial (2026-12-14; maintainer: profile first, no engine change).** `WorkflowVolumeProfileIT`
+(`-Dbenchmark.run=true`) builds the waiting population in stages (25k, 50k, 100k). Each stage logs its rate,
+pg_stat_statements' top statements with generic plans, sampled wait events, pool waits, table sizes, the engine queue's
+ready and delayed messages and the view lag. Only stage 0 completed before the machine was shut down:
+
+| Stage | Rate | Pool | Wait events (active backends per sample) | Engine queue | View lag |
+|---|---|---|---|---|---|
+| 0: 25 000 waiting | 206 orders/s, 824 transitions/s (start, reserve, submit, fill); the starts returned after 13.7 s, the work drained after 121 s | no waits for a connection; 18 of 60 active on average | CPU 4.38, LWLock:WALWrite 0.61, IO:WalSync 0.28, Client:ClientRead 0.24 | 0 ready, 50 000 delayed (25k settlement and 25k cancelled day-close timers) | p50 49 ms, p99 7 686 ms |
+
+So far: at 25k the rate is already below the bursts' 1 000-1 500/s, and the view lag p99 is above the 2 s gate. The
+pool is not the limit. The database is mostly on CPU with some WAL flush wait. pg_stat_statements' top statements were
+not captured: the stage's table-size query failed (fixed in a0184faec).
+
+**Resume here:** run `WorkflowVolumeProfileIT` to completion. That means stages 25k/50k/100k with top statements and
+plans, and lateness at 100k. Build with `-pl examples/essentials-trading-demo -am`, because `~/.m2` predates the merges.
+It compiles the engine with E3's merge (545280f41). Then run the fault row with
+`EXTRA_PROFILES=event-log,workflows ./run-faults.sh F-1` to `F-5`. Then write the cause, the proposed fixes and where
+each would live here.
+
 ## Decisions (2026-12-11)
 
 Decided with the maintainer on 2026-12-11.
