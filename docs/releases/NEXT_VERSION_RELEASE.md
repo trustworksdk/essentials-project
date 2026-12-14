@@ -25,6 +25,7 @@ remove it, instead of keeping it because nobody can tell._
 - Aggregate snapshots: `DelayedAddAndDeleteAggregateSnapshotDelegate` no longer runs blocking database work on the JDK common pool, and logs its failures (§3).
 - `immutable-jackson3`: a property declared as an interface or abstract class (e.g. a sealed interface with `@JsonTypeInfo`) deserializes instead of failing in Objenesis (§3).
 - Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
+- Examples: a new Kotlin webshop demo on the new event store engine, `essentials-webshop-demo` (§5).
 
 ---
 
@@ -759,6 +760,16 @@ Not published; listed because they are the reference for how to use the framewor
   (`event-log` profile). *Fail - retrying* makes the orders view throw on every newly placed order, so the engine parks
   those orders and retries them by itself until the fault is switched off; *Fail - terminal* throws
   `ParkEventException`, so they stay parked until an operator retries or discards them in the admin console (§2.12).
+
+- **New example: `essentials-webshop-demo`, a Kotlin webshop on the new event store engine.** Three bounded contexts
+  (`sales`, `shipping`, `payment`) written as `kotlin-eventsourcing` deciders, with JPA read models, a payment
+  automation that holds and captures funds through a simulated card gateway (webhook into an `Inbox`, reconciliation
+  of unanswered captures), a Kafka publication of shipped orders, a browser shop page and the admin console. It runs
+  on the event log (`spring-boot-starter-postgresql-event-log`, `essentials.event-log.enabled: true`): its views
+  extend `EventLogViewProcessor` and its automations and publisher `EventLogInboxProcessor`, and the deciders bind to
+  `EventLogEventStore` through `DeciderAndAggregateTypeConfigurator` unchanged. It is the only example that uses
+  `kotlin-eventsourcing`. Start it with `mvn spring-boot:run -pl :essentials-webshop-demo
+  -Dspring-boot.run.profiles=compose` (Docker); `WebshopFlowIT` runs the whole flow against Testcontainers.
 
 ---
 

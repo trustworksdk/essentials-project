@@ -235,6 +235,7 @@
         <module>examples/essentials-performance-lab</module>
         <module>examples/essentials-spring-examples</module>
         <module>examples/durable-workflows-reconciliation</module>
+        <module>examples/essentials-webshop-demo</module>
     </modules>
 
 
@@ -918,6 +919,7 @@
                                 <artifact>postgresql-inbox-outbox</artifact>
                                 <artifact>mongodb-inbox-outbox</artifact>
                                 <artifact>durable-workflows-reconciliation</artifact>
+                                <artifact>essentials-webshop-demo</artifact>
                             </excludeArtifacts>
                         </configuration>
                     </plugin>
