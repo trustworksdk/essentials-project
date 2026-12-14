@@ -60,7 +60,16 @@ public interface RequestEquality {
                 return recorded == reissued;
             }
             return recorded.getClass().getName().equals(reissued.getClass().getName()) &&
-                    mapper.valueToTree(recorded).equals(mapper.valueToTree(reissued));
+                    toTree(mapper, recorded).equals(toTree(mapper, reissued));
         };
+    }
+
+    /**
+     * {@code value} written by {@code mapper} and read back as a tree. Not {@code mapper.valueToTree(value)}: that
+     * writes into a token buffer, which refuses the {@code writeNumber(String)} of a {@code NumberType}'s serializer
+     * (an {@code Amount} in a request), and every transition that re-issued such a request failed.
+     */
+    static tools.jackson.databind.JsonNode toTree(tools.jackson.databind.ObjectMapper mapper, Object value) {
+        return mapper.readTree(mapper.writeValueAsString(value));
     }
 }
