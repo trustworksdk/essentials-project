@@ -62,12 +62,10 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   `JSONEventSerializer`. `CharSequenceType` needs none.
 - **Async capture, webhook, idempotency, reconciliation: `docs/payment-async-capture.md`.** Read it before
   touching `payment` — it carries the reasoning for the five rules below and the failure cases they exist for.
-- **A new automation must not act on history — not enforced on the event log.** On the classic engine both
-  payment policies overrode `isStartSubscriptionFromLatestEvent() = true`: the default (start of stream) replayed
-  history on first run and charged nine already-shipped orders. `EventLogInboxProcessor` has no `startFrom()` hook
-  and always reads from the beginning. Harmless today — the event log starts with empty `el_*` tables, so the
-  policies exist from the first event — but adding a payment policy to a database with orders in it would replay
-  them. Framework gap, reported; don't work around it in the demo.
+- **A new automation must not act on history.** Both payment policies override `startFrom()` to
+  `StartFrom.head()`, as they overrode `isStartSubscriptionFromLatestEvent() = true` on the classic engine: the
+  default (start of stream) replayed history on first run and charged nine already-shipped orders. Only a *new*
+  subscription starts at the head; an existing progress row keeps its position. Projections keep the default.
 - **Authorize at placement, capture at packing.** Dispatch gates on `paymentSettled`, so a settlement refused
   after packing blocks the parcel instead of needing an un-shipment.
 - **The idempotency key is derived (`IdempotencyKey.forOrderCapture`), and the request is recorded as an event

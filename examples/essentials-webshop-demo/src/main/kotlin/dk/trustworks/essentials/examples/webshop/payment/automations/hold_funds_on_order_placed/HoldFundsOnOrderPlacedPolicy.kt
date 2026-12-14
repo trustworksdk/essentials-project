@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.examples.webshop.payment.automations.hold_funds_on_order_placed
 
+import dk.trustworks.essentials.components.eventlog.StartFrom
 import dk.trustworks.essentials.components.eventlog.processor.EventLogInboxProcessor
 import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorDependencies
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreUnitOfWorkFactory
@@ -83,6 +84,13 @@ class HoldFundsOnOrderPlacedPolicy(
     }
 
     // No start-from-latest here: see "A new automation must not act on history" in CaptureFundsWhenPackagedPolicy.
+
+    /**
+     * A new subscription starts at the head, never at the beginning: on a database that already holds orders, a
+     * replay would place holds on the cards of orders placed long ago. An existing progress row keeps its position.
+     * See `CaptureFundsWhenPackagedPolicy.startFrom` and the module's CLAUDE.md.
+     */
+    override fun startFrom(): StartFrom = StartFrom.head()
 
     @MessageHandler
     fun on(e: CheckOutRequested, message: OrderedMessage) =
