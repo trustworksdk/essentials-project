@@ -16,6 +16,10 @@
 
 package dk.trustworks.essentials.components.workflows.engine;
 
+import tools.jackson.core.exc.StreamWriteException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.Objects;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -65,11 +69,16 @@ public interface RequestEquality {
     }
 
     /**
-     * {@code value} written by {@code mapper} and read back as a tree. Not {@code mapper.valueToTree(value)}: that
-     * writes into a token buffer, which refuses the {@code writeNumber(String)} of a {@code NumberType}'s serializer
-     * (an {@code Amount} in a request), and every transition that re-issued such a request failed.
+     * {@code value} as a JSON tree, as {@code mapper} writes it. The fast path is {@code mapper.valueToTree(value)}. That
+     * writes into a token buffer, which refuses the {@code writeNumber(String)} of a {@code NumberType}'s serializer (an
+     * {@code Amount} in a request) with a {@link StreamWriteException}; only then is the value written as a string and
+     * read back. Without the fallback every transition that re-issued such a request failed.
      */
-    static tools.jackson.databind.JsonNode toTree(tools.jackson.databind.ObjectMapper mapper, Object value) {
-        return mapper.readTree(mapper.writeValueAsString(value));
+    static JsonNode toTree(ObjectMapper mapper, Object value) {
+        try {
+            return mapper.valueToTree(value);
+        } catch (StreamWriteException e) {
+            return mapper.readTree(mapper.writeValueAsString(value));
+        }
     }
 }

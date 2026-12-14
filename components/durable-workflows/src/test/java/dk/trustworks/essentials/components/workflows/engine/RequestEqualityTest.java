@@ -49,4 +49,18 @@ class RequestEqualityTest {
         assertThat(WorkflowJson.toTree(new Capture("o-1", Amount.of("1999.50"))).get("amount").decimalValue())
                 .isEqualByComparingTo("1999.50");
     }
+
+    /** A request without a NumberType never leaves the fast path: this mapper fails the test if it is asked for a string. */
+    @Test
+    void a_plain_request_is_compared_without_writing_a_string() {
+        var noStrings = new tools.jackson.databind.ObjectMapper() {
+            @Override
+            public String writeValueAsString(Object value) {
+                throw new AssertionError("slow path taken for " + value);
+            }
+        };
+        record Plain(String orderId, long quantity) {
+        }
+        assertThat(RequestEquality.json(noStrings).equal(new Plain("o-1", 2), new Plain("o-1", 2))).isTrue();
+    }
 }

@@ -49,9 +49,9 @@ public final class WorkflowJson {
     }
 
     /**
-     * The JSON tree of {@code value} as {@link #mapper()} writes it. Never {@code mapper().valueToTree(value)}: that
-     * writes into a token buffer, which refuses the {@code writeNumber(String)} a {@code NumberType}'s serializer (for
-     * example {@code Amount}) uses, so a payload holding one could not be turned into a tree at all.
+     * The JSON tree of {@code value} as {@link #mapper()} writes it: {@code mapper().valueToTree(value)}, falling back to
+     * writing a string and reading it back only when the token buffer refuses a {@code NumberType}'s
+     * {@code writeNumber(String)} (for example an {@code Amount}). See {@code RequestEquality.toTree}.
      */
     public static tools.jackson.databind.JsonNode toTree(Object value) {
         return RequestEquality.toTree(MAPPER, value);

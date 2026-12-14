@@ -216,8 +216,10 @@ the workflow.
   API's timeline turned payloads into JSON trees with `valueToTree`, which refuses the `writeNumber(String)` that
   the `NumberType` serializer (`Amount`) writes. So every transition that re-issued an open step holding an `Amount`
   (a signal arriving while the gateway call ran) failed, and the order never moved again; the admin console's
-  instance page answered 500. Both now write the payload and read it back (`WorkflowJson.toTree`); the persisted JSON
-  is unchanged. `RequestEqualityTest` fails without the fix. E1 and E2 never put a `NumberType` in a request.
+  instance page answered 500. Both keep `valueToTree` as the fast path and, only when it throws the token buffer's
+  `StreamWriteException`, write the payload as a string and read it back (`WorkflowJson.toTree`); the persisted JSON
+  is unchanged. The root cause is outside the engine: the `NumberType` serializer in `types-jackson3` cannot be
+  turned into a tree with `valueToTree` at all, a separate fix for `main`. `RequestEqualityTest` fails without the fix. E1 and E2 never put a `NumberType` in a request.
 - **Activities are created while the context starts.** The starter's registry instantiates every activity bean before
   the web server has a port, and anything it injects is created then too. The simulated gateway reads
   `local.server.port` when it is created, so it would call the webhook on port 0. The activities take the gateway

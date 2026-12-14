@@ -75,8 +75,10 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   regenerate or edit one (sole exception: `WorkflowStarted.json` gained `businessKey` in phase 6 while the module was unreleased, G66), never rename a record, component or nested type (the record class names are the persisted
   event types). A new record gets a new document: run the test once with `-Dworkflow.golden.write=true`, which writes
   only missing documents.
-- Never `mapper.valueToTree(payload)` on a history payload: it refuses the `writeNumber(String)` of a `NumberType`
-  (`Amount`). Use `WorkflowJson.toTree` (write, then read back); found by E3, test `RequestEqualityTest`.
+- Never bare `mapper.valueToTree(payload)` on a history payload: the token buffer refuses a `NumberType`'s
+  `writeNumber(String)` (`Amount`) with `StreamWriteException`. Use `WorkflowJson.toTree` / `RequestEquality.toTree`
+  (`valueToTree` fast path, string round trip only on that exception); found by E3, test `RequestEqualityTest`.
+  Root cause in `types-jackson3`'s `NumberTypeJsonSerializer`, a separate fix.
 - `WorkflowJson.mapper()` serializes the history (class names for `Object` payloads, G28); the persistent engine compares
   requests with `RequestEquality.json` (G4), and so does a live shadow (`fromHistory`, G114); only a shadow from an input
   (`ShadowRun.of`) keeps `typeNameAndEquals()`.
