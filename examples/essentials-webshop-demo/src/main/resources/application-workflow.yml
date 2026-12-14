@@ -1,0 +1,16 @@
+# The order flow after placement (hold, capture, re-asking an unanswered capture) as the durable workflow
+# OrderFulfilment instead of the event processors. Same deciders, same events, same views; see the README,
+# "Two versions of the order flow".
+#
+#   mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose,workflow
+webshop-demo:
+  order-flow: workflow
+
+essentials:
+  workflows:
+    enabled: true
+    activity-tokens:
+      # Signed activity tokens protect an asynchronous activity completed by another system. Every activity here
+      # completes in-process, so no token ever leaves the application; a production deployment that adds an
+      # asynchronous activity sets a key (essentials.workflows.activity-tokens.keys) instead.
+      enabled: false
