@@ -510,11 +510,58 @@ So far: at 25k the rate is already below the bursts' 1 000-1 500/s, and the view
 pool is not the limit. The database is mostly on CPU with some WAL flush wait. pg_stat_statements' top statements were
 not captured: the stage's table-size query failed (fixed in a0184faec).
 
-**Resume here:** run `WorkflowVolumeProfileIT` to completion. That means stages 25k/50k/100k with top statements and
-plans, and lateness at 100k. Build with `-pl examples/essentials-trading-demo -am`, because `~/.m2` predates the merges.
-It compiles the engine with E3's merge (545280f41). Then run the fault row with
-`EXTRA_PROFILES=event-log,workflows ./run-faults.sh F-1` to `F-5`. Then write the cause, the proposed fixes and where
-each would live here.
+**Volume profile, complete (2026-12-15).** Two runs of `WorkflowVolumeProfileIT`, stages 25k/50k/100k, then 1 000
+timer probes with 100 000 workflows waiting. The second run differs only in
+`-Dessentials.durable-queues.queue-metrics-enabled=false`.
+
+| Run | Stage 0 (25k) | Stage 1 (50k) | Stage 2 (100k) | Timer lateness at 100k | Whole test |
+|---|---|---|---|---|---|
+| Default (queue metrics on) | 963 tr/s | 445 tr/s | 259 tr/s | p50 296 ms, p99 21 275 ms | 1 141 s |
+| Queue metrics off | 3 109 tr/s | 3 668 tr/s | 3 664 tr/s | p50 1.9 ms, p99 14 861 ms | 146 s |
+
+**Cause 1: the slowdown under volume (confirmed).** Foundation's `DurableQueuesMicrometerInterceptor` calls
+`getQueuedMessageCountsFor` after every `QueueMessage`, `QueueMessages`, dead-lettering and delete, to refresh its gauge.
+On the shard-owned queues that is `ShardOwnedStorage.unorderedDepth()`: a `count(*)` over every row the queue holds,
+delayed rows included. So each enqueue costs time in proportion to the queue's size, and the whole population costs its
+square. Measured: 4.0 ms per call with 50 000 delayed rows, 12.8 ms at 100 000, 31.2 ms at 200 000; at stage 2 that one
+statement took 6 240 s of database time in 773 s of wall clock, over 90% of the database's work, which is the CPU in the
+wait events. The interceptor is on by default whenever a `MeterRegistry` exists
+(`essentials.durable-queues.queue-metrics-enabled`, default `true`), so this hits every application with Actuator and
+deep queues, not only workflows. With it off the rate is flat across stages, the pool stays at about 12 of 60, and view
+lag during the probes is p99 40 ms.
+
+- *Fix, on `main` in its own branch:* read the gauges when they are scraped (a `Gauge` over a supplier, cached for a
+  short interval so concurrent scrapes share one read), never on the enqueue path. The counters (processed, handled,
+  retried, dead-lettered) stay per operation. Release note: behaviour change for anyone reading the gauge right after
+  an enqueue. Re-run cost: this profile (about 3 minutes once fixed) plus the gate (about 1.5 hours with the 200k
+  population, likely much less once fixed).
+
+**Cause 2: timer lateness tail (inferred from the code, not yet confirmed).** p50 is 2 ms, so a timer is normally
+delivered on time; the p99 of 15 s comes from a path that waits for a backed-off sweep. In `ShardOwner` a newly
+enqueued delayed row is invisible to the cursor read and becomes a pending hole. `chaseHoles` re-reads at most
+`maxHolesPerChase` (8) holes per chase, with a visibility filter (the `seq = ANY($3)` statement: 47 387 calls, 0 rows),
+and abandons a hole after `holeExpiry` (10 s). `nextVisibleAtNanos`, the only other trigger, is refreshed in
+`sweepFromHead` alone, and the sweep backs off to `maxSweepInterval` (30 s) on a quiet shard. With 250 probes pending
+across 16 shards a shard holds more than 8 delayed holes, the rest expire, and their timers wait for the next sweep.
+
+- *Confirm first:* log `holesAbandoned` and `headSweeps` per shard during the probe phase (the metrics exist in
+  `ShardOwnerMetrics`); cause 2 holds if abandoned holes match the late probes.
+- *Fix, on `main` in its own branch, in `postgresql-queue-shard-owned`:* when a cursor read books new holes, refresh
+  `nextVisibleAtNanos` from `millisUntilNextVisible` (one index-only statement, only on reads that booked a hole), so a
+  delayed row's due time is known without a sweep. The same in `OrderedShardOwner`. Lowering `maxSweepInterval` would
+  hide it at a constant cost on every quiet shard, so it is not proposed.
+
+The view lag row: at 100k it passed in both runs while probes ran (p99 74 ms and 40 ms). During the population build
+p99 reached 5-11 s, because 25 000-50 000 orders were started at once; that is queueing behind the build, not lag at
+rest. The gate row measured it during the build, which is why it failed with 25 s; it needs re-reading after cause 1
+is fixed.
+
+Profile harness gap: `EXPLAIN (GENERIC_PLAN)` through `JdbcTemplate` fails ("bind message supplies 0 parameters"), so
+no plans were captured. It needs a simple-protocol connection. Not needed for the causes above.
+
+**Resume here:** the maintainer decides on the two fixes. Then fix cause 1 on a branch from `origin/main`, confirm
+cause 2 and fix it, merge `origin/main` into this branch, re-run the profile and the gate. Then run the fault row with
+`EXTRA_PROFILES=event-log,workflows ./run-faults.sh F-1` to `F-5`. Logs: `/home/vscode/durable-workflows-handoff/phase11-profile/profile3.log` and `profile4-nometrics.log`.
 
 ## Decisions (2026-12-11)
 
