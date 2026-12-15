@@ -160,6 +160,46 @@ public final class WorkflowSnapshots {
     record Row(int format, int size, String view, String state) {
     }
 
+    /**
+     * An instance's locked {@value DurableWorkflowsSchemaContributor#INSTANCE_HEADS_TABLE} row
+     *
+     * @param generation the current generation
+     * @param snapshot   the snapshot row of that generation, if any
+     */
+    record LockedHead(int generation, Optional<Row> snapshot) {
+    }
+
+    /**
+     * Locks the instance's {@value DurableWorkflowsSchemaContributor#INSTANCE_HEADS_TABLE} row ({@code FOR UPDATE OF}
+     * the head row only, as a lock of that row alone would) and reads the snapshot row of its generation in the same
+     * statement: one round trip instead of two on every transition (phase 11).
+     * <p>
+     * Under READ COMMITTED a statement that waited for the head row re-reads only the locked row; the snapshot row it
+     * returns can then be older than one the lock holder just wrote, or belong to the generation the holder closed.
+     * Both are safe for a cache: an older snapshot still covers a prefix of this append-only history (its tail is just
+     * longer), and a row of another generation is dropped here, so the full history is folded instead.
+     *
+     * @return empty when the instance has no head row
+     */
+    static Optional<LockedHead> lockHeadWithSnapshot(Handle handle, WorkflowName type, WorkflowId id) {
+        return handle.createQuery("SELECT h.generation, s.generation AS snapshot_generation, s.format, s.history_size, s.view::text AS view, s.state::text AS state" +
+                                          " FROM " + DurableWorkflowsSchemaContributor.INSTANCE_HEADS_TABLE + " h" +
+                                          " LEFT JOIN " + DurableWorkflowsSchemaContributor.SNAPSHOTS_TABLE + " s" +
+                                          " ON s.type_name = h.type_name AND s.workflow_id = h.workflow_id AND s.generation = h.generation" +
+                                          " WHERE h.type_name = :type AND h.workflow_id = :id FOR UPDATE OF h")
+                     .bind("type", type.toString())
+                     .bind("id", id.toString())
+                     .map((rs, ctx) -> {
+                         var generation = rs.getInt("generation");
+                         var snapshotGeneration = rs.getObject("snapshot_generation", Integer.class);
+                         var snapshot = snapshotGeneration != null && snapshotGeneration == generation
+                                        ? Optional.of(new Row(rs.getInt("format"), rs.getInt("history_size"), rs.getString("view"), rs.getString("state")))
+                                        : Optional.<Row>empty();
+                         return new LockedHead(generation, snapshot);
+                     })
+                     .findOne();
+    }
+
     static Optional<Row> load(Handle handle, WorkflowName type, WorkflowId id, int generation) {
         return handle.createQuery("SELECT format, history_size, view::text AS view, state::text AS state FROM " + DurableWorkflowsSchemaContributor.SNAPSHOTS_TABLE +
                                           " WHERE type_name = :type AND workflow_id = :id AND generation = :generation")

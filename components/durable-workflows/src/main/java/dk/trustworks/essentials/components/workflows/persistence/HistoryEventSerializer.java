@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.pe
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.serializer.json.*;
 import dk.trustworks.essentials.components.foundation.json.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.EventName;
 import tools.jackson.databind.ObjectMapper;
 
 import static dk.trustworks.essentials.shared.Exceptions.rethrowIfCriticalError;
@@ -92,8 +93,27 @@ public final class HistoryEventSerializer extends Jackson3JSONSerializer impleme
         if (appended.isPresent() && type.isInstance(appended.get())) {
             return type.cast(appended.get());
         }
+        return read(name, type, event.getJson());
+    }
+
+    /**
+     * @return the history record stored as {@code json} under event name {@code name}; how the instances view reads a
+     * delivered event's payload, which the event log hands over as JSON because history records are stored by name
+     * @throws IllegalStateException when {@code name} is not a history record's event name
+     */
+    static HistoryEvent deserialize(EventName name, String json) {
+        requireNonNull(name, "No name provided");
+        requireNonNull(json, "No json provided");
         try {
-            return WorkflowJson.mapper().readValue(event.getJson(), type);
+            return read(name, HistoryEventNames.typeOf(name), json);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException(e.getMessage(), e);
+        }
+    }
+
+    private static HistoryEvent read(EventName name, Class<? extends HistoryEvent> type, String json) {
+        try {
+            return WorkflowJson.mapper().readValue(json, type);
         } catch (Throwable e) {
             rethrowIfCriticalError(e);
             throw new JSONDeserializationException(msg("Failed to deserialize workflow history record '{}'", name), e);

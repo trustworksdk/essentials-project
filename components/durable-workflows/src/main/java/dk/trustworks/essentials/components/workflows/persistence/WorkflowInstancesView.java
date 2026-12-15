@@ -21,7 +21,7 @@ import dk.trustworks.essentials.components.eventlog.processor.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.foundation.Lifecycle;
 import dk.trustworks.essentials.components.workflows.*;
-import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import dk.trustworks.essentials.components.workflows.engine.*;
 import org.slf4j.*;
 
 import java.sql.*;
@@ -38,9 +38,11 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * and exactly once, because every page runs in a unit of work of the engine's factory
  * ({@link UnitOfWorkPageTransactions}) that writes the rows and moves the resume point together.
  * <p>
- * For each instance a page touches, the view loads the instance's history up to the newest event of it in the page
- * (never past it, so a row is never ahead of the history it was built from) and writes the {@link WorkflowStatus}
- * derived by {@link HistoryView#toStatus}, the derivation {@code status(...)} uses too. A row is only replaced by a
+ * For each instance a page touches, the view builds the instance's {@link HistoryView} up to the newest event of it in
+ * the page (never past it, so a row is never ahead of the history it was built from) and writes the
+ * {@link WorkflowStatus} derived by {@link HistoryView#toStatus}, the derivation {@code status(...)} uses too. The view is
+ * folded from the page's own events onto a cached one where it can and read from the history otherwise
+ * ({@link InstanceViewFold}); all rows of a page go in one batched upsert. A row is only replaced by a
  * row of the same or a newer generation built from at least as many history entries.
  * <p>
  * Started and stopped by {@link EventLogDurableWorkflows}; disable it with
@@ -56,6 +58,7 @@ public final class WorkflowInstancesView implements Lifecycle {
     private final EventLogHistoryStore                             historyStore;
     private final PageTransactionSource                            transactions;
     private final Map<WorkflowName, ViewProjection>                projections = new ConcurrentHashMap<>();
+    private final Map<WorkflowName, InstanceViewFold>              folds       = new ConcurrentHashMap<>();
     private volatile boolean                                       started;
 
     /**
@@ -84,11 +87,27 @@ public final class WorkflowInstancesView implements Lifecycle {
     private ViewProjection projection(WorkflowName name) {
         return ViewProjection.builder(SUBSCRIBER, EventLogHistoryStore.aggregateType(name).toString())
                              .consistency(ConsistencyMode.CONTIGUOUS)
+                             .errors(pageSettings(eventLog.settings()))
                              .transactions(transactions)
                              // The page connection, not context.handle(): only UnitOfWorkPageTransactions binds a JDBI handle, and the
                              // Spring starter's page source (SpringPageTransactions) binds none
                              .onPage((events, context) -> applyPage(name, events, context.connection()))
                              .build(eventLog, WorkflowJson.eventSerializer());
+    }
+
+    /**
+     * The event log's error settings with pages of a whole catch-up read: when the view falls more than an inbox behind,
+     * the subscription detaches and catches up in reads of {@link EventLogSettings#catchUpPageSize()} events, and pages of
+     * the engine-wide {@link EventLogSettings#pageSize()} would apply each read in several transactions. A page's fixed
+     * cost (its transaction, the resume point, one batched upsert) then caps how fast the view catches up, below the rate
+     * the engine writes histories at under a burst of starts, so the lag grew for as long as the burst lasted (phase 11
+     * gate: ~3 s after 200 000 starts). Attached and keeping up, pages stay as small as the batches the reader hands over.
+     */
+    static ErrorSettings pageSettings(EventLogSettings settings) {
+        var defaults = ErrorSettings.defaults(settings);
+        var pageSize = Math.min(Math.max(defaults.pageSize(), settings.catchUpPageSize()), ErrorSettings.MAX_PAGE_SIZE);
+        return new ErrorSettings(defaults.retryAttempts(), defaults.backoffStart(), defaults.backoffMax(), pageSize,
+                                 defaults.parkedRetryInitial(), defaults.parkedRetryMax());
     }
 
     @Override
@@ -133,6 +152,7 @@ public final class WorkflowInstancesView implements Lifecycle {
                         delete.executeUpdate();
                     }
                 });
+                foldOf(entry.getKey()).clear();
             } catch (SQLException e) {
                 throw new IllegalStateException("Rebuilding the workflow instances view for " + typeName + " failed", e);
             }
@@ -147,56 +167,89 @@ public final class WorkflowInstancesView implements Lifecycle {
 
     // ------------------------------------------------------------------------------------------------ page
 
+    private static final String UPSERT = "INSERT INTO " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE +
+                                         " (type_name, workflow_id, version, generation, status, current_step, attempt, last_error, next_timer," +
+                                         " started_at, updated_at, business_key, history_size)" +
+                                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" +
+                                         " ON CONFLICT (type_name, workflow_id) DO UPDATE SET" +
+                                         " version = EXCLUDED.version, generation = EXCLUDED.generation, status = EXCLUDED.status," +
+                                         " current_step = EXCLUDED.current_step, attempt = EXCLUDED.attempt, last_error = EXCLUDED.last_error," +
+                                         " next_timer = EXCLUDED.next_timer, started_at = EXCLUDED.started_at, updated_at = EXCLUDED.updated_at," +
+                                         " business_key = COALESCE(EXCLUDED.business_key, " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".business_key)," +
+                                         " history_size = EXCLUDED.history_size" +
+                                         " WHERE " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".generation < EXCLUDED.generation" +
+                                         " OR (" + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".generation = EXCLUDED.generation" +
+                                         " AND " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".history_size <= EXCLUDED.history_size)";
+
+    /**
+     * One page in O(1) round trips for the streams whose views are cached (phase 11, Q1.1): the {@link InstanceViewFold}
+     * folds the page's events onto the cached views and reads a stream's history only when it cannot, then every row is
+     * written by one batched upsert. The rows are written in the order the streams first appear in the page, as before.
+     */
     private void applyPage(WorkflowName name, List<DeliveredEvent> events, Connection connection) throws SQLException {
-        var upTo = new LinkedHashMap<String, Long>();
+        var pageEvents = new ArrayList<InstanceViewFold.PageEvent>(events.size());
         for (var event : events) {
-            upTo.merge(event.aggregateId().toString(), event.eventOrder().longValue(), Math::max);
+            pageEvents.add(new InstanceViewFold.PageEvent(event.aggregateId().toString(), event.eventOrder().longValue(), historyEvent(event)));
         }
-        for (var entry : upTo.entrySet()) {
-            apply(name, entry.getKey(), entry.getValue(), connection);
+        var folded = foldOf(name).fold(pageEvents, (streamId, upToEventOrder) -> historyStore.load(name, streamId, upToEventOrder));
+        try (var upsert = connection.prepareStatement(UPSERT)) {
+            // the workflow ids in the current batch: two generations of one instance in a page (a continueAsNew) go in two
+            // batches, so a driver that rewrites a batch into one multi-row INSERT (pgjdbc's reWriteBatchedInserts) never
+            // makes ON CONFLICT DO UPDATE touch one row twice
+            var batched = new HashSet<WorkflowId>();
+            for (var entry : folded) {
+                var stream = Stream.parse(entry.streamId());
+                var status = entry.view().toStatus(stream.id(), stream.generation());
+                if (status.isEmpty()) {
+                    log.debug("Workflow {}/{} has no WorkflowStarted up to history size {}; no instances row written", name, entry.streamId(), entry.view().size());
+                    continue;
+                }
+                if (!batched.add(status.get().id())) {
+                    upsert.executeBatch();
+                    batched.clear();
+                    batched.add(status.get().id());
+                }
+                bind(upsert, name, status.get(), entry.view().size());
+                upsert.addBatch();
+            }
+            if (!batched.isEmpty()) {
+                upsert.executeBatch();
+            }
         }
     }
 
-    private void apply(WorkflowName name, String streamId, long upToEventOrder, Connection connection) throws SQLException {
-        var stream = Stream.parse(streamId);
-        var history = historyStore.load(name, streamId, upToEventOrder);
-        var status = HistoryView.of(history).toStatus(stream.id(), stream.generation());
-        if (status.isEmpty()) {
-            log.debug("Workflow {}/{} has no WorkflowStarted up to event order {}; no instances row written", name, streamId, upToEventOrder);
-            return;
+    /** A delivered event's history record: the event log hands a payload stored under an event name over as its JSON */
+    private static HistoryEvent historyEvent(DeliveredEvent event) {
+        if (event.payload() instanceof HistoryEvent record) {
+            return record;
         }
-        upsert(connection, name, status.get(), history.size());
+        var name = event.eventType().getEventName()
+                        .orElseThrow(() -> new IllegalStateException("Event " + event.eventId() + " of " + event.aggregateType() + "/" + event.aggregateId() +
+                                                                     " is not a workflow history record"));
+        if (!(event.payload() instanceof String json)) {
+            throw new IllegalStateException("Event " + event.eventId() + " of " + event.aggregateType() + "/" + event.aggregateId() + " has no JSON payload");
+        }
+        return HistoryEventSerializer.deserialize(name, json);
     }
 
-    private static void upsert(Connection connection, WorkflowName name, WorkflowStatus status, int historySize) throws SQLException {
-        try (var upsert = connection.prepareStatement("INSERT INTO " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE +
-                                    " (type_name, workflow_id, version, generation, status, current_step, attempt, last_error, next_timer," +
-                                    " started_at, updated_at, business_key, history_size)" +
-                                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" +
-                                    " ON CONFLICT (type_name, workflow_id) DO UPDATE SET" +
-                                    " version = EXCLUDED.version, generation = EXCLUDED.generation, status = EXCLUDED.status," +
-                                    " current_step = EXCLUDED.current_step, attempt = EXCLUDED.attempt, last_error = EXCLUDED.last_error," +
-                                    " next_timer = EXCLUDED.next_timer, started_at = EXCLUDED.started_at, updated_at = EXCLUDED.updated_at," +
-                                    " business_key = COALESCE(EXCLUDED.business_key, " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".business_key)," +
-                                    " history_size = EXCLUDED.history_size" +
-                                    " WHERE " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".generation < EXCLUDED.generation" +
-                                    " OR (" + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".generation = EXCLUDED.generation" +
-                                    " AND " + DurableWorkflowsSchemaContributor.INSTANCES_TABLE + ".history_size <= EXCLUDED.history_size)")) {
-            upsert.setString(1, name.toString());
-            upsert.setString(2, status.id().toString());
-            upsert.setInt(3, status.type().version());
-            upsert.setInt(4, status.generation());
-            upsert.setString(5, status.status().name());
-            upsert.setString(6, status.currentStep() == null ? null : status.currentStep().toString());
-            upsert.setInt(7, status.attempt());
-            upsert.setString(8, status.lastError());
-            upsert.setObject(9, utc(status.nextTimer()), Types.TIMESTAMP_WITH_TIMEZONE);
-            upsert.setObject(10, utc(status.startedAt()), Types.TIMESTAMP_WITH_TIMEZONE);
-            upsert.setObject(11, utc(status.updatedAt()), Types.TIMESTAMP_WITH_TIMEZONE);
-            upsert.setString(12, status.businessKey());
-            upsert.setInt(13, historySize);
-            upsert.executeUpdate();
-        }
+    private InstanceViewFold foldOf(WorkflowName name) {
+        return folds.computeIfAbsent(name, n -> new InstanceViewFold());
+    }
+
+    private static void bind(PreparedStatement upsert, WorkflowName name, WorkflowStatus status, int historySize) throws SQLException {
+        upsert.setString(1, name.toString());
+        upsert.setString(2, status.id().toString());
+        upsert.setInt(3, status.type().version());
+        upsert.setInt(4, status.generation());
+        upsert.setString(5, status.status().name());
+        upsert.setString(6, status.currentStep() == null ? null : status.currentStep().toString());
+        upsert.setInt(7, status.attempt());
+        upsert.setString(8, status.lastError());
+        upsert.setObject(9, utc(status.nextTimer()), Types.TIMESTAMP_WITH_TIMEZONE);
+        upsert.setObject(10, utc(status.startedAt()), Types.TIMESTAMP_WITH_TIMEZONE);
+        upsert.setObject(11, utc(status.updatedAt()), Types.TIMESTAMP_WITH_TIMEZONE);
+        upsert.setString(12, status.businessKey());
+        upsert.setInt(13, historySize);
     }
 
     private static OffsetDateTime utc(Instant instant) {

@@ -154,4 +154,21 @@ class HistoryViewStatusTest {
         assertThat((Object) failed.currentStep()).isNull();
         assertThat(failed.attempt()).isZero();
     }
+
+    @Test
+    void extend_folds_a_tail_as_of_does_on_the_whole_history_and_refuses_an_upgrade_unchanged() {
+        var head = List.<HistoryEvent>of(started(), scheduled(PAY, 1));
+        var tail = List.<HistoryEvent>of(new ActivityCompleted(PAY, "ok", T0.plusSeconds(2)), scheduled(SHIP, 3));
+        var view = HistoryView.of(head);
+        assertThat(view.extend(tail)).isTrue();
+        var whole = new ArrayList<>(head);
+        whole.addAll(tail);
+        assertThat(view.memento()).isEqualTo(HistoryView.of(whole).memento());
+        assertThat(view.toStatus(ID, 0)).isEqualTo(HistoryView.of(whole).toStatus(ID, 0));
+
+        var before = view.memento();
+        var upgrade = new WorkflowUpgraded(TYPE, WorkflowType.of("Flow", 3), dk.trustworks.essentials.components.workflows.upgrade.StepIdMap.identity(), T0.plusSeconds(4));
+        assertThat(view.extend(List.of(new SignalReceived("go", T0.plusSeconds(4)), upgrade))).isFalse();
+        assertThat(view.memento()).isEqualTo(before);
+    }
 }

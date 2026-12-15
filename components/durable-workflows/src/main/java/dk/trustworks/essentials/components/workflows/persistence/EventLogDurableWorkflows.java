@@ -770,7 +770,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                                                                    tx.idempotencyKey(run.workflowId(), run.stepId()), tokenSigner));
                 // G49: inside the savepoint, so an oversized result rolls the activity's writes back
                 limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), result);
-                handle.release(ACTIVITY_SAVEPOINT);
+                // Not released here (phase 11, Q2.1: one round trip less): the transition's own release of
+                // TRANSITION_SAVEPOINT also releases this nested one, and its rollback rolls this one back. A failure
+                // above still rolls back to it alone (G49).
             } catch (Exception e) {
                 // JDBI forgets a savepoint once rolled back to; PostgreSQL drops it at commit
                 handle.rollbackToSavepoint(ACTIVITY_SAVEPOINT);
@@ -1153,7 +1155,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                   .bind("type", type.toString())
                                                   .bind("id", id.toString())
                                                   .execute() == 1;
-                tx.generation = readGeneration(type, id, true).orElse(-1);
+                // One statement locks the head row and reads its generation's snapshot (phase 11, Q2.1)
+                var head = snapshotEvery > 0 ? WorkflowSnapshots.lockHeadWithSnapshot(handle, type, id)
+                                             : readGeneration(type, id, true).map(g -> new WorkflowSnapshots.LockedHead(g, Optional.empty()));
+                tx.generation = head.map(WorkflowSnapshots.LockedHead::generation).orElse(-1);
                 tx.loop = loop.generation(Math.max(tx.generation, 0));
                 tx.store = historyStore.generation(Math.max(tx.generation, 0));
                 seams.reached(TransitionSeams.Point.HEAD_LOCKED);
@@ -1166,7 +1171,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     tx.entries = List.of();
                     tx.history = List.of();
                 } else {
-                    loadHistory(type, id, tx);
+                    loadHistory(type, id, tx, head.flatMap(WorkflowSnapshots.LockedHead::snapshot));
                 }
                 tx.view = HistoryView.of(tx.history);
                 seams.reached(TransitionSeams.Point.HISTORY_LOADED);
@@ -1296,13 +1301,12 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
     /**
      * Loads the instance's history into {@code tx}: its snapshot and the tail after it when a usable snapshot exists
-     * (phase 8), else every entry. The tail is read from the snapshot's last entry on, which must exist and carry the
+     * (phase 8; {@code row} was read with the head row's lock), else every entry. The tail is read from the snapshot's last entry on, which must exist and carry the
      * snapshot's last timestamp; otherwise the snapshot does not describe this history and is ignored.
      */
-    private void loadHistory(WorkflowName type, WorkflowId id, Tx tx) {
+    private void loadHistory(WorkflowName type, WorkflowId id, Tx tx, Optional<WorkflowSnapshots.Row> row) {
         tx.snapshotSize = 0;
         if (snapshotEvery > 0) {
-            var row = WorkflowSnapshots.load(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, id, tx.generation);
             var snapshot = row.flatMap(r -> WorkflowSnapshots.decode(r.format(), r.size(), r.view(), r.state()));
             if (snapshot.isPresent()) {
                 var fromLast = tx.store.loadEntriesFrom(type, id, snapshot.get().size() - 1);
@@ -1363,17 +1367,48 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                 .findOne();
     }
 
+    /**
+     * Enqueues the messages of what the transition appended. The messages due at once go in one
+     * {@code queueMessages} call (phase 11, Q2.1: one batch instead of a call per message); a timer that is not yet
+     * due goes alone, as the queues take one delivery delay per call.
+     */
     private void enqueueEffects(WorkflowName type, WorkflowId id, Tx tx) {
         var order = tx.history.size();
+        List<Message> dueNow = null;
         for (var event : tx.result.appended()) {
-            switch (event) {
-                case ActivityScheduled scheduled -> enqueue(type, id, order, new RunActivity(id, tx.generation, scheduled.step(), 1), Duration.ZERO);
-                case TimerStarted timer -> enqueue(type, id, order, new FireTimer(id, tx.generation, timer.timer(), timer.dueAt()), delayUntil(timer.dueAt()));
-                default -> {
+            var due = switch (event) {
+                case ActivityScheduled scheduled -> message(id, order, new RunActivity(id, tx.generation, scheduled.step(), 1));
+                case TimerStarted timer -> {
+                    var delay = delayUntil(timer.dueAt());
+                    var message = message(id, order, new FireTimer(id, tx.generation, timer.timer(), timer.dueAt()));
+                    if (!delay.isZero()) {
+                        durableQueues.queueMessage(queueName(type), message, delay);
+                        yield null;
+                    }
+                    yield message;
                 }
+                default -> null;
+            };
+            if (due != null) {
+                if (dueNow == null) {
+                    dueNow = new ArrayList<>(2);
+                }
+                dueNow.add(due);
             }
             order++;
         }
+        if (dueNow == null) {
+            return;
+        }
+        if (dueNow.size() == 1) {
+            durableQueues.queueMessage(queueName(type), dueNow.getFirst(), Duration.ZERO);
+        } else {
+            durableQueues.queueMessages(queueName(type), dueNow, Duration.ZERO);
+        }
+    }
+
+    private static Message message(WorkflowId id, long order, Object payload) {
+        return Message.of(payload, MessageMetaData.of(WORKFLOW_ID_METADATA_KEY, id.toString(), HISTORY_ORDER_METADATA_KEY, String.valueOf(order)));
     }
 
     /**

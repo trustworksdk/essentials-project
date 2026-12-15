@@ -61,8 +61,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   (`ActivityTokenSigner.REFUSED`): never add the reason, the key id or any key material to it or to a log line.
   `setAcceptUnsignedTokens` is the rollout's mixed mode. Phase 10's starter turns signing on by default from a property.
   Tests `ActivityTokenSignerTest`, `ExternalActivityIT`.
-- A queued transition that breaks a limit is dead-lettered at once only by `PostgresqlDurableQueues`; the shard-owned
-  queues apply no permanent-error list and redeliver it until the redelivery policy is used up
+- A queued transition that breaks a limit is dead-lettered on its first delivery by both `PostgresqlDurableQueues` and
+  the shard-owned queues: since #85 the shard-owned adapter applies the same built-in permanent-error list
   (`WorkflowLimitsOnShardOwnedQueuesIT`).
 - A rollback-only attempt holds a second pooled connection while it runs (its own unit of work on a virtual thread):
   size test pools for two connections per parallel consumer.

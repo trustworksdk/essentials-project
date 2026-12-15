@@ -117,6 +117,49 @@ class HistorySnapshotsIT extends AbstractWorkflowIT {
         }
     }
 
+    /**
+     * Phase 11 (Q2.1): the head row's lock reads the snapshot in the same statement; a long history still gets its
+     * snapshot from it, a snapshot row of another generation is never handed out, and a short history has none.
+     */
+    @Test
+    void the_head_lock_reads_the_snapshot_of_the_current_generation_only() {
+        startWorkflows(registry(), b -> b.setSnapshotEvery(10));
+        var longId = WorkflowId.of("snap-long");
+        var shortId = WorkflowId.of("snap-short");
+        workflows.start(SnapshotFlow.class, longId, new Input(30, 0));
+        workflows.start(SnapshotFlow.class, shortId, new Input(1, 0));
+        awaitStatus(NAME, longId, WorkflowInstanceStatus.WAITING_SIGNAL);
+        awaitStatus(NAME, shortId, WorkflowInstanceStatus.WAITING_SIGNAL);
+        var written = snapshotRow(longId).orElseThrow();
+
+        var locked = jdbi.inTransaction(h -> WorkflowSnapshots.lockHeadWithSnapshot(h, NAME, longId)).orElseThrow();
+        assertThat(locked.generation()).isZero();
+        var row = locked.snapshot().orElseThrow();
+        assertThat(row.size()).isEqualTo(written.size());
+        assertThat(WorkflowSnapshots.decode(row.format(), row.size(), row.view(), row.state())).as("the long history's snapshot reads back").isPresent();
+
+        var shortLocked = jdbi.inTransaction(h -> WorkflowSnapshots.lockHeadWithSnapshot(h, NAME, shortId)).orElseThrow();
+        assertThat(shortLocked.snapshot()).as("a history shorter than snapshotEvery has no snapshot").isEmpty();
+        Optional<WorkflowSnapshots.LockedHead> none = jdbi.inTransaction(h -> WorkflowSnapshots.lockHeadWithSnapshot(h, NAME, WorkflowId.of("snap-none")));
+        assertThat(none).isEmpty();
+
+        // A snapshot row of a generation the head row has moved past is not the current generation's
+        jdbi.useHandle(h -> h.createUpdate("UPDATE " + DurableWorkflowsSchemaContributor.INSTANCE_HEADS_TABLE +
+                                                   " SET generation = 1 WHERE type_name = :type AND workflow_id = :id")
+                             .bind("type", NAME.toString()).bind("id", longId.toString()).execute());
+        var moved = jdbi.inTransaction(h -> WorkflowSnapshots.lockHeadWithSnapshot(h, NAME, longId)).orElseThrow();
+        assertThat(moved.generation()).isEqualTo(1);
+        assertThat(moved.snapshot()).isEmpty();
+        jdbi.useHandle(h -> h.createUpdate("UPDATE " + DurableWorkflowsSchemaContributor.INSTANCE_HEADS_TABLE +
+                                                   " SET generation = 0 WHERE type_name = :type AND workflow_id = :id")
+                             .bind("type", NAME.toString()).bind("id", longId.toString()).execute());
+
+        // and the engine finishes the long instance from it
+        workflows.signal(SnapshotFlow.class, longId, new Go("ops"));
+        awaitStatus(NAME, longId, WorkflowInstanceStatus.COMPLETED);
+        assertThat(HistoryViewResult.of(history(NAME, longId))).isEqualTo(expected(new Input(30, 0)));
+    }
+
     static final class HistoryViewResult {
         static Object of(List<dk.trustworks.essentials.components.workflows.engine.HistoryEvent> history) {
             return dk.trustworks.essentials.components.workflows.engine.HistoryView.of(history).result().orElse(null);

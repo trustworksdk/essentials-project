@@ -216,6 +216,19 @@ class WorkflowInstancesViewIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void the_view_catches_up_in_pages_of_a_whole_catch_up_read() {
+        var settings = eventLog.settings();
+        assertThat(settings.catchUpPageSize()).isGreaterThan(settings.pageSize());
+        var errors = engine.instancesView().orElseThrow().projectionOf(NAME).orElseThrow().definition().errors().orElseThrow();
+        assertThat(errors.pageSize()).isEqualTo(settings.catchUpPageSize());
+        assertThat(errors.retryAttempts()).isEqualTo(settings.retryAttempts());
+        assertThat(errors.parkedRetryMax()).isEqualTo(settings.parkedRetryMax());
+        // never smaller than the engine-wide page size
+        var largePages = settings.withPageSize(settings.catchUpPageSize() * 2);
+        assertThat(WorkflowInstancesView.pageSettings(largePages).pageSize()).isEqualTo(settings.catchUpPageSize() * 2);
+    }
+
+    @Test
     void the_view_rebuilds_from_scratch() {
         var waiting = WorkflowId.of("rebuild-waiting");
         var completed = WorkflowId.of("rebuild-completed");

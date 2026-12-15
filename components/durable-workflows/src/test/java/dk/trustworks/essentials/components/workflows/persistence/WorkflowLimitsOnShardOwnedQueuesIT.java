@@ -27,13 +27,12 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.function.Consumer;
 
-import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * {@link WorkflowLimitsIT} on the shard-owned queues. Their consumer applies neither the {@code RedeliveryPolicy}'s
- * {@code MessageDeliveryErrorHandler} nor the classic queues' permanent-error list, so a limit breach in a queued
- * transition is redelivered until the policy is used up and only then dead-lettered; the engine here gets a short
- * policy so that takes milliseconds.
+ * {@link WorkflowLimitsIT} on the shard-owned queues. Since #85 their {@code DurableQueues} adapter classifies a handler
+ * failure as {@code PostgresqlDurableQueues} does (the policy's verdict, then the built-in permanent-error list), so a
+ * limit breach in a queued transition is dead-lettered on its first delivery here too. The engine still gets a short
+ * policy, so a regression back to redelivery fails in milliseconds rather than after the default policy.
  */
 class WorkflowLimitsOnShardOwnedQueuesIT extends WorkflowLimitsIT {
     private static final int MAX_REDELIVERIES = 3;
@@ -60,10 +59,6 @@ class WorkflowLimitsOnShardOwnedQueuesIT extends WorkflowLimitsIT {
         return super.startWorkflows(registry, customizer.andThen(b -> b.setRedeliveryPolicy(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(10), MAX_REDELIVERIES))));
     }
 
-    @Override
-    protected void assertRedeliveriesBeforeTheDeadLetter(QueuedMessage deadLetter) {
-        assertThat(deadLetter.getRedeliveryAttempts()).as("redelivered until the policy was used up").isPositive().isLessThanOrEqualTo(MAX_REDELIVERIES);
-    }
 
     @Override
     protected void stopQueues() {
