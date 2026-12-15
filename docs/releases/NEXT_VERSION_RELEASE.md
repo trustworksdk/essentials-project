@@ -18,6 +18,9 @@ remove it, instead of keeping it because nobody can tell._
 - Shard-owned queues: `purgeQueue` inside a unit of work commits or rolls back with it (§1.1.1).
 - Shard-owned queues: an `IllegalArgumentException` or another permanent error is dead-lettered on its first
   delivery, as on `PostgresqlDurableQueues`, instead of being retried until the policy runs out (§1.1.2).
+- Durable queues: the Micrometer queue-size gauges are read when the meter registry reads them, at most once a second
+  per queue, instead of re-counting the queue after every enqueue, which made each enqueue slower the fuller the queue
+  was (§1.1.3).
 - A new event store engine, as a **preview** and off by default (`essentials.event-log.enabled`): its modules, a
   Spring Boot starter, admin operations and an admin console view (§2.2-§2.7). Existing event processors must be
   ported to run on it. Its parked aggregates retry by themselves, with meters, bulk admin operations and a health
@@ -122,6 +125,41 @@ on the retries, keep the old behaviour by opting the type out of the list:
 Only `IllegalArgumentException` and `ClassCastException` can be opted out. `DurableQueueDeserializationException`,
 `MismatchedInputException` and `NoClassDefFoundError` are always permanent, on both engines. Alternatively, throw a
 retryable exception for such a condition. Maintainer decision QP-d1c6d3ae56.
+
+#### 1.1.3 The queue-size gauges are read when the meter registry reads them, not after every enqueue (`foundation`)
+
+`DurableQueuesMicrometerInterceptor` (registered by the Spring Boot starters whenever a `MeterRegistry` is present)
+publishes two gauges per queue, `DurableQueues_QueuedMessages_Size` and `DurableQueues_DeadLetterMessages_Size`. Until
+now it kept them current by calling `DurableQueues.getQueuedMessageCountsFor(queueName)` after every enqueue,
+dead-lettering, retry, resurrection, acknowledgement and delete. Counting a queue reads every message it holds, delayed
+messages included, so every enqueue cost time in proportion to the size of the queue. On the shard-owned queues this
+was measured at 4 ms per enqueue with 50 000 delayed messages and 31 ms with 200 000, more than 90 % of the database's
+time; a workflow load fell from 963 to 259 transitions per second as its queue filled, where with the interceptor
+switched off it stayed flat at about 3 600 per second.
+
+The gauges now read the counts themselves, when the meter registry asks for their values (a Prometheus scrape, a
+push registry's publish). One read serves both gauges of a queue for a refresh interval, by default one second
+(`DurableQueuesMicrometerInterceptor.DEFAULT_GAUGE_REFRESH_INTERVAL`), so a scrape costs one count per queue and a
+registry that polls more often than that costs no more. A read that fails keeps the previous values and is logged at
+DEBUG, instead of failing the scrape. As before, gauges are only registered and counted for a queue that is active
+(consumed) on this node; a queue that stops being consumed keeps its last values. The enqueue, dead-letter, retry and
+resurrect operations now only register the gauges the first time they see a queue, and so does handling a message.
+`AcknowledgeMessageAsHandled` and `DeleteMessage` are no longer intercepted at all: they only refreshed the gauges, and
+had to look the message's queue name up first, which on `PostgresqlDurableQueues` is a SQL query per acknowledgement.
+The counters are unchanged.
+
+A new constructor, `DurableQueuesMicrometerInterceptor(MeterRegistry, String moduleTag, Duration gaugeRefreshInterval)`,
+sets the refresh interval; the existing two-argument constructor uses the default.
+
+**What changes for you:** enqueue, acknowledgement and delete no longer pay for a queue count, so throughput no longer
+falls as a queue grows. A gauge read straight after an enqueue or an acknowledgement may show the count from up to one
+refresh interval earlier, and the count is now taken on the thread that reads the registry rather than on the
+enqueuing thread. To observe it: with a queue holding many delayed messages, time `queueMessage(...)` with the
+interceptor registered - before, it grew with the queue's size and each call issued a count query; now it does not,
+and the count query runs once per scrape.
+
+**What to do:** nothing. If a test asserted a gauge's value immediately after an enqueue, build the interceptor with
+`Duration.ZERO` as the refresh interval so every gauge read counts the queue.
 
 ---
 
