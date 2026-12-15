@@ -3,6 +3,14 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-6 — targets Essentials 0.61.1
+
+- **Event log: where a new processor starts** — the event-log reference documents the `startFrom()` hook on all four
+  processor base classes (`StartFrom.beginning()` by default; `StartFrom.head()` is the counterpart of the classic
+  `isStartSubscriptionFromLatestEvent()`), that it applies only while the subscription has no progress row, and that a
+  rebuild of a head view replays every event; the porting steps map the classic flag to it. No skill, rule or script
+  changed.
+
 ## 0.61.1-4 — targets Essentials 0.61.1
 
 - **Admin console: contributed views** — the admin reference has a new section, "Admin UI: contributed views": how

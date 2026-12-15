@@ -26,6 +26,7 @@ remove it, instead of keeping it because nobody can tell._
 - `immutable-jackson3`: a property declared as an interface or abstract class (e.g. a sealed interface with `@JsonTypeInfo`) deserializes instead of failing in Objenesis (§3).
 - Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
 - Examples: a new Kotlin webshop demo on the new event store engine, `essentials-webshop-demo` (§5).
+- New event store engine: every processor base class can start a new subscription at the head instead of the beginning, with `startFrom()` (§2.18).
 
 ---
 
@@ -51,6 +52,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)](#215-new-event-store-engine-a-rolled-back-append-no-longer-stalls-contiguous-subscribers-for-up-to-100-ms-postgresql-event-log-postgresql-event-log-processor)
    - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
    - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
+   - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -701,6 +703,24 @@ authorize each request themselves. Reference: `LLM/LLM-admin-api.md`, "Admin UI:
 `AdminUiController` with your own bean, it keeps working through the existing three-argument constructor and shows no
 contributed views; use the new four-argument constructor to show them.
 
+### 2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+A classic `EventProcessor` could override `isStartSubscriptionFromLatestEvent()` to start at the newest event instead of
+replaying the history. `EventLogInboxProcessor` and `EventLogPartitionedViewProcessor` had no equivalent, so one added to
+a database that already held events processed every past event. All four base classes (`EventLogViewProcessor`,
+`EventLogReactor`, `EventLogInboxProcessor`, `EventLogPartitionedViewProcessor`) now have the protected hook
+`StartFrom startFrom()`; the view processor and the reactor already had it, and it is now documented on every class.
+Return `StartFrom.head()` to start at the aggregate type's head, or `StartFrom.globalOrder(n)` for a fixed position.
+
+It applies only when the subscription has no progress row yet, that is at the processor's first start against the
+database. A subscription that already has progress keeps its position whatever the hook returns. A `rebuild()` of a
+view or partitioned view started at the head replays from global order 1.
+
+**What changes for you:** nothing; the default is still `StartFrom.beginning()`. When porting a classic processor that
+returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom()` to return `StartFrom.head()`.
+
 ---
 
 ## 3. Bug fixes
@@ -720,6 +740,7 @@ contributed views; use the new four-argument constructor to show them.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-6** — the event-log reference documents `startFrom()` on every processor base class (§2.18).
 - **0.61.1-4** — the admin reference describes the admin console's extension point for contributed views (§2.17).
 - **0.61.1-1** — the event-log reference for the new event store engine (preview, §2.7): a new reference,
   `LLM-postgresql-event-log.md`, covering when to choose the engine, the starter, the processor base classes including

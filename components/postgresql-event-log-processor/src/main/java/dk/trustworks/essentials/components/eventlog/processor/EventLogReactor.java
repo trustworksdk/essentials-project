@@ -90,7 +90,16 @@ public abstract class EventLogReactor implements Lifecycle {
         return ConsistencyMode.FRESH;
     }
 
-    /** {@link StartFrom#beginning()} unless overridden */
+    /**
+     * Where each aggregate type's subscription starts reading when it has no progress row yet: {@link StartFrom#beginning()}
+     * (every event already in the log) unless overridden. Return {@link StartFrom#head()} for a processor that must not
+     * handle the events appended before its first start - the counterpart of the classic {@code EventProcessor}'s
+     * {@code isStartSubscriptionFromLatestEvent()} - or {@link StartFrom#globalOrder(long)} for a fixed position.
+     * <p>
+     * Applies only when the progress row is created, at the first start against this database: once the subscription has
+     * a progress row its position wins, so changing the value later moves nothing. Read once, at the first
+     * {@link #start()}.
+     */
     protected StartFrom startFrom() {
         return StartFrom.beginning();
     }

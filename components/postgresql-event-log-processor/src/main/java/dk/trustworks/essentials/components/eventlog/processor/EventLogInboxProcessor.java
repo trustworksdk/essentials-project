@@ -52,7 +52,7 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * }
  * }</pre>
  * <ul>
- *     <li>The events are read {@code CONTIGUOUS}, from the beginning, by one instance at a time (an
+ *     <li>The events are read {@code CONTIGUOUS}, from {@link #startFrom()} (the beginning unless overridden), by one instance at a time (an
  *     {@link EventLogViewProcessor} inside). A page of up to {@link #forwardPageSize()} events is forwarded in one page
  *     transaction: every enqueue commits together with the subscription's progress, so each event is forwarded exactly
  *     once, at one commit per page (the old processor's {@code getForwardBatchSize()}).</li>
@@ -130,6 +130,20 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
     /** @return the most events forwarded in one page transaction: the engine's page size unless overridden */
     protected int forwardPageSize() {
         return Math.min(dependencies.eventLog().settings().pageSize(), ErrorSettings.MAX_PAGE_SIZE);
+    }
+
+    /**
+     * Where each aggregate type's subscription starts reading when it has no progress row yet: {@link StartFrom#beginning()}
+     * (every event already in the log) unless overridden. Return {@link StartFrom#head()} for a processor that must not
+     * handle the events appended before its first start - the counterpart of the classic {@code EventProcessor}'s
+     * {@code isStartSubscriptionFromLatestEvent()} - or {@link StartFrom#globalOrder(long)} for a fixed position.
+     * <p>
+     * Applies only when the progress row is created, at the first start against this database: once the subscription has
+     * a progress row its position wins, so changing the value later moves nothing. Read once, at the first
+     * {@link #start()}.
+     */
+    protected StartFrom startFrom() {
+        return StartFrom.beginning();
     }
 
     /** Empty: the engine's retry and backoff defaults ({@link ErrorSettings#defaults(EventLogSettings)}); the page size is always {@link #forwardPageSize()} */
@@ -315,6 +329,12 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
         @Override
         protected EventTypeFilter eventTypeFilter() {
             return owner.eventTypeFilter();
+        }
+
+        /** The owner's start */
+        @Override
+        protected StartFrom startFrom() {
+            return owner.startFrom();
         }
 
         @MessageHandler

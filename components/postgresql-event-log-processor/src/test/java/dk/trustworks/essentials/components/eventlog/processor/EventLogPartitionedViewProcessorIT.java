@@ -286,7 +286,7 @@ class EventLogPartitionedViewProcessorIT extends AbstractProcessorIT {
     }
 
     /** Builds each engine queue on demand with a one-second lease, as the adapter's own ITs do */
-    private static final class RegisteredMessageQueues implements dk.trustworks.essentials.components.queue.shardowned.spi.MessageQueues, AutoCloseable {
+    static final class RegisteredMessageQueues implements dk.trustworks.essentials.components.queue.shardowned.spi.MessageQueues, AutoCloseable {
         private final javax.sql.DataSource dataSource;
         private final String               instanceId;
         private final Map<dk.trustworks.essentials.components.queue.shardowned.spi.QueueName, PostgresqlMessageQueue> built = new LinkedHashMap<>();
