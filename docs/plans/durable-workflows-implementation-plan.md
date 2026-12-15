@@ -559,9 +559,36 @@ is fixed.
 Profile harness gap: `EXPLAIN (GENERIC_PLAN)` through `JdbcTemplate` fails ("bind message supplies 0 parameters"), so
 no plans were captured. It needs a simple-protocol connection. Not needed for the causes above.
 
-**Resume here:** the maintainer decides on the two fixes. Then fix cause 1 on a branch from `origin/main`, confirm
-cause 2 and fix it, merge `origin/main` into this branch, re-run the profile and the gate. Then run the fault row with
-`EXTRA_PROFILES=event-log,workflows ./run-faults.sh F-1` to `F-5`. Logs: `/home/vscode/durable-workflows-handoff/phase11-profile/profile3.log` and `profile4-nometrics.log`.
+**Fixes and gate re-run (2026-12-15).** Decided with the maintainer: fix both causes on `main` branches.
+`fix/queue-metrics-gauge-at-scrape` (2d1cb4bd0) reads the queue gauges at scrape time. `fix/shard-owner-delayed-row-wake`
+(1fe3dc2ff, c2b20539a, 5a42db819) runs the head sweep when the next delayed row comes due and returns each shard's or
+unit's next due time with the existing cursor read, so a delayed row is delivered on time without an extra statement
+(A/B against the cost ITs: within the base's run-to-run range; the ordered loaded case went from 3.47-3.52 to 3.05-3.24
+read statements per message). Neither is merged yet; both were verified together on a throwaway branch
+(`tmp/phase11-verify`: this branch plus both fixes).
+
+Volume profile with both fixes, queue metrics on: 3 053 / 3 601 / 3 755 transitions/s at 25k / 50k / 100k waiting
+(was 963 / 445 / 259); timer lateness at 100k p50 16 ms, p99 96 ms, max 502 ms (was p99 21 s).
+
+Gate with all three fixes (433 s, was about 1.5 hours):
+
+| Measure | Measured | Verdict |
+|---|---|---|
+| Throughput | E2 3 241 transitions/s against the baseline's 5 174 steps/s: **0.63** (the baseline gained more, because it also paid the metrics interceptor) | pass |
+| Step-to-step latency | p50 E2 1 595 ms against 748 ms: **2.13×**; p99 4 137 ms against 2 178 ms: 1.90× | **fail** (p50 above 2×) |
+| Timer lateness | 200 000 waiting (built in 316 s), 2 000 probes: p50 0.14 ms, p99 2.7 ms, max 81 ms | pass |
+| Faults | not run (stopped at the failing rows) | not measured |
+| Instances view | during the bursts p99 1 005 ms: pass. While the 200 000 population was built and the probes ran: p50 14.2 s, **p99 58.0 s** | **fail** under volume |
+
+0 dead letters on both queues, 0 failed instances. The view lag under volume is now the main open problem: the
+population is built at about 630 orders/s (2 500 transitions/s), and the instances view falls behind it (G95's
+full-history reads and G96's snapshot interval are the suspects). The p50 ratio failed because the baseline improved
+more than E2.
+
+**Resume here:** profile the instances view under the population build (where its time goes per row written:
+full-history reads, snapshot interval), and E2's step-to-step p50 against the baseline. Propose fixes before changing
+code. Then the fault row with `EXTRA_PROFILES=event-log,workflows ./run-faults.sh F-1` to `F-5`. Logs in
+`/home/vscode/durable-workflows-handoff/phase11-profile/` (`profile6-bothfixes.log`, `gate-allfixes.log`).
 
 ## Decisions (2026-12-11)
 
