@@ -384,6 +384,64 @@ public final class ShardOwnedStorage {
     }
 
     /**
+     * What an unordered cursor read found: the rows, and how long until the shard's earliest not-yet-visible row becomes
+     * visible.
+     *
+     * @param rows                   visible rows above the cursor, in {@code seq} order
+     * @param millisUntilNextVisible empty when nothing is delayed
+     */
+    public record CursorRead(List<Row> rows, OptionalLong millisUntilNextVisible) {
+    }
+
+    /**
+     * {@link #readFromCursor} and {@link #millisUntilNextVisible(Connection, int)} in ONE statement - the unordered form
+     * of {@link #readOrderedFromCursorWithNextVisible}. The due time is the owner's only wake-up for a delayed row, and
+     * the cursor read alone cannot tell it one exists: it filters on visibility, so a delayed row with no visible row
+     * above it - a lone delayed message on a quiet shard - is not returned, books no hole, and was left to the head sweep
+     * backed off to {@code maxSweepInterval}. Returning the due time with every read lets the read an enqueue's
+     * notification causes learn of it, without a statement of its own.
+     * <p>
+     * Each half of the {@code UNION ALL} is the statement it replaces and keeps its own plan: the interval half is a
+     * min/max probe of {@code (queue_id, shard, visible_at)}, one index descent however many rows are delayed. It comes
+     * back as one extra row whose {@code seq} is NULL. The interval is computed by the SERVER, never
+     * {@code min(visible_at)} minus the client clock.
+     */
+    public CursorRead readFromCursorWithNextVisible(Connection connection, int shard, long cursor, int limit, long ownFence) throws SQLException {
+        var sql = "(SELECT seq, payload, payload_type, NULL::float8 AS until_ms FROM " + UNORDERED_TABLE
+                + "  WHERE queue_id = ? AND shard = ? AND seq > ? AND visible_at <= now()"
+                + "  AND (lease IS NULL OR lease <> ?)"
+                + notRowLeasedClause()
+                + "  ORDER BY seq LIMIT " + limit + ")"
+                + " UNION ALL"
+                + " (SELECT NULL, NULL, NULL, (EXTRACT(EPOCH FROM (min(visible_at) - now())) * 1000)::float8"
+                + "  FROM " + UNORDERED_TABLE + " WHERE queue_id = ? AND shard = ? AND visible_at > now())";
+        try (var statement = prepareFreshlyPlanned(connection, sql)) {
+            statement.setShort(1, queueId);
+            statement.setInt(2, shard);
+            statement.setLong(3, cursor);
+            statement.setLong(4, ownFence);
+            statement.setShort(5, queueId);
+            statement.setInt(6, shard);
+            try (var resultSet = statement.executeQuery()) {
+                var rows      = new ArrayList<Row>();
+                var untilNext = OptionalLong.empty();
+                while (resultSet.next()) {
+                    var seq = resultSet.getLong(1);
+                    if (resultSet.wasNull()) {
+                        var millis = resultSet.getDouble(4);
+                        if (!resultSet.wasNull()) {
+                            untilNext = OptionalLong.of(Math.max(0L, (long) millis));
+                        }
+                        continue;
+                    }
+                    rows.add(new Row(seq, resultSet.getBytes(2), resultSet.getInt(3)));
+                }
+                return new CursorRead(rows, untilNext);
+            }
+        }
+    }
+
+    /**
      * Milliseconds until the shard's earliest not-yet-visible row becomes deliverable, or empty when
      * there is none.
      * <p>

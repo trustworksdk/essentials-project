@@ -199,6 +199,49 @@ class ShardOwnedDelayedDeliveryIT {
         }
     }
 
+    /**
+     * A delayed message alone on a quiet shard, or alone on its ordered unit. The cursor read filters on visibility, so
+     * a delayed row with nothing visible above it is not returned at all: no hole is booked, so nothing asks for the
+     * shard's next due time, and the only wake-up left is the head sweep, backed off here to thirty seconds. The enqueue's
+     * notification is what tells the owner something arrived; the read it causes must learn when that row comes due.
+     */
+    @Test
+    void a_lone_delayed_message_on_a_quiet_shard_is_delivered_on_time() throws Exception {
+        var queueId = (short) 3;
+        ShardOwnedSchema.registerQueue(dataSource, queueId, 1);
+        var settings = ShardOwnerSettings.builder()
+                                         .setSweepInterval(Duration.ofSeconds(30))
+                                         .setMaxSweepInterval(Duration.ofSeconds(30))
+                                         .build();
+        var arrivals = new ConcurrentHashMap<String, Long>();
+        try (var queue = new PostgresqlMessageQueue(dataSource, queueId, 1, "delay-5", settings)) {
+            queue.consume((messageId, key, payload, payloadType) -> arrivals.putIfAbsent(new String(payload, StandardCharsets.UTF_8),
+                                                                                         System.currentTimeMillis()),
+                          ConsumerOptions.defaults());
+            Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> queue.isStarted());
+            // Past the takeover pass and its sweep, so the shard is quiet and the next sweep is thirty seconds out
+            Thread.sleep(1_000L);
+
+            var enqueuedAt = System.currentTimeMillis();
+            queue.enqueue(Message.delayed("lone".getBytes(StandardCharsets.UTF_8), 1, Duration.ofSeconds(1)));
+            queue.enqueue(Message.delayedOrdered("lone-ordered".getBytes(StandardCharsets.UTF_8), 1, "lone-key", 0L,
+                                                 Duration.ofSeconds(1)));
+
+            // Waits past the due time without failing, so each lane is reported on its own
+            var until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+            while (!(arrivals.containsKey("lone") && arrivals.containsKey("lone-ordered")) && System.nanoTime() < until) {
+                Thread.sleep(20L);
+            }
+            for (var body : List.of("lone", "lone-ordered")) {
+                assertThat(arrivals).describedAs("%s must arrive when due, not at the next sweep thirty seconds out", body)
+                                    .containsKey(body);
+                var waited = arrivals.get(body) - enqueuedAt;
+                assertThat(waited).describedAs("%s must not arrive early", body).isGreaterThanOrEqualTo(900L);
+                assertThat(waited).describedAs("%s must arrive when due, not at the next sweep", body).isLessThan(1_500L);
+            }
+        }
+    }
+
     private static List<String> keysOnTheUnitOf(String key, int count) {
         var unit = ShardOwnedSchema.unitForKey(key, ShardOwnedSchema.ORDERED_UNITS);
         var keys = new ArrayList<String>();

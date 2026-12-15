@@ -641,11 +641,14 @@ final class ShardOwner implements LeasedOwner {
         // loop below is still dispatching, and a larger read keeps feeding them. 64, or twice the free permits for a
         // consumer with more, kept the read count and drain time and still cut the rows read to about 5 per message.
         var readLimit = Math.min(settings.readBatchSize(), Math.max(64, 2 * dispatch.availablePermits()));
-        var rows      = storage.readFromCursor(connection, shard, readFrom, readLimit, fence);
+        // The shard's next due time comes back with the rows: a delayed row the read stepped over, or one with nothing
+        // visible above it at all - which no hole would ever reveal - is booked as this owner's wake-up
+        var read      = storage.readFromCursorWithNextVisible(connection, shard, readFrom, readLimit, fence);
+        var rows      = read.rows();
+        bookNextVisible(read.millisUntilNextVisible(), System.nanoTime());
         metrics.cursorReads.increment();
         metrics.cursorRowsRead.add(rows.size());
 
-        var bookedHole = false;
         for (var row : rows) {
             // Before the cursor moves, never after. A row we cannot dispatch must still be there for
             // the next read; advancing past it would leave it to the head sweep and register the gap
@@ -661,7 +664,6 @@ final class ShardOwner implements LeasedOwner {
                     }
                     if (pendingHoles.putIfAbsent(missing, System.nanoTime()) == null) {
                         metrics.holesObserved.increment();
-                        bookedHole = true;
                     }
                 }
                 cursor = Math.max(cursor, row.seq());
@@ -670,10 +672,6 @@ final class ShardOwner implements LeasedOwner {
             if (deliver(row, readStartedNanos)) {
                 delivered++;
             }
-        }
-
-        if (bookedHole) {
-            refreshNextVisible(connection);
         }
 
         var now = System.nanoTime();
@@ -742,19 +740,21 @@ final class ShardOwner implements LeasedOwner {
 
 
     /**
-     * A hole the cursor read just stepped over may be a delayed row, due before the time the last head sweep booked as
-     * this shard's next one. That time is the owner's only wake-up for a delayed row, and the sweep that refreshes it
-     * backs off to {@code maxSweepInterval} on a quiet shard: when the shard already held a delayed row due much later,
-     * a message delayed by seconds was delivered at the next backed-off sweep, because its hole was written off after
-     * {@code holeExpiry} or never chased past {@code maxHolesPerChase}. One index-only statement, issued only by a read
-     * that booked a new hole; the earlier of the booked time and the fresh one is kept, so a time the sweep booked is
-     * never pushed out.
+     * A delayed row the cursor read cannot return may be due before the time the last head sweep booked as this shard's
+     * next one - or the sweep booked none, the shard being empty then. That time is the owner's only wake-up for a
+     * delayed row, and the sweep that refreshes it backs off to {@code maxSweepInterval} on a quiet shard: a message
+     * delayed by seconds waited for the next backed-off sweep when the shard already held a delayed row due much later
+     * (its hole written off after {@code holeExpiry}, or never chased past {@code maxHolesPerChase}), and so did a lone
+     * delayed message, which the read never steps over and so never books as a hole. Every cursor read therefore returns
+     * the shard's next due time in the same statement as its rows
+     * ({@link ShardOwnedStorage#readFromCursorWithNextVisible}), and the earlier of the booked time and the fresh one is
+     * kept, so a time the sweep booked is never pushed out.
+     *
+     * @param readNanos when the statement returned ({@link System#nanoTime()}); the interval is measured from then
      */
-    private void refreshNextVisible(Connection connection) throws SQLException {
-        var untilNext = storage.millisUntilNextVisible(connection, shard);
-        metrics.nextVisibleRefreshes.increment();
+    private void bookNextVisible(OptionalLong untilNext, long readNanos) {
         if (untilNext.isPresent()) {
-            var fresh = System.nanoTime() + untilNext.getAsLong() * 1_000_000L;
+            var fresh = readNanos + untilNext.getAsLong() * 1_000_000L;
             nextVisibleAtNanos = nextVisibleAtNanos == Long.MAX_VALUE ? fresh : earliest(nextVisibleAtNanos, fresh);
         }
     }
