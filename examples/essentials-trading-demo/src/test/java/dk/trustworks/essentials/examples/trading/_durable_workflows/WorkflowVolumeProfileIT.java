@@ -84,6 +84,8 @@ class WorkflowVolumeProfileIT {
     private JdbcTemplate     jdbc;
     @Autowired
     private DataSource       dataSource;
+    @Autowired
+    private dk.trustworks.essentials.components.boot.autoconfigure.queue.shardowned.ShardOwnedQueueFactory queues;
 
     @Test
     void profile_the_population_build() throws Exception {
@@ -183,8 +185,16 @@ class WorkflowVolumeProfileIT {
             }
         }
         measurements.resetViewLag();
+        // Cause 2 check: a probe delivered by the head sweep instead of the hole chase or the next-visible wake was
+        // waiting for a backed-off sweep. Compare the sweep recoveries during the probes with the late probes.
+        var engineQueue = queues.queue(QUEUE);
+        var before      = engineQueue.statistics();
         var lateness = measurements.timerLateness("vp", 0, 16, 1000, 50, Duration.ofHours(2), Duration.ofSeconds(5), Duration.ofMinutes(30));
         log.info("PROFILE timer lateness with {} waiting: {}; view lag meanwhile {}", total, lateness, measurements.viewLag());
+        var after = engineQueue.statistics();
+        log.info("PROFILE during the probes: delivered {}, sweep recoveries {}, retries dispatched {}",
+                 after.delivered() - before.delivered(), after.sweepRecoveries() - before.sweepRecoveries(),
+                 after.retriesDispatched() - before.retriesDispatched());
     }
 
     private long readyMessages() {
