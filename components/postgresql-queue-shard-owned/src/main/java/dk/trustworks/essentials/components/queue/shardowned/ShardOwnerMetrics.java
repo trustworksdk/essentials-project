@@ -81,8 +81,9 @@ public final class ShardOwnerMetrics {
     public final LongAdder     holeResolutionNanos              = new LongAdder();
     public final LongAdder     headSweeps                       = new LongAdder();
     /**
-     * Next-due-time lookups a cursor read issued because it stepped over a value it had not seen before: possibly a
-     * delayed row due before the time the last head sweep booked. Never issued by a read that stepped over nothing.
+     * Unordered lane only: next-due-time lookups a cursor read issued because it booked a new hole, possibly a delayed
+     * row due before the time the last head sweep booked. Never issued by a read that booked none. The ordered lane
+     * issues none: its cursor read returns the next due time in the same statement as the rows.
      */
     public final LongAdder     nextVisibleRefreshes             = new LongAdder();
     public final LongAdder     sweepRecoveries                  = new LongAdder();

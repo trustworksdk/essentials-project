@@ -536,7 +536,6 @@ final class ShardOwner implements LeasedOwner {
         return due;
     }
 
-    /** The earlier of two {@link System#nanoTime()} values, compared by difference as nanoTime requires. */
     /**
      * The sweep's cadence, or a delayed row come due. The due time is the wake-up for a delayed row, and the row is
      * delivered only by the head sweep - the cursor has passed it - so waking for it without sweeping delivered nothing:
@@ -547,6 +546,7 @@ final class ShardOwner implements LeasedOwner {
         return now - lastSweepNanos >= sweepIntervalNanos || (nextVisibleAtNanos != Long.MAX_VALUE && now - nextVisibleAtNanos >= 0);
     }
 
+    /** The earlier of two {@link System#nanoTime()} values, compared by difference as nanoTime requires. */
     private static long earliest(long a, long b) {
         return a - b <= 0 ? a : b;
     }

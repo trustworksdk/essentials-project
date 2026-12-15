@@ -82,8 +82,9 @@ interface BatchReadableOwner extends LeasedOwner {
      * @param sweptRows         rows from the head, or {@code null} when no sweep was requested —
      *                          "did not sweep" and "swept and found nothing" are different, and only
      *                          the second may reset the sweep backoff
-     * @param nextVisibleMillis when this shard's earliest delayed row becomes visible; meaningful
-     *                          only when a sweep was requested
+     * @param nextVisibleMillis when this shard's earliest delayed row becomes visible: from the sweep when one was
+     *                          requested (and then booked in place of the owner's cached due time), otherwise from
+     *                          the cursor read (and then the earlier of it and the cached one is kept)
      */
     void applyBatchRead(List<ShardOwnedStorage.OrderedRow> cursorRows,
                         int cursorLimit,

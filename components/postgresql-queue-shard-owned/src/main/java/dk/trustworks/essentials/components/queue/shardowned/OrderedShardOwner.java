@@ -137,6 +137,8 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
      */
     private List<ShardOwnedStorage.OrderedRow> readAheadRows;
     private long                               readAheadByNanos;
+    /** The read-ahead's next due time for this unit, read by the same statement as {@link #readAheadRows}. */
+    private OptionalLong                       readAheadUntilNext = OptionalLong.empty();
     /**
      * The probe the pump took after this pass's reads, or null. Consumed - and cleared - by the following
      * {@link #pumpOnce}, which probes for itself without it. Pump thread only.
@@ -659,7 +661,6 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         return due;
     }
 
-    /** The earlier of two {@link System#nanoTime()} values, compared by difference as nanoTime requires. */
     /**
      * The sweep's cadence, or a delayed row come due. The due time is the wake-up for a delayed row, and the row is
      * delivered only by the head sweep - the cursor has passed it - so waking for it without sweeping delivered nothing:
@@ -670,6 +671,7 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         return now - lastSweepNanos >= sweepIntervalNanos || (nextVisibleAtNanos != Long.MAX_VALUE && now - nextVisibleAtNanos >= 0);
     }
 
+    /** The earlier of two {@link System#nanoTime()} values, compared by difference as nanoTime requires. */
     private static long earliest(long a, long b) {
         return a - b <= 0 ? a : b;
     }
@@ -713,7 +715,9 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         if (shedComplete.get() || pendingBatch != null) {
             return;
         }
-        readAheadRows = storage.readOrderedFromCursor(connection, shard, safeCursor, settings.readBatchSize());
+        var read = storage.readOrderedFromCursorWithNextVisible(connection, shard, safeCursor, settings.readBatchSize());
+        readAheadRows = read.rows();
+        readAheadUntilNext = read.millisUntilNextVisible();
         readAheadByNanos = System.nanoTime();
         metrics.orderedReadStatements.increment();
     }
@@ -754,6 +758,8 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         pendingBatch = null;
         var readAhead = readAheadRows;
         readAheadRows = null;
+        var readAheadUntil = readAheadUntilNext;
+        readAheadUntilNext = OptionalLong.empty();
         var probe = passProbe;
         passProbe = null;
         // A probe counts only if issued after the rows this pass takes in were read. With no rows read yet, the read
@@ -774,29 +780,33 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         // pump reads with the runtime's readBatchSize, which need not be this owner's: compared against a larger
         // one, a truncated batch looked complete and the watermark stepped over rows it never read.
         int readLimit;
+        // This unit's next due time, returned by the same statement as the rows, and when it was read. Empty for a
+        // batch that also swept: the sweep books the due time itself (applySweptRows), replacing the cached one.
+        OptionalLong untilNext;
+        long         untilNextReadNanos;
         if (batch != null) {
             rows = batch.cursorRows();
             readLimit = batch.cursorLimit();
+            untilNext = batch.sweptRows() == null ? batch.nextVisibleMillis() : OptionalLong.empty();
+            untilNextReadNanos = batch.readByNanos();
         } else if (readAhead != null) {
             rows = readAhead;
             readLimit = settings.readBatchSize();
+            untilNext = readAheadUntil;
+            untilNextReadNanos = readAheadByNanos;
         } else {
             readLimit = settings.readBatchSize();
-            rows = storage.readOrderedFromCursor(connection, shard, safeCursor, readLimit);
+            var read = storage.readOrderedFromCursorWithNextVisible(connection, shard, safeCursor, readLimit);
+            untilNextReadNanos = System.nanoTime();
+            rows = read.rows();
+            untilNext = read.millisUntilNextVisible();
             metrics.orderedReadStatements.increment();
         }
         // Counts owners SERVED, not statements issued — the two stopped being the same when the pump
         // began batching. orderedReadStatements is the one to compare against.
         metrics.cursorReads.increment();
         var lastSeqRead = -1L;
-        // Above everything an earlier read already accounted for, so a value is counted as stepped over once
-        var accountedFor   = Math.max(maxSeen, safeCursor);
-        var steppedOverNew = false;
         for (var row : rows) {
-            if (row.seq() > accountedFor + 1) {
-                steppedOverNew = true;
-            }
-            accountedFor = Math.max(accountedFor, row.seq());
             maxSeen = Math.max(maxSeen, row.seq());
             lastSeqRead = Math.max(lastSeqRead, row.seq());
             accept(row);
@@ -805,9 +815,7 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         // the probe is not in the set, and treating it as retired would step over it. See ShardOwnedStorage. Retiring
         // uses the PREVIOUS probe instead - see runningAtLastProbe.
         advanceWatermark(connection, rows.size() >= readLimit ? lastSeqRead : READ_NOT_CAPPED, probe);
-        if (steppedOverNew) {
-            refreshNextVisible(connection);
-        }
+        bookNextVisible(untilNext, untilNextReadNanos);
 
         var now           = System.nanoTime();
         var sweptThisPass = false;
@@ -1564,19 +1572,19 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
     }
 
     /**
-     * A value this pass's read stepped over may be a delayed row, due before the time the last head sweep booked as this
-     * shard's next one. That time is the owner's only wake-up for a delayed row - the watermark steps over it once its
-     * writer has committed - and the sweep that refreshes it backs off to {@code maxSweepInterval} on a quiet shard, so
-     * when the shard already held a delayed row due much later, a message delayed by seconds waited for the next
-     * backed-off sweep. One index-only statement, issued only by a read that stepped over a value no earlier read had,
-     * the batched read included; the earlier of the booked time and the fresh one is kept.
+     * A value the read stepped over may be a delayed row, due before the time the last head sweep booked as this shard's
+     * next one. That time is the owner's only wake-up for a delayed row - the watermark steps over it once its writer
+     * has committed - and the sweep that refreshes it backs off to {@code maxSweepInterval} on a quiet shard, so when the
+     * shard already held a delayed row due much later, a message delayed by seconds waited for the next backed-off
+     * sweep. Every cursor read therefore returns the unit's next due time in the same statement as its rows
+     * ({@link ShardOwnedStorage#readOrderedFromCursorWithNextVisible}, and the batched form), and the earlier of the
+     * booked time and the fresh one is kept, so a time the sweep booked is never pushed out.
+     *
+     * @param readNanos when the statement returned ({@link System#nanoTime()}); the interval is measured from then
      */
-    private void refreshNextVisible(Connection connection) throws SQLException {
-        var untilNext = storage.millisUntilNextVisible(connection, ShardOwnedSchema.ORDERED_TABLE, shard);
-        metrics.orderedReadStatements.increment();
-        metrics.nextVisibleRefreshes.increment();
+    private void bookNextVisible(OptionalLong untilNext, long readNanos) {
         if (untilNext.isPresent()) {
-            var fresh = System.nanoTime() + untilNext.getAsLong() * 1_000_000L;
+            var fresh = readNanos + untilNext.getAsLong() * 1_000_000L;
             nextVisibleAtNanos = nextVisibleAtNanos == Long.MAX_VALUE ? fresh : earliest(nextVisibleAtNanos, fresh);
         }
     }
