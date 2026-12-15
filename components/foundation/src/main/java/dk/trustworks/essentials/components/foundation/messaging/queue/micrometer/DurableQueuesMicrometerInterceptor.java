@@ -18,13 +18,14 @@ package dk.trustworks.essentials.components.foundation.messaging.queue.micromete
 
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.operations.*;
-import dk.trustworks.essentials.shared.functional.tuple.Pair;
 import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import io.micrometer.core.instrument.*;
 
+import org.slf4j.*;
+
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
@@ -38,62 +39,81 @@ public final class DurableQueuesMicrometerInterceptor implements DurableQueuesIn
     public static final  String QUEUE_NAME_TAG_NAME                            = "QueueName";
     public static final  String MODULE_TAG_NAME                                = "Module";
 
-    private final MeterRegistry                              meterRegistry;
-    private final ConcurrentHashMap<QueueName, GaugeWrapper> queuedMessagesGauges     = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<QueueName, GaugeWrapper> deadLetterMessagesGauges = new ConcurrentHashMap<>();
-    private       DurableQueues                              durableQueues;
-    private final List<Tag>                                  commonTags               = new ArrayList<>();
+    /**
+     * How long one read of a queue's message counts serves its two gauges. A scrape reads both gauges of a queue
+     * within this window, so it costs one count, not two; and a registry that polls gauges more often than it
+     * publishes does not turn that into a count per poll.
+     */
+    public static final Duration DEFAULT_GAUGE_REFRESH_INTERVAL = Duration.ofSeconds(1);
+
+    private static final Logger log = LoggerFactory.getLogger(DurableQueuesMicrometerInterceptor.class);
+
+    private final MeterRegistry                                meterRegistry;
+    private final long                                         gaugeRefreshIntervalNanos;
+    private final ConcurrentHashMap<QueueName, QueueGaugeState> gauges     = new ConcurrentHashMap<>();
+    private volatile DurableQueues                             durableQueues;
+    private final List<Tag>                                    commonTags = new ArrayList<>();
 
 
     public DurableQueuesMicrometerInterceptor(MeterRegistry meterRegistry,
                                               String moduleTag) {
+        this(meterRegistry, moduleTag, DEFAULT_GAUGE_REFRESH_INTERVAL);
+    }
+
+    /**
+     * @param gaugeRefreshInterval how long one read of a queue's message counts serves its gauges; see
+     *                             {@link #DEFAULT_GAUGE_REFRESH_INTERVAL}
+     */
+    public DurableQueuesMicrometerInterceptor(MeterRegistry meterRegistry,
+                                              String moduleTag,
+                                              Duration gaugeRefreshInterval) {
         this.meterRegistry = requireNonNull(meterRegistry, "No meterRegistry instance provided");
+        this.gaugeRefreshIntervalNanos = requireNonNull(gaugeRefreshInterval, "No gaugeRefreshInterval provided").toNanos();
         Optional.ofNullable(moduleTag).map(t -> Tag.of(MODULE_TAG_NAME, t)).ifPresent(commonTags::add);
     }
 
     @Override
     public void setDurableQueues(DurableQueues durableQueues) {
         this.durableQueues = requireNonNull(durableQueues, "No durableQueues instance provided");
-        durableQueues.getActiveQueueNames().forEach(this::updateQueueGaugeValues);
+        durableQueues.getActiveQueueNames().forEach(this::registerQueueGauges);
     }
 
-    private void updateQueueGaugeValues(QueuedMessage message) {
-        updateQueueGaugeValues(message.getQueueName());
-    }
-
-    private void updateQueueGaugeValues(QueueName queueName) {
-        if (!durableQueues.getActiveQueueNames().contains(queueName)) {
+    /**
+     * Registers the queue's two gauges the first time the queue is seen while it is active (consumed) on this node,
+     * as before: a node that only enqueues to a queue does not report gauges for it. Reads nothing: the gauges read
+     * the counts when the registry asks for their values.
+     * <p>
+     * Until 0.61.1 every enqueue, dead-lettering, retry, acknowledgement and delete re-counted the queue here, to keep
+     * the gauges current. Counting a queue reads every message it holds - delayed ones included - so each enqueue cost
+     * time in proportion to the queue's size: 31 ms per enqueue with 200 000 delayed messages on the shard-owned
+     * queues, which was most of the database's work.
+     */
+    private void registerQueueGauges(QueueName queueName) {
+        if (gauges.containsKey(queueName)) {
             return;
         }
-        var messageCounts = durableQueues.getQueuedMessageCountsFor(queueName);
-        this.queuedMessagesGauges.computeIfAbsent(queueName, this::buildQueuedMessagesGauge)
-                                 .setMessageCount(messageCounts.numberOfQueuedMessages());
-        this.deadLetterMessagesGauges.computeIfAbsent(queueName, this::buildDeadLetterMessagesGauge)
-                                     .setMessageCount(messageCounts.numberOfQueuedDeadLetterMessages());
-    }
-
-    private GaugeWrapper buildDeadLetterMessagesGauge(QueueName queueName) {
-        var deadLetterMessagesQueuedCount = new AtomicLong();
-        var gauge = Gauge
-                .builder(DEAD_LETTER_MESSAGES_GAUGE_NAME, deadLetterMessagesQueuedCount::get)
-                .tags(buildTagList(QUEUE_NAME_TAG_NAME, queueName.toString()))
-                .register(meterRegistry);
-        return new GaugeWrapper(gauge, deadLetterMessagesQueuedCount);
-    }
-
-    private GaugeWrapper buildQueuedMessagesGauge(QueueName queueName) {
-        var queuedMessagesQueuedCount = new AtomicLong();
-        var gauge = Gauge
-                .builder(QUEUED_MESSAGES_GAUGE_NAME, queuedMessagesQueuedCount::get)
-                .tags(buildTagList(QUEUE_NAME_TAG_NAME, queueName.toString()))
-                .register(meterRegistry);
-        return new GaugeWrapper(gauge, queuedMessagesQueuedCount);
+        var queues = durableQueues;
+        if (queues == null || !queues.getActiveQueueNames().contains(queueName)) {
+            return;
+        }
+        gauges.computeIfAbsent(queueName, name -> {
+            var state = new QueueGaugeState(name);
+            Gauge.builder(QUEUED_MESSAGES_GAUGE_NAME, state, QueueGaugeState::queuedMessages)
+                 .tags(buildTagList(QUEUE_NAME_TAG_NAME, name.toString()))
+                 .strongReference(true)
+                 .register(meterRegistry);
+            Gauge.builder(DEAD_LETTER_MESSAGES_GAUGE_NAME, state, QueueGaugeState::deadLetterMessages)
+                 .tags(buildTagList(QUEUE_NAME_TAG_NAME, name.toString()))
+                 .strongReference(true)
+                 .register(meterRegistry);
+            return state;
+        });
     }
 
     @Override
     public QueueEntryId intercept(QueueMessage operation, InterceptorChain<QueueMessage, QueueEntryId, DurableQueuesInterceptor> interceptorChain) {
         var queueEntryId = interceptorChain.proceed();
-        updateQueueGaugeValues(operation.queueName);
+        registerQueueGauges(operation.queueName);
         incProcessedQueuedMessagesCount(operation.queueName);
         return queueEntryId;
     }
@@ -102,16 +122,15 @@ public final class DurableQueuesMicrometerInterceptor implements DurableQueuesIn
     @Override
     public List<QueueEntryId> intercept(QueueMessages operation, InterceptorChain<QueueMessages, List<QueueEntryId>, DurableQueuesInterceptor> interceptorChain) {
         var queueEntryIds = interceptorChain.proceed();
-        updateQueueGaugeValues(operation.queueName);
+        registerQueueGauges(operation.queueName);
         incProcessedQueuedMessagesCount(operation.queueName, queueEntryIds.size());
         return queueEntryIds;
     }
 
-
     @Override
     public QueueEntryId intercept(QueueMessageAsDeadLetterMessage operation, InterceptorChain<QueueMessageAsDeadLetterMessage, QueueEntryId, DurableQueuesInterceptor> interceptorChain) {
         var queueEntryId = interceptorChain.proceed();
-        updateQueueGaugeValues(operation.queueName);
+        registerQueueGauges(operation.queueName);
         incProcessedQueuedDeadLetterMessagesCount(operation.queueName);
         return queueEntryId;
     }
@@ -120,51 +139,36 @@ public final class DurableQueuesMicrometerInterceptor implements DurableQueuesIn
     public Optional<QueuedMessage> intercept(MarkAsDeadLetterMessage operation, InterceptorChain<MarkAsDeadLetterMessage, Optional<QueuedMessage>, DurableQueuesInterceptor> interceptorChain) {
         var optionalQueuedMessage = interceptorChain.proceed();
         optionalQueuedMessage.ifPresent(queuedMessage -> {
-            updateQueueGaugeValues(queuedMessage.getQueueName());
+            registerQueueGauges(queuedMessage.getQueueName());
             incProcessedQueuedDeadLetterMessagesCount(queuedMessage.getQueueName());
         });
         return optionalQueuedMessage;
     }
 
     @Override
-    public boolean intercept(DeleteMessage operation, InterceptorChain<DeleteMessage, Boolean, DurableQueuesInterceptor> interceptorChain) {
-        var queueName = durableQueues.getQueueNameFor(operation.queueEntryId).orElse(null);
-        var succeeded = interceptorChain.proceed();
-        if (succeeded && queueName != null) {
-            updateQueueGaugeValues(queueName);
-        }
-        return succeeded;
-    }
-
-    @Override
     public Optional<QueuedMessage> intercept(ResurrectDeadLetterMessage operation, InterceptorChain<ResurrectDeadLetterMessage, Optional<QueuedMessage>, DurableQueuesInterceptor> interceptorChain) {
         var optionalQueuedMessage = interceptorChain.proceed();
-        optionalQueuedMessage.ifPresent(this::updateQueueGaugeValues);
+        optionalQueuedMessage.ifPresent(queuedMessage -> registerQueueGauges(queuedMessage.getQueueName()));
         return optionalQueuedMessage;
     }
 
     @Override
     public Optional<QueuedMessage> intercept(RetryMessage operation, InterceptorChain<RetryMessage, Optional<QueuedMessage>, DurableQueuesInterceptor> interceptorChain) {
         var optionalQueuedMessage = interceptorChain.proceed();
-        optionalQueuedMessage.ifPresent(this::updateQueueGaugeValues);
+        optionalQueuedMessage.ifPresent(queuedMessage -> registerQueueGauges(queuedMessage.getQueueName()));
         return optionalQueuedMessage;
     }
 
-    @Override
-    public boolean intercept(AcknowledgeMessageAsHandled operation,
-                             InterceptorChain<AcknowledgeMessageAsHandled, Boolean, DurableQueuesInterceptor> interceptorChain) {
-        var queueName = durableQueues.getQueueNameFor(operation.queueEntryId).orElse(null);
-        var succeeded = interceptorChain.proceed();
-        if (Boolean.TRUE.equals(succeeded) && queueName != null) {
-            updateQueueGaugeValues(queueName);
-        }
-        return succeeded;
-    }
+    // AcknowledgeMessageAsHandled and DeleteMessage are not intercepted: they only refreshed the gauges, and they had
+    // to look the queue name up to do it. A node that only consumes a queue registers its gauges when it handles
+    // a message, below.
 
     @Override
     public Void intercept(HandleQueuedMessage operation, InterceptorChain<HandleQueuedMessage, Void, DurableQueuesInterceptor> interceptorChain) {
         interceptorChain.proceed();
-        meterRegistry.counter(HANDLED_QUEUED_MESSAGES_COUNTER_NAME, buildTagList(QUEUE_NAME_TAG_NAME, operation.getMessage().getQueueName().toString()))
+        var queueName = operation.getMessage().getQueueName();
+        registerQueueGauges(queueName);
+        meterRegistry.counter(HANDLED_QUEUED_MESSAGES_COUNTER_NAME, buildTagList(QUEUE_NAME_TAG_NAME, queueName.toString()))
                      .increment();
         return null;
     }
@@ -201,14 +205,50 @@ public final class DurableQueuesMicrometerInterceptor implements DurableQueuesIn
         return tagList;
     }
 
-    private static class GaugeWrapper extends Pair<Gauge, AtomicLong> {
+    /**
+     * A queue's two gauge values, read together, at most once per refresh interval, and only when the registry asks
+     * for them. A failed read keeps the previous values: a gauge function that throws fails the whole scrape.
+     */
+    private final class QueueGaugeState {
+        private final QueueName queueName;
+        private       long      readAtNanos;
+        private       boolean   read;
+        private       long      queuedMessages;
+        private       long      deadLetterMessages;
 
-        private GaugeWrapper(Gauge gauge, AtomicLong messageCount) {
-            super(gauge, messageCount);
+        private QueueGaugeState(QueueName queueName) {
+            this.queueName = queueName;
         }
 
-        private void setMessageCount(long messageCount) {
-            this._2.set(messageCount);
+        private synchronized double queuedMessages() {
+            refreshIfStale();
+            return queuedMessages;
+        }
+
+        private synchronized double deadLetterMessages() {
+            refreshIfStale();
+            return deadLetterMessages;
+        }
+
+        private void refreshIfStale() {
+            var now = System.nanoTime();
+            if (read && now - readAtNanos < gaugeRefreshIntervalNanos) {
+                return;
+            }
+            var queues = durableQueues;
+            if (queues == null || !queues.getActiveQueueNames().contains(queueName)) {
+                return;
+            }
+            try {
+                var counts = queues.getQueuedMessageCountsFor(queueName);
+                queuedMessages = counts.numberOfQueuedMessages();
+                deadLetterMessages = counts.numberOfQueuedDeadLetterMessages();
+            } catch (RuntimeException e) {
+                log.debug("Could not read the message counts of queue '{}' for its gauges; keeping the previous values", queueName, e);
+            }
+            // Also after a failure: a database that is down is not asked again on every gauge read
+            read = true;
+            readAtNanos = now;
         }
     }
 
