@@ -74,6 +74,26 @@ public final class HistoryView {
     }
 
     /**
+     * Folds {@code tail}, the entries that directly follow the {@link #size()} entries this view covers, onto this
+     * view in place, so it then equals {@link #of} of the whole history (the instances view's per-page fold, phase 11).
+     * A tail holding a {@link WorkflowUpgraded} is refused, because an upgrade re-maps every entry before it, which
+     * only {@link #of} on the whole history can do; entries after the last upgrade are read as stored, so any other
+     * tail folds as it is.
+     *
+     * @return false, the view left unchanged, when {@code tail} holds a {@link WorkflowUpgraded}
+     */
+    public boolean extend(List<HistoryEvent> tail) {
+        requireNonNull(tail, "No tail provided");
+        for (var event : tail) {
+            if (event instanceof WorkflowUpgraded) {
+                return false;
+            }
+        }
+        tail.forEach(this::apply);
+        return true;
+    }
+
+    /**
      * The view's bookkeeping as plain data, for a snapshot (phase 8). {@link #restore(Memento)} gives back a view
      * that behaves exactly as this one.
      *
