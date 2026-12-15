@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.examples.webshop.payment.automations.capture_funds_when_packaged
 
+import dk.trustworks.essentials.components.eventlog.StartFrom
 import dk.trustworks.essentials.components.eventlog.processor.EventLogInboxProcessor
 import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorDependencies
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreUnitOfWorkFactory
@@ -104,21 +105,16 @@ class CaptureFundsWhenPackagedPolicy(
         private val logger = LoggerFactory.getLogger(CaptureFundsWhenPackagedPolicy::class.java)
     }
 
-    /*
-     * **A new automation must not act on history - and on the event log this is not yet enforced.**
-     *
-     * Subscriptions start at the beginning of the stream, which is right for a projection - a read model is
-     * *supposed* to be rebuildable by replaying everything - and dangerous for a policy that touches the outside
-     * world. On the classic engine, deployed with that default, this policy replayed every `CreditCardHoldPlaced`
-     * and `OrderPackagingRequested` the store had ever seen and charged the card for orders that shipped weeks
-     * ago; it therefore overrode `isStartSubscriptionFromLatestEvent()`.
-     *
-     * `EventLogInboxProcessor` has no such hook: it always reads from the beginning. That is harmless for this
-     * demo today, because the event log keeps its events in its own `el_*` tables and starts empty, so the policy
-     * exists from the first event on. It would matter the day a payment policy is added to a database that already
-     * holds orders - see the module's CLAUDE.md. The decider's idempotency and the row's state still stop a
-     * redelivered event from charging twice; they do not stop a first-time replay of history.
+    /**
+     * **A new automation must not act on history.** Subscriptions start at the beginning of the stream by default,
+     * which is right for a projection - a read model is *supposed* to be rebuildable by replaying everything - and
+     * dangerous for a policy that touches the outside world. Deployed with that default against a database that
+     * already held orders, this policy replayed every `CreditCardHoldPlaced` and `OrderPackagingRequested` and charged
+     * the card for orders that shipped weeks ago. So a new subscription starts at the head (an existing progress row
+     * keeps its position). The decider's idempotency and the row's state stop a redelivered event from charging
+     * twice; only this stops a first-time replay of history. Replaying deliberately stays an admin reset.
      */
+    override fun startFrom(): StartFrom = StartFrom.head()
 
     @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
     fun on(e: CreditCardHoldPlaced, message: OrderedMessage) =

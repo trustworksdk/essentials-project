@@ -52,7 +52,8 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * }
  * }</pre>
  * <ul>
- *     <li>One instance at a time reads the events {@code CONTIGUOUS}, from the beginning (an {@link EventLogViewProcessor}
+ *     <li>One instance at a time reads the events {@code CONTIGUOUS}, from {@link #startFrom()} (the beginning unless
+ *     overridden; an {@link EventLogViewProcessor}
  *     inside), and queues every event a handler takes on the durable queue {@code <name>:queue} (when every handled
  *     payload type is final, only those event types are read: {@link #eventTypeFilter()}): one
  *     {@link DurableQueues#queueMessages(QueueName, List)} per page of up to {@link #forwardPageSize()} events, in the page
@@ -137,6 +138,20 @@ public abstract class EventLogPartitionedViewProcessor implements Lifecycle {
     /** @return the most events queued in one page transaction: the engine's page size unless overridden (the old {@code getForwardBatchSize()}) */
     protected int forwardPageSize() {
         return Math.min(dependencies.eventLog().settings().pageSize(), ErrorSettings.MAX_PAGE_SIZE);
+    }
+
+    /**
+     * Where each aggregate type's subscription starts reading when it has no progress row yet: {@link StartFrom#beginning()}
+     * (every event already in the log) unless overridden. Return {@link StartFrom#head()} for a processor that must not
+     * handle the events appended before its first start - the counterpart of the classic {@code EventProcessor}'s
+     * {@code isStartSubscriptionFromLatestEvent()} - or {@link StartFrom#globalOrder(long)} for a fixed position.
+     * <p>
+     * Applies only when the progress row is created, at the first start against this database: once the subscription has
+     * a progress row its position wins, so changing the value later moves nothing. A {@link #rebuild()} resets the reading side to the {@link StartFrom#globalOrder(long)} value when that is the start, else to {@code global_order} 1, so a rebuild of a {@link StartFrom#head()} view queues every event again. Read once, at the first
+     * {@link #start()}.
+     */
+    protected StartFrom startFrom() {
+        return StartFrom.beginning();
     }
 
     /** Empty: the engine's retry and backoff defaults; the page size is always {@link #forwardPageSize()} */
@@ -419,6 +434,12 @@ public abstract class EventLogPartitionedViewProcessor implements Lifecycle {
         @Override
         protected EventTypeFilter eventTypeFilter() {
             return owner.eventTypeFilter();
+        }
+
+        /** The owner's start */
+        @Override
+        protected StartFrom startFrom() {
+            return owner.startFrom();
         }
 
         @Override

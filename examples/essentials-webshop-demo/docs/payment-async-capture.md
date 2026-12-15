@@ -187,9 +187,8 @@ world it is a disaster: the policy replayed every `CreditCardHoldPlaced` and `Or
 store, decided each was complete work, and called the gateway.
 
 On the classic engine both payment policies overrode `isStartSubscriptionFromLatestEvent()` to `true`, so a *new*
-subscription started at the head. The event log's `EventLogInboxProcessor`, which the policies now extend, has no
-such hook and reads from the beginning; that is safe only because the event log starts empty (see the module's
-CLAUDE.md). Replaying deliberately is still possible — resetting a subscription is an admin operation —
+subscription started at the head. On the event log they override `startFrom()` to `StartFrom.head()`, which does
+the same: only a subscription with no progress row yet starts at the head. Replaying deliberately is still possible — resetting a subscription is an admin operation —
 and that is the right place for the decision, because whoever resets it can be told what it will do.
 
 The rule worth taking away: **ask what replaying a subscription costs.** Rewriting a row costs nothing. Charging

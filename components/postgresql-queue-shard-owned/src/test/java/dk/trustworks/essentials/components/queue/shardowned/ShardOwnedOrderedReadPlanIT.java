@@ -131,6 +131,112 @@ class ShardOwnedOrderedReadPlanIT {
         }
     }
 
+    /**
+     * The cursor reads that also return each unit's next due time must not pay for it with a scan, nor with a walk over
+     * every delayed row: the interval half is a min/max probe of {@code (queue_id, shard, visible_at)}, one index
+     * descent per unit however many rows of the unit are delayed. Counted as index entries read on that index in the
+     * reading transaction - a {@code GROUP BY} over {@code shard = ANY(?)} would read all {@code UNITS * ROWS_PER_UNIT}.
+     */
+    @Test
+    void the_reads_with_the_next_due_time_probe_the_visible_index_once_per_unit() throws Exception {
+        int[]  units   = IntStream.range(0, UNITS).toArray();
+        long[] cursors = new long[UNITS];
+        fill(0);
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            // As many delayed rows again, each unit's due in the next hour
+            statement.execute("INSERT INTO " + ShardOwnedSchema.ORDERED_TABLE
+                                      + " (queue_id, shard, msg_key, key_order, seq, payload, payload_type, visible_at)"
+                                      + " SELECT " + QUEUE_ID + ", g % " + UNITS + ", 'delayed-' || g, 0, g, '\\x0102'::bytea, 1,"
+                                      + "        now() + interval '10 minutes' + g * interval '1 millisecond'"
+                                      + " FROM generate_series(" + (ROWS_PER_UNIT * UNITS + 1) + ", " + (2L * ROWS_PER_UNIT * UNITS) + ") g");
+            statement.execute("VACUUM ANALYZE " + ShardOwnedSchema.ORDERED_TABLE);
+        }
+        try (var connection = dataSource.getConnection()) {
+            var entriesBefore = visibleIndexEntriesRead(connection);
+            var scansBefore   = sequentialScans(connection);
+            var batched = storage.readOrderedFromCursorsWithNextVisible(connection, QUEUE_ID, units, cursors, LIMIT);
+            var single  = storage.readOrderedFromCursorWithNextVisible(connection, 0, 0L, LIMIT);
+            var visibleIndexEntries = visibleIndexEntriesRead(connection) - entriesBefore;
+            var scans               = sequentialScans(connection) - scansBefore;
+            System.out.printf("%n=== Reads with the next due time: %d sequential scans, %d entries of the visible index ===%n%n",
+                              scans, visibleIndexEntries);
+            assertThat(scans).as("neither read may scan the table").isZero();
+            assertThat(visibleIndexEntries).as("one min/max probe per unit, not a walk over the delayed rows")
+                                           .isLessThan((long) ROWS_PER_UNIT);
+            assertThat(batched.rows().values()).hasSize(UNITS).allSatisfy(perUnit -> assertThat(perUnit).hasSize(LIMIT));
+            assertThat(batched.millisUntilNextVisible()).hasSize(UNITS)
+                                                       .allSatisfy((unit, millis) -> assertThat(millis).isBetween(9 * 60_000L, 11 * 60_000L));
+            assertThat(single.rows()).hasSize(LIMIT);
+            assertThat(single.millisUntilNextVisible()).isPresent();
+            assertThat(single.millisUntilNextVisible().getAsLong()).isBetween(9 * 60_000L, 11 * 60_000L);
+        }
+    }
+
+    /**
+     * The unordered lane's cursor read returns its shard's next due time the same way
+     * ({@link ShardOwnedStorage#readFromCursorWithNextVisible}), and on every read, idle polls included - so it must cost
+     * no scan and no walk over the delayed rows either: one min/max probe of the {@code (queue_id, shard, visible_at)}
+     * index, however many of the shard's rows are delayed.
+     */
+    @Test
+    void the_unordered_read_with_the_next_due_time_probes_the_visible_index_once() throws Exception {
+        var table = ShardOwnedSchema.UNORDERED_TABLE;
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + table + " SET (autovacuum_enabled = false)");
+            // ROWS_PER_UNIT visible rows on shard 0, then as many delayed ones, due in the next hour
+            statement.execute("INSERT INTO " + table + " (queue_id, shard, seq, payload, payload_type, visible_at)"
+                                      + " SELECT " + QUEUE_ID + ", 0, g, '\\x0102'::bytea, 1,"
+                                      + "        CASE WHEN g <= " + ROWS_PER_UNIT + " THEN now() - interval '1 hour'"
+                                      + "             ELSE now() + interval '10 minutes' + g * interval '1 millisecond' END"
+                                      + " FROM generate_series(1, " + (2 * ROWS_PER_UNIT) + ") g");
+            statement.execute("VACUUM ANALYZE " + table);
+        }
+        try (var connection = dataSource.getConnection()) {
+            var entriesBefore = flushedStatistic(connection, visibleIndexEntriesQuery(table));
+            var scansBefore   = flushedStatistic(connection, sequentialScansQuery(table));
+            var read          = storage.readFromCursorWithNextVisible(connection, 0, 0L, LIMIT, 1L);
+            var entries       = flushedStatistic(connection, visibleIndexEntriesQuery(table)) - entriesBefore;
+            var scans         = flushedStatistic(connection, sequentialScansQuery(table)) - scansBefore;
+            System.out.printf("%n=== Unordered read with the next due time: %d sequential scans, %d entries of the visible index ===%n%n",
+                              scans, entries);
+            assertThat(scans).as("the read may not scan the table").isZero();
+            assertThat(entries).as("one min/max probe, not a walk over the delayed rows").isLessThan((long) ROWS_PER_UNIT);
+            assertThat(read.rows()).hasSize(LIMIT);
+            assertThat(read.millisUntilNextVisible()).isPresent();
+            assertThat(read.millisUntilNextVisible().getAsLong()).isBetween(9 * 60_000L, 11 * 60_000L);
+        }
+    }
+
+    /**
+     * There is no per-transaction view for indexes, so this flushes the session's own counters first (PostgreSQL 15+:
+     * the flush happens when the session next goes idle, before the following statement) and reads them afresh.
+     */
+    private static long visibleIndexEntriesRead(Connection connection) throws SQLException {
+        return flushedStatistic(connection, visibleIndexEntriesQuery(ShardOwnedSchema.ORDERED_TABLE));
+    }
+
+    private static long sequentialScans(Connection connection) throws SQLException {
+        return flushedStatistic(connection, sequentialScansQuery(ShardOwnedSchema.ORDERED_TABLE));
+    }
+
+    private static String visibleIndexEntriesQuery(String table) {
+        return "SELECT coalesce(idx_tup_read, 0) FROM pg_stat_user_indexes WHERE indexrelname = '" + table + "_visible'";
+    }
+
+    private static String sequentialScansQuery(String table) {
+        return "SELECT coalesce(seq_scan, 0) FROM pg_stat_user_tables WHERE relname = '" + table + "'";
+    }
+
+    private static long flushedStatistic(Connection connection, String query) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.execute("SELECT pg_stat_force_next_flush()");
+            statement.execute("SELECT pg_stat_clear_snapshot()");
+            try (var resultSet = statement.executeQuery(query)) {
+                return resultSet.next() ? resultSet.getLong(1) : 0;
+            }
+        }
+    }
+
     private static void bindAndRun(PreparedStatement statement, Connection connection, int[] units, long[] cursors) throws SQLException {
         statement.setArray(1, connection.createArrayOf("int", IntStream.of(units).boxed().toArray()));
         statement.setArray(2, connection.createArrayOf("bigint", java.util.Arrays.stream(cursors).boxed().toArray()));

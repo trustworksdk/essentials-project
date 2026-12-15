@@ -1195,7 +1195,9 @@ final class ShardPump implements Runnable {
         // per-shard read it replaces would have. Handed to each owner with its rows: this pump's settings are the
         // runtime's, and an owner whose own readBatchSize is larger cannot tell a truncated read from a complete one.
         var cursorLimit = settings.readBatchSize();
-        var cursorRows = storage.readOrderedFromCursors(connection, queueId, shards, cursors, cursorLimit);
+        // With each unit's next due time in the same statement: see OrderedShardOwner.bookNextVisible
+        var cursorRead = storage.readOrderedFromCursorsWithNextVisible(connection, queueId, shards, cursors, cursorLimit);
+        var cursorRows = cursorRead.rows();
         var sweptShards = new int[sweeping.size()];
         for (var index = 0; index < sweeping.size(); index++) {
             sweptShards[index] = sweeping.get(index).shard();
@@ -1215,8 +1217,11 @@ final class ShardPump implements Runnable {
             var swept = isSweeping.contains(owner)
                         ? sweptRows.getOrDefault(owner.shard(), List.of())
                         : null;
-            var until = nextVisible.containsKey(owner.shard())
-                        ? OptionalLong.of(nextVisible.get(owner.shard()))
+            // A sweeping owner books the sweep's due time in place of its cached one; any other keeps the earlier of
+            // its cached one and the cursor read's
+            var dueBy = swept != null ? nextVisible : cursorRead.millisUntilNextVisible();
+            var until = dueBy.containsKey(owner.shard())
+                        ? OptionalLong.of(dueBy.get(owner.shard()))
                         : OptionalLong.empty();
             owner.applyBatchRead(cursorRows.getOrDefault(owner.shard(), List.of()), cursorLimit, swept, until);
         }

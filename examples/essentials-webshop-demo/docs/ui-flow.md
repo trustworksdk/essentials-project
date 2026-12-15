@@ -174,8 +174,8 @@ application ever loading eighteen rows to show eight.
 mechanism, and they differ in what replaying them costs. Rebuilding `order_summary` rewrites rows; rebuilding
 `CaptureFundsWhenPackagedPolicy` charges cards - which it did, to nine already-shipped orders, the first time it
 ran against a database with history in it. On the classic engine that is why the policies overrode
-`isStartSubscriptionFromLatestEvent()` and the projections did not; the event log's inbox processor has no such hook
-yet (see the module's CLAUDE.md).
+`isStartSubscriptionFromLatestEvent()` and the projections did not; on the event log the policies override
+`startFrom()` to `StartFrom.head()` instead (see the module's CLAUDE.md).
 
 **The page polls because the writes do not wait.** A command returns once its own event is appended. The
 projections and the payment automation each run on their own subscription and catch up afterwards, so every

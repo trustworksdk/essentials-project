@@ -118,6 +118,25 @@ Overridable hooks on the view processor and the reactor: `consistency()`, `start
 default), `errorSettings()` (`Optional<ErrorSettings>`, empty = engine defaults) and `tenant()` (empty = every tenant).
 They are read at the first `start()`, never in the constructor.
 
+**Where a new processor starts: `startFrom()`**, on all four base classes. The default, `StartFrom.beginning()`, makes a
+processor added to a database that already holds events handle every one of them. Override it to return
+`StartFrom.head()` for a processor that must handle only the events appended after it first starts (the counterpart of
+the classic `isStartSubscriptionFromLatestEvent()` returning `true`), or `StartFrom.globalOrder(n)` for a fixed position:
+
+```java
+@Override
+protected StartFrom startFrom() {
+    return StartFrom.head();
+}
+```
+
+It applies **only when the subscription has no progress row yet**, that is at the first start of that processor name and
+aggregate type against the database. Once the row exists its position wins: changing `startFrom()` later, or deploying
+it to a processor that already ran, moves nothing (reset the subscription through the admin operations for that). As on
+the classic engine, a head processor never backfills the history behind it. `rebuild()` (view and partitioned view)
+resets to the `globalOrder(n)` value when that is the start, else to global order 1, so rebuilding a head view replays
+every event.
+
 ### `EventLogViewProcessor` - a read model, with a rebuild hook
 
 One `ViewProjection` per aggregate type: `CONTIGUOUS`, exclusive (one instance at a time), each page in one transaction
@@ -216,7 +235,7 @@ carries the payload, is keyed by aggregate id and ordered by event order, and ca
 id under `EventLogInboxProcessor.EVENT_ID_METADATA_KEY`. Hooks, named as the classic ones without `get`:
 `inboxMessageConsumptionMode()`, `numberOfParallelInboxMessageConsumers()`, `inboxRedeliveryPolicy()` (a
 `FailoverRedeliveryPolicy` by default), `forwardPageSize()` (the classic `getForwardBatchSize()`; the engine's
-`page-size` by default), `errorSettings()`.
+`page-size` by default), `errorSettings()`, `startFrom()` (see [Processors](#processors)).
 
 ### `EventLogPartitionedViewProcessor` - a view handled on every instance
 
@@ -244,7 +263,7 @@ public class AccountOverviewView extends EventLogPartitionedViewProcessor {
 }
 ```
 
-One instance at a time reads the events (`CONTIGUOUS`, from the beginning) and queues each event a handler takes on
+One instance at a time reads the events (`CONTIGUOUS`, from `startFrom()`: the beginning by default) and queues each event a handler takes on
 `<name>:queue` with one `queueMessages` per page, inside the page transaction: each event is queued **exactly once**. The
 `unitOfWorkFactory` must be the one the page transactions and the queues share. Messages match the classic class's
 payload messages: key `<aggregateType>|<aggregateId>` (`qualifiedKey`), order = event order, metadata plus
@@ -252,7 +271,7 @@ payload messages: key `<aggregateType>|<aggregateId>` (`qualifiedKey`), order = 
 drain the queue before switching. Every instance consumes the queue; each message is handled in one unit of work
 (`messageUnitOfWork()`) with `CausationContext` bound. Handlers must be idempotent (guard rows with the event order), as on
 classic. Hooks: `numberOfParallelQueuedMessageConsumers()`, `durableQueueRedeliveryPolicy()`, `forwardPageSize()`,
-`errorSettings()`, `onRebuild(ProjectionContext)`.
+`errorSettings()`, `startFrom()`, `onRebuild(ProjectionContext)`.
 
 `rebuild()` stops this instance's consumers, refuses while another instance consumes the queue (stop it everywhere else
 first, as for the classic reset), then in one page-source transaction runs `onRebuild`, purges the queue (dead letters
@@ -358,6 +377,8 @@ Steps that keep a port small:
    `EventStoreUnitOfWorkFactory`.
 7. **A `getForwardBatchSize()` override** becomes a `forwardPageSize()` override, and `getNumberOfParallelQueuedMessageConsumers()`
    becomes `numberOfParallelQueuedMessageConsumers()`.
+8. **`isStartSubscriptionFromLatestEvent()` returning `true`** becomes a `startFrom()` override returning
+   `StartFrom.head()`. Like the classic flag it decides only where a subscription without stored progress starts.
 
 What each port keeps or changes in delivery:
 
