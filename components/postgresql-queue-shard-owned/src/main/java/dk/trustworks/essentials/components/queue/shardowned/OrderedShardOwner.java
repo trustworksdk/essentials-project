@@ -660,6 +660,16 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
     }
 
     /** The earlier of two {@link System#nanoTime()} values, compared by difference as nanoTime requires. */
+    /**
+     * The sweep's cadence, or a delayed row come due. The due time is the wake-up for a delayed row, and the row is
+     * delivered only by the head sweep - the cursor has passed it - so waking for it without sweeping delivered nothing:
+     * the pass found the owner still due and the row waited for the backed-off sweep after all. The sweep then books the
+     * shard's next due time afresh.
+     */
+    private boolean sweepDue(long now) {
+        return now - lastSweepNanos >= sweepIntervalNanos || (nextVisibleAtNanos != Long.MAX_VALUE && now - nextVisibleAtNanos >= 0);
+    }
+
     private static long earliest(long a, long b) {
         return a - b <= 0 ? a : b;
     }
@@ -686,7 +696,7 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
 
     @Override
     public boolean batchSweepDue() {
-        return System.nanoTime() - lastSweepNanos >= sweepIntervalNanos;
+        return sweepDue(System.nanoTime());
     }
 
     @Override
@@ -779,7 +789,14 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         // began batching. orderedReadStatements is the one to compare against.
         metrics.cursorReads.increment();
         var lastSeqRead = -1L;
+        // Above everything an earlier read already accounted for, so a value is counted as stepped over once
+        var accountedFor   = Math.max(maxSeen, safeCursor);
+        var steppedOverNew = false;
         for (var row : rows) {
+            if (row.seq() > accountedFor + 1) {
+                steppedOverNew = true;
+            }
+            accountedFor = Math.max(accountedFor, row.seq());
             maxSeen = Math.max(maxSeen, row.seq());
             lastSeqRead = Math.max(lastSeqRead, row.seq());
             accept(row);
@@ -788,6 +805,9 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
         // the probe is not in the set, and treating it as retired would step over it. See ShardOwnedStorage. Retiring
         // uses the PREVIOUS probe instead - see runningAtLastProbe.
         advanceWatermark(connection, rows.size() >= readLimit ? lastSeqRead : READ_NOT_CAPPED, probe);
+        if (steppedOverNew) {
+            refreshNextVisible(connection);
+        }
 
         var now           = System.nanoTime();
         var sweptThisPass = false;
@@ -801,7 +821,7 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
                 lastSweepNanos = now;
                 sweptThisPass = true;
             }
-        } else if (now - lastSweepNanos >= sweepIntervalNanos) {
+        } else if (sweepDue(now)) {
             sweep(connection);
             lastSweepNanos = now;
             sweptThisPass = true;
@@ -1540,6 +1560,24 @@ final class OrderedShardOwner implements BatchReadableOwner, HorizonProbingOwner
             watermarkCandidates.addLast(new WatermarkCandidate(maxSeen, running, now));
             metrics.maxWatermarkLagSeq.accumulateAndGet((int) Math.min(Integer.MAX_VALUE, maxSeen - safeCursor),
                                                         Math::max);
+        }
+    }
+
+    /**
+     * A value this pass's read stepped over may be a delayed row, due before the time the last head sweep booked as this
+     * shard's next one. That time is the owner's only wake-up for a delayed row - the watermark steps over it once its
+     * writer has committed - and the sweep that refreshes it backs off to {@code maxSweepInterval} on a quiet shard, so
+     * when the shard already held a delayed row due much later, a message delayed by seconds waited for the next
+     * backed-off sweep. One index-only statement, issued only by a read that stepped over a value no earlier read had,
+     * the batched read included; the earlier of the booked time and the fresh one is kept.
+     */
+    private void refreshNextVisible(Connection connection) throws SQLException {
+        var untilNext = storage.millisUntilNextVisible(connection, ShardOwnedSchema.ORDERED_TABLE, shard);
+        metrics.orderedReadStatements.increment();
+        metrics.nextVisibleRefreshes.increment();
+        if (untilNext.isPresent()) {
+            var fresh = System.nanoTime() + untilNext.getAsLong() * 1_000_000L;
+            nextVisibleAtNanos = nextVisibleAtNanos == Long.MAX_VALUE ? fresh : earliest(nextVisibleAtNanos, fresh);
         }
     }
 

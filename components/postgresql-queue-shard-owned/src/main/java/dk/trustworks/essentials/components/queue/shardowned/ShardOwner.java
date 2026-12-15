@@ -537,6 +537,16 @@ final class ShardOwner implements LeasedOwner {
     }
 
     /** The earlier of two {@link System#nanoTime()} values, compared by difference as nanoTime requires. */
+    /**
+     * The sweep's cadence, or a delayed row come due. The due time is the wake-up for a delayed row, and the row is
+     * delivered only by the head sweep - the cursor has passed it - so waking for it without sweeping delivered nothing:
+     * the pass found the owner still due and the row waited for the backed-off sweep after all. The sweep then books the
+     * shard's next due time afresh.
+     */
+    private boolean sweepDue(long now) {
+        return now - lastSweepNanos >= sweepIntervalNanos || (nextVisibleAtNanos != Long.MAX_VALUE && now - nextVisibleAtNanos >= 0);
+    }
+
     private static long earliest(long a, long b) {
         return a - b <= 0 ? a : b;
     }
@@ -635,6 +645,7 @@ final class ShardOwner implements LeasedOwner {
         metrics.cursorReads.increment();
         metrics.cursorRowsRead.add(rows.size());
 
+        var bookedHole = false;
         for (var row : rows) {
             // Before the cursor moves, never after. A row we cannot dispatch must still be there for
             // the next read; advancing past it would leave it to the head sweep and register the gap
@@ -650,6 +661,7 @@ final class ShardOwner implements LeasedOwner {
                     }
                     if (pendingHoles.putIfAbsent(missing, System.nanoTime()) == null) {
                         metrics.holesObserved.increment();
+                        bookedHole = true;
                     }
                 }
                 cursor = Math.max(cursor, row.seq());
@@ -660,6 +672,10 @@ final class ShardOwner implements LeasedOwner {
             }
         }
 
+        if (bookedHole) {
+            refreshNextVisible(connection);
+        }
+
         var now = System.nanoTime();
         delivered += dispatchDueRetries(connection, now);
         if (!pendingHoles.isEmpty() && now - lastChaseNanos >= settings.chaseDelayNanos()) {
@@ -667,7 +683,7 @@ final class ShardOwner implements LeasedOwner {
             lastChaseNanos = now;
         }
         var sweptThisPass = false;
-        if (now - lastSweepNanos >= sweepIntervalNanos) {
+        if (sweepDue(now)) {
             delivered += sweepFromHead(connection);
             lastSweepNanos = now;
             sweptThisPass = true;
@@ -724,6 +740,24 @@ final class ShardOwner implements LeasedOwner {
         }
     }
 
+
+    /**
+     * A hole the cursor read just stepped over may be a delayed row, due before the time the last head sweep booked as
+     * this shard's next one. That time is the owner's only wake-up for a delayed row, and the sweep that refreshes it
+     * backs off to {@code maxSweepInterval} on a quiet shard: when the shard already held a delayed row due much later,
+     * a message delayed by seconds was delivered at the next backed-off sweep, because its hole was written off after
+     * {@code holeExpiry} or never chased past {@code maxHolesPerChase}. One index-only statement, issued only by a read
+     * that booked a new hole; the earlier of the booked time and the fresh one is kept, so a time the sweep booked is
+     * never pushed out.
+     */
+    private void refreshNextVisible(Connection connection) throws SQLException {
+        var untilNext = storage.millisUntilNextVisible(connection, shard);
+        metrics.nextVisibleRefreshes.increment();
+        if (untilNext.isPresent()) {
+            var fresh = System.nanoTime() + untilNext.getAsLong() * 1_000_000L;
+            nextVisibleAtNanos = nextVisibleAtNanos == Long.MAX_VALUE ? fresh : earliest(nextVisibleAtNanos, fresh);
+        }
+    }
 
     private int chaseHoles(Connection connection) throws SQLException {
         List<Long> candidates;

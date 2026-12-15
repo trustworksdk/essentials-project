@@ -80,6 +80,11 @@ public final class ShardOwnerMetrics {
     public final LongAdder     holeChaseQueries                 = new LongAdder();
     public final LongAdder     holeResolutionNanos              = new LongAdder();
     public final LongAdder     headSweeps                       = new LongAdder();
+    /**
+     * Next-due-time lookups a cursor read issued because it stepped over a value it had not seen before: possibly a
+     * delayed row due before the time the last head sweep booked. Never issued by a read that stepped over nothing.
+     */
+    public final LongAdder     nextVisibleRefreshes             = new LongAdder();
     public final LongAdder     sweepRecoveries                  = new LongAdder();
     /**
      * Ordered lane only: the part of {@code sweepRecoveries} the cursor had already passed. A row the head sweep found
@@ -610,6 +615,7 @@ public final class ShardOwnerMetrics {
         snapshot.put("holesAbandoned", holesAbandoned.sum());
         snapshot.put("holeChaseQueries", holeChaseQueries.sum());
         snapshot.put("headSweeps", headSweeps.sum());
+        snapshot.put("nextVisibleRefreshes", nextVisibleRefreshes.sum());
         snapshot.put("sweepRecoveries", sweepRecoveries.sum());
         snapshot.put("sweepRecoveriesBehindCursor", sweepRecoveriesBehindCursor.sum());
         snapshot.put("ackFlushes", ackFlushes.sum());

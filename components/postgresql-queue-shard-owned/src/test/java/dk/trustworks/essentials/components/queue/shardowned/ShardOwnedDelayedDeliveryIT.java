@@ -143,6 +143,73 @@ class ShardOwnedDelayedDeliveryIT {
         }
     }
 
+    /**
+     * The owner learns when its shard's next delayed row comes due from the head sweep, and the sweep backs off to
+     * {@code maxSweepInterval} on a quiet shard. When the shard already held a delayed row due much later - a timer two
+     * hours out - the last sweep left that later time as the wake-up, so a message enqueued afterwards with a short
+     * delay was delivered by the next backed-off sweep instead of on time: its hole was written off after
+     * {@code holeExpiry} (or never chased, past {@code maxHolesPerChase}), and on the ordered lane the watermark stepped
+     * over it. Measured on a timer workload as a p99 lateness of 4-15 s for probes five seconds out.
+     * <p>
+     * The sweep interval is pinned at thirty seconds here, so a delivery that waits for the next sweep cannot pass.
+     */
+    @Test
+    void a_delayed_message_is_delivered_on_time_when_its_shard_already_holds_a_later_delayed_row() throws Exception {
+        var queueId = (short) 2;
+        ShardOwnedSchema.registerQueue(dataSource, queueId, 1);
+        var settings = ShardOwnerSettings.builder()
+                                         .setHoleExpiry(Duration.ofMillis(200))
+                                         .setSweepInterval(Duration.ofSeconds(30))
+                                         .setMaxSweepInterval(Duration.ofSeconds(30))
+                                         .build();
+        // All three ordered keys on one unit, the far row's, so the delayed one is stepped over by the read that returns
+        // the undelayed one, below a due time the sweep booked from the far row
+        var keys = keysOnTheUnitOf("far", 2);
+        var arrivals = new ConcurrentHashMap<String, Long>();
+        try (var queue = new PostgresqlMessageQueue(dataSource, queueId, 1, "delay-4", settings)) {
+            // Enqueued before anything consumes, so the takeover pass's head sweep finds them and books two hours out
+            // as the shard's next due time on both lanes
+            queue.enqueue(List.of(Message.delayed("far".getBytes(StandardCharsets.UTF_8), 1, Duration.ofHours(2)),
+                                  Message.delayedOrdered("far-ordered".getBytes(StandardCharsets.UTF_8), 1, "far", 0L,
+                                                         Duration.ofHours(2))));
+            queue.consume((messageId, key, payload, payloadType) -> arrivals.putIfAbsent(new String(payload, StandardCharsets.UTF_8),
+                                                                                         System.currentTimeMillis()),
+                          ConsumerOptions.defaults());
+            Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> queue.isStarted());
+            // Past the takeover sweep, and past holeExpiry so nothing from the takeover is still being chased
+            Thread.sleep(1_000L);
+
+            // Each delayed message is followed by an undelayed one on its lane, so the cursor read returns a row above
+            // it and steps over it, the way it does under traffic
+            var enqueuedAt = System.currentTimeMillis();
+            queue.enqueue(List.of(Message.delayed("soon".getBytes(StandardCharsets.UTF_8), 1, Duration.ofSeconds(1)),
+                                  Message.of("now".getBytes(StandardCharsets.UTF_8), 1),
+                                  Message.delayedOrdered("soon-ordered".getBytes(StandardCharsets.UTF_8), 1, keys.get(0), 0L,
+                                                         Duration.ofSeconds(1)),
+                                  Message.ordered("now-ordered".getBytes(StandardCharsets.UTF_8), 1, keys.get(1), 0L)));
+
+            Awaitility.await().atMost(Duration.ofSeconds(8))
+                      .until(() -> arrivals.containsKey("soon") && arrivals.containsKey("soon-ordered"));
+            for (var body : List.of("soon", "soon-ordered")) {
+                var waited = arrivals.get(body) - enqueuedAt;
+                assertThat(waited).describedAs("%s must not arrive early", body).isGreaterThanOrEqualTo(900L);
+                assertThat(waited).describedAs("%s must arrive when due, not at the next sweep", body).isLessThan(2_500L);
+            }
+            assertThat(arrivals).describedAs("the two-hour rows must stay where they are").doesNotContainKeys("far", "far-ordered");
+        }
+    }
+
+    private static List<String> keysOnTheUnitOf(String key, int count) {
+        var unit = ShardOwnedSchema.unitForKey(key, ShardOwnedSchema.ORDERED_UNITS);
+        var keys = new ArrayList<String>();
+        for (var candidate = 0; keys.size() < count; candidate++) {
+            if (ShardOwnedSchema.unitForKey("key-" + candidate, ShardOwnedSchema.ORDERED_UNITS) == unit) {
+                keys.add("key-" + candidate);
+            }
+        }
+        return keys;
+    }
+
     private static ShardOwnerSettings withHoleExpiry(Duration holeExpiry) {
         return ShardOwnerSettings.builder().setHoleExpiry(holeExpiry).build();
     }
