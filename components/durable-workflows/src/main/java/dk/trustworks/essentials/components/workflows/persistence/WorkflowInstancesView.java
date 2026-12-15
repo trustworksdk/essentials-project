@@ -87,11 +87,27 @@ public final class WorkflowInstancesView implements Lifecycle {
     private ViewProjection projection(WorkflowName name) {
         return ViewProjection.builder(SUBSCRIBER, EventLogHistoryStore.aggregateType(name).toString())
                              .consistency(ConsistencyMode.CONTIGUOUS)
+                             .errors(pageSettings(eventLog.settings()))
                              .transactions(transactions)
                              // The page connection, not context.handle(): only UnitOfWorkPageTransactions binds a JDBI handle, and the
                              // Spring starter's page source (SpringPageTransactions) binds none
                              .onPage((events, context) -> applyPage(name, events, context.connection()))
                              .build(eventLog, WorkflowJson.eventSerializer());
+    }
+
+    /**
+     * The event log's error settings with pages of a whole catch-up read: when the view falls more than an inbox behind,
+     * the subscription detaches and catches up in reads of {@link EventLogSettings#catchUpPageSize()} events, and pages of
+     * the engine-wide {@link EventLogSettings#pageSize()} would apply each read in several transactions. A page's fixed
+     * cost (its transaction, the resume point, one batched upsert) then caps how fast the view catches up, below the rate
+     * the engine writes histories at under a burst of starts, so the lag grew for as long as the burst lasted (phase 11
+     * gate: ~3 s after 200 000 starts). Attached and keeping up, pages stay as small as the batches the reader hands over.
+     */
+    static ErrorSettings pageSettings(EventLogSettings settings) {
+        var defaults = ErrorSettings.defaults(settings);
+        var pageSize = Math.min(Math.max(defaults.pageSize(), settings.catchUpPageSize()), ErrorSettings.MAX_PAGE_SIZE);
+        return new ErrorSettings(defaults.retryAttempts(), defaults.backoffStart(), defaults.backoffMax(), pageSize,
+                                 defaults.parkedRetryInitial(), defaults.parkedRetryMax());
     }
 
     @Override
