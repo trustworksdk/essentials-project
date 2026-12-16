@@ -49,8 +49,8 @@ public final class GreetingFlow implements WorkflowDefinition<GreetingFlow.Input
     public List<Effect> decide(Input input, Fact fact, Instant at) {
         return switch (fact) {
             case Started _ -> List.of(schedule("greet", new Greet(input.name())));
-            case ActivityCompleted(var step, var result) -> List.of(complete(result));
-            case ActivityFailed(var step, var failure) -> List.of(fail(failure.message()));
+            case ActivityCompleted(_, var result) -> List.of(complete(result));
+            case ActivityFailed(_, var failure) -> List.of(fail(failure.message()));
             default -> List.of();
         };
     }
