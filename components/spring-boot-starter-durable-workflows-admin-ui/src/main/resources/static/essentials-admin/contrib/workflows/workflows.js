@@ -105,9 +105,16 @@
 
     async function instancesCard() {
         const status = [...wf.statuses].map((s) => `&status=${enc(s)}`).join('');
+        const load = () => api(`/workflows/instances?type=${enc(wf.type)}&version=${enc(wf.version)}&offset=${wf.offset}&limit=${wf.limit}${status}`);
         let page;
         try {
-            page = await api(`/workflows/instances?type=${enc(wf.type)}&version=${enc(wf.version)}&offset=${wf.offset}&limit=${wf.limit}${status}`);
+            page = await load();
+            /* The page is past the end (instances left the filter since the offset was set): step back to the
+               last page that has instances and fetch once more. */
+            if (page.instances.length === 0 && page.offset > 0 && page.total > 0) {
+                wf.offset = Math.max(0, Math.floor((page.total - 1) / wf.limit) * wf.limit);
+                page = await load();
+            }
         } catch (err) {
             return card('Instances', errorState(err, READER));
         }
@@ -121,12 +128,13 @@
               <td class="truncate" title="${esc(i.lastError ?? '')}">${i.lastError ? esc(i.lastError) : nil()}</td>
               <td>${ts(i.nextTimer)}</td><td>${ts(i.updatedAt)}</td></tr>`;
         });
-        const from = page.total === 0 ? 0 : page.offset + 1;
-        const to = page.offset + page.instances.length;
+        const shown = page.instances.length;
+        const from = shown === 0 ? 0 : page.offset + 1;
+        const to = shown === 0 ? 0 : page.offset + shown;
         const pager = `<div class="pager">
             <span>${num(from)}–${num(to)} of ${num(page.total)}</span>
             <button class="btn btn-sm" data-wf-page="-1" ${page.offset > 0 ? '' : 'disabled'}>Previous</button>
-            <button class="btn btn-sm" data-wf-page="1" ${to < page.total ? '' : 'disabled'}>Next</button></div>`;
+            <button class="btn btn-sm" data-wf-page="1" ${shown > 0 && to < page.total ? '' : 'disabled'}>Next</button></div>`;
         return card('Instances',
             table([{ label: 'Type' }, { label: 'Version', num: true }, { label: 'Workflow id' }, { label: 'Status' },
                    { label: 'Current step' }, { label: 'Attempt', num: true }, { label: 'Last error' }, { label: 'Next timer' },
@@ -136,18 +144,22 @@
 
     async function detailCard() {
         const { type, workflowId } = wf.selected;
+        /* The flash belongs to this render of this instance: read and clear it before the load, so a failed load
+           cannot carry it over to the next instance opened. */
+        const flashed = wf.flash;
+        wf.flash = null;
+        const flash = flashed ? `<div class="banner banner-${flashed.kind === 'info' ? 'info' : 'warning'}"><span aria-hidden="true">${flashed.kind === 'info' ? '●' : '▲'}</span>
+            <div>${esc(flashed.text)}</div></div>` : '';
+        const close = '<div class="toolbar"><div class="spacer"></div><button class="btn btn-sm" data-wf-close>Close</button></div>';
         let detail;
         try {
             detail = await api(`/workflows/instances/${enc(type)}/${enc(workflowId)}`);
         } catch (err) {
             /* card() escapes its title */
-            return card(`Instance ${workflowId}`, errorState(err, READER));
+            return card(`Instance ${workflowId}`, `${close}${flash}${errorState(err, READER)}`);
         }
         const i = detail.instance;
         const ended = ENDED.has(i.status);
-        const flash = wf.flash ? `<div class="banner banner-${wf.flash.kind === 'info' ? 'info' : 'warning'}"><span aria-hidden="true">${wf.flash.kind === 'info' ? '●' : '▲'}</span>
-            <div>${esc(wf.flash.text)}</div></div>` : '';
-        wf.flash = null;
 
         const actions = `<div class="toolbar wf-actions" data-type="${esc(i.type)}" data-id="${esc(i.workflowId)}" data-version="${esc(i.version)}">
             <button class="btn btn-sm" data-wf-action="signal" ${writeAttrs(!ended, 'The instance has ended')}>Signal…</button>
@@ -190,7 +202,7 @@
             <td class="num">${e.attempt == null ? nil() : num(e.attempt)}</td>
             <td>${e.summary ? esc(e.summary) : nil()}${payload(e)}</td></tr>`);
 
-        return card(`Instance ${i.workflowId}`, `${flash}${actions}${summary}`, 'GET /workflows/instances/{type}/{workflowId}')
+        return card(`Instance ${i.workflowId}`, `${close}${flash}${actions}${summary}`, 'GET /workflows/instances/{type}/{workflowId}')
             + card('Steps and attempts',
                    table([{ label: 'Step' }, { label: 'Activity' }, { label: 'State' }, { label: 'Scheduled' }, { label: 'Attempts', num: true }],
                          stepRows, { empty: 'No steps scheduled' }), null, true)
@@ -385,12 +397,18 @@
             if (chip) {
                 const s = chip.dataset.wfStatus;
                 wf.statuses.has(s) ? wf.statuses.delete(s) : wf.statuses.add(s);
-                readFilters();
+                /* A chip applies only the status; typed type/version text takes effect on Apply or Enter. */
+                wf.offset = 0;
                 return refresh();
             }
             if (e.target.closest('[data-wf-apply]')) { readFilters(); return refresh(); }
             if (e.target.closest('[data-wf-clear]')) {
-                Object.assign(wf, { type: '', version: '', statuses: new Set(), offset: 0 });
+                Object.assign(wf, { type: '', version: '', statuses: new Set(), offset: 0, selected: null, flash: null });
+                return refresh();
+            }
+            if (e.target.closest('[data-wf-close]')) {
+                wf.selected = null;
+                wf.flash = null;
                 return refresh();
             }
             const pageBtn = e.target.closest('[data-wf-page]');
@@ -403,6 +421,7 @@
                 const picked = { type: row.dataset.type, workflowId: row.dataset.id };
                 const same = wf.selected && wf.selected.type === picked.type && wf.selected.workflowId === picked.workflowId;
                 wf.selected = same ? null : picked;
+                wf.flash = null;
                 return refresh();
             }
             const action = e.target.closest('[data-wf-action]');
