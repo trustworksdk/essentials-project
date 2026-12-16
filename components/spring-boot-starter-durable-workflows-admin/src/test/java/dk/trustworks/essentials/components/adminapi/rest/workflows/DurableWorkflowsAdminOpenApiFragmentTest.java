@@ -190,6 +190,43 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
         }
     }
 
+    @Test
+    void every_status_enum_lists_exactly_the_workflow_instance_statuses() {
+        var expected = Arrays.stream(dk.trustworks.essentials.components.workflows.WorkflowInstanceStatus.values()).map(Enum::name).toList();
+        var enums = new ArrayList<JsonNode>();
+        collectStatusEnums(fragment, enums);
+        // The status query parameter of GET /workflows/instances and ApiWorkflowInstance.status
+        assertThat(enums).hasSize(2);
+        enums.forEach(e -> {
+            var values = new ArrayList<String>();
+            e.forEach(v -> values.add(v.asString()));
+            assertThat(values).containsExactlyElementsOf(expected);
+        });
+    }
+
+    /** Every string enum of a property or parameter named {@code status}, directly or as its array's items. */
+    private static void collectStatusEnums(JsonNode node, List<JsonNode> enums) {
+        if (node.isObject()) {
+            if ("status".equals(node.path("name").asString(null)) && node.has("schema")) {
+                addStringEnum(node.get("schema"), enums);
+            }
+            var properties = node.get("properties");
+            if (properties != null && properties.isObject() && properties.has("status")) {
+                addStringEnum(properties.get("status"), enums);
+            }
+            node.properties().forEach(e -> collectStatusEnums(e.getValue(), enums));
+        } else if (node.isArray()) {
+            node.forEach(child -> collectStatusEnums(child, enums));
+        }
+    }
+
+    private static void addStringEnum(JsonNode schema, List<JsonNode> enums) {
+        var s = "array".equals(schema.path("type").asString(null)) ? schema.path("items") : schema;
+        if ("string".equals(s.path("type").asString(null)) && s.has("enum")) {
+            enums.add(s.get("enum"));
+        }
+    }
+
     private static void collectRefs(JsonNode node, List<String> refs) {
         if (node.isObject()) {
             node.properties().forEach(e -> {

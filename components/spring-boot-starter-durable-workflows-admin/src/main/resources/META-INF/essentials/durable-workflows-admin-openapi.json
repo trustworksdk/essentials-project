@@ -58,7 +58,8 @@
                   "COMPLETED",
                   "FAILED",
                   "TERMINATED",
-                  "DIVERGED"
+                  "DIVERGED",
+                  "VERSION_MISSING"
                 ]
               }
             }
@@ -1194,7 +1195,8 @@
               "COMPLETED",
               "FAILED",
               "TERMINATED",
-              "DIVERGED"
+              "DIVERGED",
+              "VERSION_MISSING"
             ]
           },
           "currentStep": {

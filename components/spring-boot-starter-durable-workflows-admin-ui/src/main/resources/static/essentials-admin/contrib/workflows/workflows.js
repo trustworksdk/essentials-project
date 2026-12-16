@@ -33,7 +33,7 @@
 
     const READER = 'essentials_workflow_reader';
     const WRITER = 'essentials_workflow_writer';
-    const STATUSES = ['RUNNING', 'WAITING_TIMER', 'WAITING_SIGNAL', 'CANCELLING', 'COMPLETED', 'FAILED', 'TERMINATED', 'DIVERGED'];
+    const STATUSES = ['RUNNING', 'WAITING_TIMER', 'WAITING_SIGNAL', 'CANCELLING', 'COMPLETED', 'FAILED', 'TERMINATED', 'DIVERGED', 'VERSION_MISSING'];
     const ENDED = new Set(['COMPLETED', 'FAILED', 'TERMINATED']);
 
     /* ── State ────────────────────────────────────────────────────────────────────────────── */
@@ -51,7 +51,8 @@
 
     const statusBadge = (s) => {
         const kind = { RUNNING: 'good', WAITING_TIMER: 'neutral', WAITING_SIGNAL: 'neutral', CANCELLING: 'warning',
-                       COMPLETED: 'good', FAILED: 'critical', TERMINATED: 'serious', DIVERGED: 'critical' }[s] ?? 'neutral';
+                       COMPLETED: 'good', FAILED: 'critical', TERMINATED: 'serious', DIVERGED: 'critical',
+                       VERSION_MISSING: 'serious' }[s] ?? 'neutral';
         return badge(kind, String(s ?? 'UNKNOWN'));
     };
     const enc = encodeURIComponent;
