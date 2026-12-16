@@ -585,10 +585,51 @@ population is built at about 630 orders/s (2 500 transitions/s), and the instanc
 full-history reads and G96's snapshot interval are the suspects). The p50 ratio failed because the baseline improved
 more than E2.
 
-**Resume here:** profile the instances view under the population build (where its time goes per row written:
-full-history reads, snapshot interval), and E2's step-to-step p50 against the baseline. Propose fixes before changing
-code. Then the fault row with `EXTRA_PROFILES=event-log,workflows ./run-faults.sh F-1` to `F-5`. Logs in
-`/home/vscode/durable-workflows-handoff/phase11-profile/` (`profile6-bothfixes.log`, `gate-allfixes.log`).
+Both queue fixes have since merged to `main` (#93 and #94) and are on this branch.
+
+**Final run, 2026-12-15/16: the gate is met.** `WorkflowPerformanceGateIT` on this branch with the fixes below (log
+`gate-q11b.log`, 326 s), then the fault scripts (`faults-<fault>.log`). All logs are in
+`/home/vscode/durable-workflows-handoff/phase11-profile/`.
+
+| Measure | Measured | Verdict |
+|---|---|---|
+| Throughput | E2 3 447 transitions/s against the baseline's 4 809 steps/s: **0.717** (gate at least 0.5) | pass |
+| Step-to-step latency | p50 E2 1 555 ms against 899 ms: **1.73×** (gate at most 2×); p99 3 627 ms against 2 456 ms: **1.48×** (gate at most 3×) | pass |
+| Timer lateness | 200 000 waiting, 2 000 probes: p50 0.30 ms, **p99 20.6 ms**, max 159 ms | pass |
+| Faults | no fault, F-1, F-2, F-4 and F-5 pass every check (`faults-none.log`, `faults-F-1.log` and so on). F-3 passes on `faults-F-3d.log`, after the two fixes in (e) below. In every run 0 stuck workflow instances and 0 dead letters on `wf:OrderLifecycle` and `wfgate-baseline` | pass |
+| Instances view | during the bursts p99 153 ms; while the 200 000 population was built and the probes ran p50 30 ms, **p99 156 ms**, max 286 ms (gate p99 at most 2 s; was 58 s) | pass |
+
+0 dead letters on both queues, 0 failed instances.
+
+### What fixed the gate
+
+- **(a) Fewer round trips per transition (e1802dc83).** The snapshot read is folded into the heads lock (`LEFT JOIN
+  wf_snapshots`, `FOR UPDATE OF h`), the separate savepoint release is gone, and immediate enqueues are batched.
+  Measured: 16.9 to 15.2 statements per step. On its own it is within noise on p50. `snapshotEvery` stays at 100: E2's
+  histories are about 9 events, so a lower interval only adds snapshot writes.
+- **(b) The instances view folds a page (c9a1db80f).** `InstanceViewFold` keeps an LRU of `HistoryView`s and folds a
+  page of events onto them instead of re-reading each instance's history, with one batched upsert per page. Idle
+  rebuild went from 5 913 to 21 160 rows/s.
+- **(c) View pages as large as a catch-up read (982dbc6e4).** The build's remaining 3.3 s p99 came from catch-up reads
+  of 500 events applied in 5 transactions of 100. A page is now the whole catch-up read.
+- **(d) A stale test (6e5796d7f).** `WorkflowLimitsOnShardOwnedQueuesIT` expected retries, but shard-owned queues
+  dead-letter permanent errors on the first delivery since #85.
+- **(e) The fault harness.** The load driver's steady-state fallback now skips bursts the fault overlapped (d1a3468a6).
+  The gate's feed dated a workflow start from `Instant.now()` at delivery, so an `OrderPlaced` redelivered after
+  `kill -9` started the workflow with a different input and was dead-lettered as a conflicting start (7 messages in
+  `Inbox:OrderWorkflowFeed`). It is now dated from the stored event's timestamp (fcde26222). The general lesson: a start
+  made from an event must be a function of the event alone, or a redelivery is a different start.
+
+Also checked and dropped as a fix: the hole-chase statement (`seq = ANY(...)`) uses the primary key. The measurement IT
+`WorkflowStepLatencyProfileIT` stays uncommitted.
+
+**Phase 11's gate is passed.** All gated phases (0-11) and E3 are done.
+
+**Resume here:** what remains is the release work, which waits for the event log to leave preview (decision P4):
+fold the admin modules into the published ones (the steps under phase 9), write `LLM/LLM-durable-workflows.md`, the
+ESS trap entries, the plugin's references and version, and the release notes, and remove `skipPublishing` (phase 10,
+"Deferred to the release"). The branches `design/durable-workflows` and `feature/phase11-round-trips` are not pushed;
+the maintainer pushes them. After the push the worktree `.claude/worktrees/phase11-round-trips` can be removed.
 
 ## Decisions (2026-12-11)
 
