@@ -67,10 +67,15 @@
         render: async (context) => {
             ctx = context;
             bind(context.host);
+            /* The three cards call independent endpoints: start them together so a render waits for the slowest
+               call, not for the sum. Each card turns a failed API call into an error card, so a failed call does not
+               reject Promise.all. */
+            const [counts, instances, detail] = await Promise.all([
+                countsCard(), instancesCard(), wf.selected ? detailCard() : '']);
             return `${toolbar()}
-              ${await countsCard()}
-              ${await instancesCard()}
-              ${wf.selected ? await detailCard() : ''}
+              ${counts}
+              ${instances}
+              ${detail}
               ${shadowCard()}`;
         }
     });
