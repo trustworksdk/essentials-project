@@ -27,9 +27,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Parity between the Workflows view and the durable workflows admin contract, in both directions, as
- * {@code AdminUiContractParityTest} does for the console and the published contract: every path {@code workflows.js}
- * calls is declared by the module's OpenAPI fragment, and every path the fragment declares is called by the view.
- * Paths are compared as templates: a segment holding a {@code ${...}} expression stands for a path variable.
+ * {@code AdminUiContractParityTest} does for the console and the published contract: every operation
+ * ({@code METHOD path}) {@code workflows.js} calls is declared by the module's OpenAPI fragment, and every operation the
+ * fragment declares is called by the view. Paths are compared as templates: a segment holding a {@code ${...}}
+ * expression stands for a path variable. The method is the {@code method: '...'} of the call's options object, GET when
+ * there is none (as {@code fetch} does). Every query parameter name a call sends is an {@code in: query} parameter of
+ * its operation, so a misspelt name fails here rather than in a browser.
  * <p>
  * Also checks that the script reaches the console only through {@code window.EssentialsAdmin}: every name it takes
  * from it is one {@code admin.js} exports there, so a typo fails here rather than in a browser.
@@ -39,22 +42,50 @@ class WorkflowsUiContractParityTest {
     private static final String  FRAGMENT     = "/META-INF/essentials/durable-workflows-admin-openapi.json";
     private static final String  WORKFLOWS_JS = "/static/essentials-admin/contrib/workflows/workflows.js";
     private static final String  ADMIN_JS     = "/static/essentials-admin/admin.js";
-    private static final Pattern API_CALL     = Pattern.compile("api\\(`([^`]+)`|api\\('([^']+)'");
+    /** The path literal of an {@code api(...)} call and, when its options object names one, the method. */
+    private static final Pattern API_CALL     = Pattern.compile("api\\((?:`([^`]+)`|'([^']+)')(?:\\s*,\\s*\\{[^}]*?\\bmethod:\\s*'(\\w+)')?");
+    /** A query parameter name in a query string: {@code ?name=} or {@code &name=}. */
+    private static final Pattern QUERY_NAME   = Pattern.compile("[?&]([A-Za-z_]\\w*)=");
+    /** A bare {@code ${variable}} in a query string, whose value is a query string built elsewhere in the script. */
+    private static final Pattern QUERY_PART   = Pattern.compile("\\$\\{(\\w+)}");
+    private static final Set<String> HTTP_METHODS = Set.of("get", "put", "post", "delete", "patch", "head", "options");
     private static final Pattern IMPORTED     = Pattern.compile("const \\{([^}]+)} = window\\.EssentialsAdmin;");
     private static final Pattern EXPORTED     = Pattern.compile("window\\.EssentialsAdmin = Object\\.freeze\\(\\{(.*?)}\\);", Pattern.DOTALL);
     /** An element's tag and a data-wf-* attribute in its opening tag (no '<' or '>' in between). */
     private static final Pattern CLICK_HOOK   = Pattern.compile("<(\\w+)\\b[^<>]*?\\bdata-wf-([\\w-]+)");
 
-    private static Set<String> contractPaths;
-    private static String      workflowsJs;
-    private static String      adminJs;
+    private static Set<String>              contractPaths;
+    /** Each operation of the fragment ({@code METHOD path}) and the names of its {@code in: query} parameters. */
+    private static Map<String, Set<String>> contractOperations;
+    private static String                   workflowsJs;
+    private static String                   adminJs;
 
     @BeforeAll
     static void load() throws Exception {
         try (InputStream fragment = WorkflowsUiContractParityTest.class.getResourceAsStream(FRAGMENT)) {
             assertThat(fragment).as("the fragment must be on the classpath at %s", FRAGMENT).isNotNull();
             contractPaths = new TreeSet<>();
-            new ObjectMapper().readTree(fragment).get("paths").propertyNames().forEach(contractPaths::add);
+            contractOperations = new TreeMap<>();
+            var paths = new ObjectMapper().readTree(fragment).get("paths");
+            for (var path : paths.propertyNames()) {
+                contractPaths.add(path);
+                var operations = paths.get(path);
+                for (var method : operations.propertyNames()) {
+                    if (!HTTP_METHODS.contains(method)) {
+                        continue; // a path-level key such as parameters or summary
+                    }
+                    var queryNames = new TreeSet<String>();
+                    var parameters = operations.get(method).get("parameters");
+                    if (parameters != null) {
+                        parameters.forEach(parameter -> {
+                            if ("query".equals(parameter.path("in").asString())) {
+                                queryNames.add(parameter.get("name").asString());
+                            }
+                        });
+                    }
+                    contractOperations.put(method.toUpperCase(Locale.ROOT) + " " + path, queryNames);
+                }
+            }
         }
         workflowsJs = read(WORKFLOWS_JS);
         adminJs = read(ADMIN_JS);
@@ -67,24 +98,55 @@ class WorkflowsUiContractParityTest {
         }
     }
 
-    /** Keeps the comparisons from passing vacuously: the controller has eleven endpoints on eleven paths. */
+    /**
+     * Keeps the comparisons from passing vacuously: the controller has eleven endpoints on eleven paths, and both the
+     * method and the query names (one of them built outside the call) are read from the calls.
+     */
     @Test
     void both_sides_are_discovered() {
         assertThat(contractPaths).hasSize(11);
+        assertThat(contractOperations).hasSize(11);
         assertThat(calledPaths()).hasSize(11);
+        var calls = calls(workflowsJs);
+        assertThat(calls.keySet()).hasSize(11)
+                                  .contains("POST /workflows/instances/{type}/{workflowId}/retry", "GET /workflows/running-per-version");
+        assertThat(calls.get("GET /workflows/instances")).containsExactlyInAnyOrder("type", "version", "offset", "limit", "status");
+        assertThat(calls.get("POST /workflows/instances/{type}/{workflowId}/upgrade")).containsExactly("toVersion");
     }
 
     @Test
-    void every_path_the_page_calls_is_declared_by_the_contract() {
-        assertThat(contractPaths).as("workflows.js calls a path the durable workflows fragment does not declare")
-                                 .containsAll(calledPaths());
+    void every_operation_the_page_calls_is_declared_by_the_contract() {
+        assertThat(contractOperations.keySet()).as("workflows.js calls an operation (method and path) the durable workflows fragment does not declare")
+                                               .containsAll(calls(workflowsJs).keySet());
     }
 
     @Test
-    void every_contract_path_is_surfaced_by_the_page() {
-        var uncovered = new TreeSet<>(contractPaths);
-        uncovered.removeAll(calledPaths());
+    void every_contract_operation_is_surfaced_by_the_page() {
+        var uncovered = new TreeSet<>(contractOperations.keySet());
+        uncovered.removeAll(calls(workflowsJs).keySet());
         assertThat(uncovered).as("the durable workflows API has an operation the Workflows view does not offer").isEmpty();
+    }
+
+    @Test
+    void every_query_parameter_the_page_sends_is_declared_by_its_operation() {
+        calls(workflowsJs).forEach((operation, queryNames) -> {
+            if (contractOperations.containsKey(operation)) {
+                assertThat(contractOperations.get(operation)).as("query parameters of %s in the fragment", operation).containsAll(queryNames);
+            }
+        });
+    }
+
+    /** The gate sees what a path-only comparison missed: a POST sent without its method, and a misspelt query name. */
+    @Test
+    void a_missing_method_or_a_misspelt_query_name_fails_the_comparison() {
+        var withoutMethod = workflowsJs.replace("/retry`, { method: 'POST' })", "/retry`)");
+        assertThat(withoutMethod).isNotEqualTo(workflowsJs);
+        assertThat(calls(withoutMethod)).containsKey("GET /workflows/instances/{type}/{workflowId}/retry");
+        assertThat(contractOperations).doesNotContainKey("GET /workflows/instances/{type}/{workflowId}/retry");
+
+        var misspelt = workflowsJs.replace("/upgrade?toVersion=", "/upgrade?to_version=");
+        assertThat(misspelt).isNotEqualTo(workflowsJs);
+        assertThat(calls(misspelt).get("POST /workflows/instances/{type}/{workflowId}/upgrade")).containsExactly("to_version");
     }
 
     /**
@@ -163,6 +225,39 @@ class WorkflowsUiContractParityTest {
             paths.add(templatise(matcher.group(1) != null ? matcher.group(1) : matcher.group(2)));
         }
         return paths;
+    }
+
+    /**
+     * Each operation ({@code METHOD path}) the script calls, with the query parameter names it sends there: those in the
+     * literal, and those of a query string a bare {@code ${variable}} in it inserts, read from that variable's
+     * {@code const} declaration in the script.
+     */
+    private static SortedMap<String, Set<String>> calls(String script) {
+        var calls   = new TreeMap<String, Set<String>>();
+        var matcher = API_CALL.matcher(script);
+        while (matcher.find()) {
+            var rawPath    = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            var method     = matcher.group(3) != null ? matcher.group(3).toUpperCase(Locale.ROOT) : "GET";
+            var queryNames = calls.computeIfAbsent(method + " " + templatise(rawPath), operation -> new TreeSet<>());
+            var query      = rawPath.contains("?") ? rawPath.substring(rawPath.indexOf('?')) : "";
+            queryNames.addAll(queryNames(query));
+            var parts = QUERY_PART.matcher(query);
+            while (parts.find()) {
+                var declaration = Pattern.compile("const " + parts.group(1) + " = ([^;]+);").matcher(script);
+                assertThat(declaration.find()).as("the query string %s inserts is declared with const in workflows.js", parts.group()).isTrue();
+                queryNames.addAll(queryNames(declaration.group(1)));
+            }
+        }
+        return calls;
+    }
+
+    private static Set<String> queryNames(String query) {
+        var names   = new TreeSet<String>();
+        var matcher = QUERY_NAME.matcher(query);
+        while (matcher.find()) {
+            names.add(matcher.group(1));
+        }
+        return names;
     }
 
     private static String templatise(String rawPath) {

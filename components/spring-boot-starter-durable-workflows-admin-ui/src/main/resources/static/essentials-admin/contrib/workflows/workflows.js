@@ -23,8 +23,9 @@
  * DOM ids of the console's markup. The only ids used here are this view's own (wf*). Listeners hang off ctx.host.
  *
  * Every byte of data comes from the durable workflows admin API and is escaped with esc() before it reaches the HTML.
- * WorkflowsUiContractParityTest checks every path below against the module's OpenAPI fragment, in both directions,
- * so each path must appear literally in an api(...) call.
+ * WorkflowsUiContractParityTest checks every operation below (method and path) against the module's OpenAPI fragment,
+ * in both directions, and each query parameter name against its operation's: so each path must appear literally in an
+ * api(...) call, with method: '...' in the call's options for anything but GET.
  */
 'use strict';
 

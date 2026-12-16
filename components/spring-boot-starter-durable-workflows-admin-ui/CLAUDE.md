@@ -41,7 +41,7 @@ No Docker.
 
 | Test | Gates |
 |---|---|
-| `WorkflowsUiContractParityTest` | Every path `workflows.js` calls is in the OpenAPI fragment and vice versa (11 paths; paths must appear literally in `api(...)` calls); every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable) |
+| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (11 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable) |
 | `WorkflowsAdminViewRenderTest` | The console's real `index.html` renders the nav entry, section, stylesheet and script for a reader (and `data-granted="write"` for a writer or admin), and none of it for a viewer with only the writer or payload role, or none |
 | `DurableWorkflowsAdminUiAutoConfigurationTest` | The view bean exists only with the workflows API and the console; `ContributedAdminViews` accepts it; the console's controller is not replaced; both switches; assets packaged; registration |
 
