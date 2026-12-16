@@ -42,6 +42,8 @@ class WorkflowsUiContractParityTest {
     private static final Pattern API_CALL     = Pattern.compile("api\\(`([^`]+)`|api\\('([^']+)'");
     private static final Pattern IMPORTED     = Pattern.compile("const \\{([^}]+)} = window\\.EssentialsAdmin;");
     private static final Pattern EXPORTED     = Pattern.compile("window\\.EssentialsAdmin = Object\\.freeze\\(\\{(.*?)}\\);", Pattern.DOTALL);
+    /** An element's tag and a data-wf-* attribute in its opening tag (no '<' or '>' in between). */
+    private static final Pattern CLICK_HOOK   = Pattern.compile("<(\\w+)\\b[^<>]*?\\bdata-wf-([\\w-]+)");
 
     private static Set<String> contractPaths;
     private static String      workflowsJs;
@@ -111,6 +113,22 @@ class WorkflowsUiContractParityTest {
                                     "#modal", "pageTitle", "data-section")) {
             assertThat(workflowsJs).as("workflows.js uses the console internal %s", internal).doesNotContain(internal);
         }
+    }
+
+    /**
+     * Every element the view's click listener reacts to ({@code data-wf-*} hooks) is a {@code <button>}, so a keyboard
+     * or screen-reader user reaches it and Enter or Space activates it; a row or cell click alone is not reachable.
+     */
+    @Test
+    void every_click_target_is_a_button_so_the_keyboard_reaches_it() {
+        var matcher = CLICK_HOOK.matcher(workflowsJs);
+        var hooks   = new TreeMap<String, Set<String>>();
+        while (matcher.find()) {
+            hooks.computeIfAbsent(matcher.group(2), hook -> new TreeSet<>()).add(matcher.group(1));
+        }
+        assertThat(hooks).as("the data-wf-* hooks workflows.js renders")
+                         .containsKeys("status", "apply", "clear", "close", "page", "select", "action", "upgrade-all", "shadow");
+        hooks.forEach((hook, tags) -> assertThat(tags).as("elements carrying data-wf-%s", hook).containsExactly("button"));
     }
 
     private static Set<String> names(String list) {

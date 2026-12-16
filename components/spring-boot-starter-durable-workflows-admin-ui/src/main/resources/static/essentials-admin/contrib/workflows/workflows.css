@@ -23,6 +23,9 @@
 .wf-chip { font: inherit; font-size: 12px; cursor: pointer; background: var(--surface-1); color: var(--ink-secondary); }
 .wf-chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 
+/* The workflow id button in a truncated cell: it carries the cell's ellipsis itself. */
+.wf-select { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .wf-actions { margin-bottom: 12px; }
 tr.wf-current td { background: color-mix(in oklab, var(--accent) 8%, transparent); }
 tr.wf-attempt td { padding-left: 28px; color: var(--ink-secondary); font-size: 12px; }

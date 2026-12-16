@@ -120,9 +120,12 @@
         }
         const rows = page.instances.map((i) => {
             const selected = wf.selected && wf.selected.type === i.type && wf.selected.workflowId === i.workflowId;
-            return `<tr class="${selected ? 'is-selected' : ''}" data-wf-select data-type="${esc(i.type)}" data-id="${esc(i.workflowId)}" style="cursor:pointer">
+            /* The workflow id is a real button, so the keyboard reaches the detail (Enter and Space activate it);
+               a click anywhere else on the row opens the same instance. */
+            return `<tr class="${selected ? 'is-selected' : ''}" style="cursor:pointer">
               <td class="mono">${esc(i.type)}</td><td class="num">${num(i.version)}</td>
-              <td class="mono truncate" title="${esc(i.workflowId)}">${esc(i.workflowId)}</td>
+              <td class="mono truncate" title="${esc(i.workflowId)}"><button class="link wf-select" data-wf-select data-type="${esc(i.type)}" data-id="${esc(i.workflowId)}"
+                aria-pressed="${!!selected}">${esc(i.workflowId)}</button></td>
               <td>${statusBadge(i.status)}</td>
               <td class="mono">${i.currentStep ? esc(i.currentStep) : nil()}</td><td class="num">${num(i.attempt)}</td>
               <td class="truncate" title="${esc(i.lastError ?? '')}">${i.lastError ? esc(i.lastError) : nil()}</td>
@@ -416,13 +419,16 @@
                 wf.offset = Math.max(0, wf.offset + Number(pageBtn.dataset.wfPage) * wf.limit);
                 return refresh();
             }
-            const row = e.target.closest('[data-wf-select]');
-            if (row) {
-                const picked = { type: row.dataset.type, workflowId: row.dataset.id };
+            /* The instance's button, or any other cell of its row: only an instance row holds a [data-wf-select]. */
+            const select = e.target.closest('[data-wf-select]') ?? e.target.closest('tr')?.querySelector('[data-wf-select]');
+            if (select) {
+                const picked = { type: select.dataset.type, workflowId: select.dataset.id };
                 const same = wf.selected && wf.selected.type === picked.type && wf.selected.workflowId === picked.workflowId;
                 wf.selected = same ? null : picked;
                 wf.flash = null;
-                return refresh();
+                /* The re-render replaces the button: give focus back to this instance's, so the keyboard keeps its place. */
+                return Promise.resolve(refresh()).then(() => [...host.querySelectorAll('[data-wf-select]')]
+                    .find((b) => b.dataset.type === picked.type && b.dataset.id === picked.workflowId)?.focus());
             }
             const action = e.target.closest('[data-wf-action]');
             if (action && !action.disabled && canWrite()) {
