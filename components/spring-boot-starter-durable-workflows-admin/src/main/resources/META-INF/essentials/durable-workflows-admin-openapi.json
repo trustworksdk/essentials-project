@@ -79,7 +79,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Page size; clamped by the SPI.",
+            "description": "Page size; at most 1000, a larger value is clamped to 1000.",
             "required": false,
             "schema": {
               "type": "integer",

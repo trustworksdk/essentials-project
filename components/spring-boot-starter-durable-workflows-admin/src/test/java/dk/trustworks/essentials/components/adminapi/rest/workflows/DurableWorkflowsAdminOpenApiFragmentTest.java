@@ -32,7 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * has exactly one path and method in the fragment and the fragment has nothing else, every operation lists its roles
  * under {@code x-required-roles} (the extension the generated admin API contract uses), exactly the operations whose
  * response carries application payloads list the payload roles under {@code x-payload-roles}, every path parameter is
- * declared and every schema reference resolves. Parsed with Jackson 3 only: swagger-core (Jackson 2) is banned here.
+ * declared, every query parameter and request body matches the handler's {@code @RequestParam}s and {@code @RequestBody}
+ * (name, required flag, default) and every schema reference resolves. Parsed with Jackson 3 only: swagger-core (Jackson 2) is banned here.
  */
 class DurableWorkflowsAdminOpenApiFragmentTest {
     private static final String  FRAGMENT       = "/META-INF/essentials/durable-workflows-admin-openapi.json";
@@ -149,7 +150,7 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             var declared = new HashSet<String>();
             if (operation.has("parameters")) {
                 operation.get("parameters").forEach(p -> {
-                    if (p.get("in").asString().equals("path")) {
+                    if ("path".equals(p.get("in").asString())) {
                         declared.add(p.get("name").asString());
                     }
                 });
@@ -158,6 +159,74 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             PATH_PARAMETER.matcher(path).results().forEach(m -> inTemplate.add(m.group(1)));
             assertThat(declared).as(key).isEqualTo(inTemplate);
         });
+    }
+
+    /**
+     * Every {@code @RequestParam} of a handler is an {@code in: query} parameter of its operation with the same name,
+     * {@code required} flag and schema {@code default}, the operation has no other query parameter, and it has a
+     * {@code requestBody} exactly when the handler takes a {@code @RequestBody}, with the same {@code required} flag.
+     */
+    @Test
+    void every_query_parameter_and_request_body_matches_the_controller() {
+        var fragmentOperations = fragmentOperations();
+        for (var method : DurableWorkflowsController.class.getDeclaredMethods()) {
+            var get  = method.getAnnotation(GetMapping.class);
+            var post = method.getAnnotation(PostMapping.class);
+            if (get == null && post == null) {
+                continue;
+            }
+            var key       = get != null ? "GET " + get.value()[0] : "POST " + post.value()[0];
+            var operation = fragmentOperations.get(key);
+            assertThat(operation).as(key).isNotNull();
+
+            var expectedQuery = new TreeMap<String, String>();
+            RequestBody body  = null;
+            for (var parameter : method.getParameters()) {
+                var requestParam = parameter.getAnnotation(RequestParam.class);
+                if (requestParam != null) {
+                    var name = !requestParam.name().isEmpty() ? requestParam.name() : !requestParam.value().isEmpty() ? requestParam.value() : parameter.getName();
+                    assertThat(parameter.isNamePresent() || !requestParam.name().isEmpty() || !requestParam.value().isEmpty())
+                            .as(key + " parameter name compiled in (-parameters)").isTrue();
+                    var hasDefault = !ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue());
+                    var required   = requestParam.required() && !hasDefault;
+                    expectedQuery.put(name, "required=" + required + " default=" + (hasDefault ? requestParam.defaultValue() : null));
+                }
+                if (parameter.getAnnotation(RequestBody.class) != null) {
+                    body = parameter.getAnnotation(RequestBody.class);
+                }
+            }
+
+            var declaredQuery = new TreeMap<String, String>();
+            if (operation.has("parameters")) {
+                operation.get("parameters").forEach(p -> {
+                    if ("query".equals(p.get("in").asString())) {
+                        var defaultNode = p.path("schema").get("default");
+                        var defaultValue = defaultNode == null ? null : defaultNode.isString() ? defaultNode.asString() : defaultNode.toString();
+                        declaredQuery.put(p.get("name").asString(), "required=" + p.path("required").asBoolean(false) + " default=" + defaultValue);
+                    }
+                });
+            }
+            assertThat(declaredQuery).as(key + " query parameters").isEqualTo(expectedQuery);
+
+            if (body == null) {
+                assertThat(operation.has("requestBody")).as(key + " has no request body").isFalse();
+            } else {
+                assertThat(operation.has("requestBody")).as(key + " requestBody").isTrue();
+                assertThat(operation.get("requestBody").path("required").asBoolean(false)).as(key + " requestBody required").isEqualTo(body.required());
+            }
+        }
+    }
+
+    @Test
+    void the_limit_description_states_the_spi_page_size_bound() {
+        var limit = new ArrayList<JsonNode>();
+        fragment.get("paths").get("/workflows/instances").get("get").get("parameters").forEach(p -> {
+            if ("limit".equals(p.get("name").asString())) {
+                limit.add(p);
+            }
+        });
+        assertThat(limit).hasSize(1);
+        assertThat(limit.getFirst().get("description").asString()).contains("at most " + DefaultDurableWorkflowsApi.MAX_PAGE_SIZE);
     }
 
     @Test
@@ -178,7 +247,7 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
         var names = new ArrayList<String>();
         schemas.propertyNames().forEach(names::add);
         for (var name : names) {
-            if (name.equals("Error")) {
+            if ("Error".equals(name)) {
                 continue;
             }
             var type = name.startsWith("Api") ? Class.forName(DurableWorkflowsRoles.class.getPackageName() + "." + name) : Class.forName(getClass().getPackageName() + "." + name);
@@ -230,7 +299,7 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
     private static void collectRefs(JsonNode node, List<String> refs) {
         if (node.isObject()) {
             node.properties().forEach(e -> {
-                if (e.getKey().equals("$ref")) {
+                if ("$ref".equals(e.getKey())) {
                     refs.add(e.getValue().asString());
                 } else {
                     collectRefs(e.getValue(), refs);
