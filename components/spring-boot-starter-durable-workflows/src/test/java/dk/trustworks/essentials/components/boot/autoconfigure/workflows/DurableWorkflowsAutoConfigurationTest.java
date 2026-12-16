@@ -43,10 +43,10 @@ import org.springframework.transaction.annotation.*;
 
 import java.lang.annotation.*;
 import java.time.*;
-import java.util.Base64;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -475,6 +475,44 @@ class DurableWorkflowsAutoConfigurationTest {
                                       .run(ctx -> assertThat(rootCause(ctx.getStartupFailure()))
                                                                  .hasMessageContaining("essentials.workflows.activity-tokens.keys.k1")
                                                                  .hasMessageContaining("${UNSET_ACTIVITY_TOKEN_KEY_FOR_TEST}"));
+    }
+
+    @Test
+    void an_event_store_that_is_not_the_event_logs_is_refused() {
+        // A valid key, so the real engine bean gets past the key check to the EventStore check
+        new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
+                                      .withBean(EventLog.class, () -> mock(EventLog.class))
+                                      .withBean(DurableQueues.class, () -> mock(DurableQueues.class))
+                                      .withBean(dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore.class,
+                                                () -> mock(dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore.class))
+                                      .withPropertyValues("essentials.workflows.enabled=true",
+                                                          "essentials.workflows.activity-tokens.keys.k1=" + SECRET)
+                                      .run(ctx -> assertThat(rootCause(ctx.getStartupFailure()))
+                                                                 .hasMessageContaining("need the event log's EventLogEventStore")
+                                                                 .hasMessageContaining("remove the application's own EventStore bean")
+                                                                 .hasMessageNotContaining(SECRET));
+    }
+
+    @Test
+    void two_keys_without_a_current_key_id_are_refused_naming_both() {
+        var tokens = new EssentialsDurableWorkflowsProperties.ActivityTokens();
+        tokens.setKeys(new LinkedHashMap<>(Map.of("k1", SECRET, "k2", SECRET)));
+        assertThatThrownBy(tokens::toActivityTokenKeys).isInstanceOf(IllegalStateException.class)
+                                                       .hasMessageContaining("essentials.workflows.activity-tokens.current-key-id")
+                                                       .hasMessageContaining("k1")
+                                                       .hasMessageContaining("k2")
+                                                       .hasMessageNotContaining(SECRET);
+    }
+
+    @Test
+    void a_current_key_id_that_names_no_configured_key_is_refused() {
+        var tokens = new EssentialsDurableWorkflowsProperties.ActivityTokens();
+        tokens.setKeys(new LinkedHashMap<>(Map.of("k1", SECRET)));
+        tokens.setCurrentKeyId("k9");
+        assertThatThrownBy(tokens::toActivityTokenKeys).isInstanceOf(IllegalStateException.class)
+                                                       .hasMessageContaining("'k9' is not one of the keys")
+                                                       .hasMessageContaining("k1")
+                                                       .hasMessageNotContaining(SECRET);
     }
 
     @Test
