@@ -43,6 +43,7 @@ import org.springframework.transaction.*;
 import org.springframework.transaction.annotation.*;
 
 import java.lang.annotation.*;
+import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,7 +53,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 class DurableWorkflowsAutoConfigurationTest {
-    static final String SECRET = Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes());
+    static final String SECRET = Base64.getEncoder().encodeToString("0123456789abcdef0123456789abcdef".getBytes(StandardCharsets.UTF_8));
 
     /** Infrastructure the event-log starter would provide, mocked; the engine is mocked too, since building it needs PostgreSQL */
     @Configuration(proxyBeanMethods = false)
@@ -665,7 +666,7 @@ class DurableWorkflowsAutoConfigurationTest {
     void configuration_metadata_is_generated() throws Exception {
         try (var in = getClass().getClassLoader().getResourceAsStream("META-INF/spring-configuration-metadata.json")) {
             assertThat(in).as("META-INF/spring-configuration-metadata.json (needs -proc:full)").isNotNull();
-            var json = new String(in.readAllBytes());
+            var json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertThat(json).contains("essentials.workflows.activity-tokens.keys", "essentials.workflows.definitions",
                                       "essentials.workflows.instances-view.enabled", "essentials.workflows.verify-determinism");
         }
