@@ -393,6 +393,15 @@ class DurableWorkflowsAutoConfigurationTest {
     }
 
     @Test
+    void blank_definition_entries_are_skipped() {
+        runner.withPropertyValues("essentials.workflows.definitions=" + GreetingFlow.class.getName() + ", ,")
+              .run(ctx -> {
+                  assertThat(ctx).hasNotFailed();
+                  assertThat(ctx.getBean(WorkflowRegistry.class).types()).contains(WorkflowType.of("GreetingFlow", 1));
+              });
+    }
+
+    @Test
     void properties_are_bound() {
         runner.withPropertyValues("essentials.workflows.parallel-consumers=7",
                                   "essentials.workflows.max-concurrent-activities=9",

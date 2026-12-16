@@ -86,6 +86,10 @@ public class DurableWorkflowsAutoConfiguration {
         var registry = new WorkflowRegistry();
         var classLoader = beanFactory instanceof ConfigurableBeanFactory configurable ? configurable.getBeanClassLoader() : null;
         for (var className : properties.getDefinitions()) {
+            // A trailing comma or an empty YAML list item binds as an empty entry: it names no class, so skip it
+            if (className == null || className.isBlank()) {
+                continue;
+            }
             registry.register(definitionClass(className.trim(), classLoader));
         }
         var definitions = new WorkflowDefinitionRegistrar.Definitions() {

@@ -45,7 +45,8 @@ public class EssentialsDurableWorkflowsProperties {
     /**
      * Fully qualified class names of the workflow definitions to register. Each is instantiated by the starter through
      * its no-argument constructor, never as a Spring bean. Definitions that need constructor arguments are registered
-     * by a {@code WorkflowDefinitionRegistrar} bean instead.
+     * by a {@code WorkflowDefinitionRegistrar} bean instead. Each entry is trimmed, and a blank entry (a trailing comma,
+     * an empty list item) is skipped.
      */
     private List<String> definitions = new ArrayList<>();
 
