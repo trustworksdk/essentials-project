@@ -17,6 +17,7 @@ package dk.trustworks.essentials.components.boot.autoconfigure.workflows;
 
 import dk.trustworks.essentials.components.boot.autoconfigure.admin.workflows.DurableWorkflowsAdminAutoConfiguration;
 import dk.trustworks.essentials.components.eventlog.EventLog;
+import dk.trustworks.essentials.components.eventlog.processor.EventLogEventStore;
 import dk.trustworks.essentials.components.foundation.messaging.queue.DurableQueues;
 import dk.trustworks.essentials.shared.security.EssentialsSecurityProvider;
 import dk.trustworks.essentials.components.workflows.*;
@@ -403,7 +404,10 @@ class DurableWorkflowsAutoConfigurationTest {
                                   "essentials.workflows.verify-determinism=GreetingFlow",
                                   "essentials.workflows.shutdown-grace-period=5s",
                                   "essentials.workflows.instances-view.enabled=false",
-                                  "essentials.workflows.instances-gauge-refresh-interval=1m")
+                                  "essentials.workflows.instances-gauge-refresh-interval=1m",
+                                  "essentials.workflows.max-transition-attempts=5",
+                                  "essentials.workflows.backpressure-delay=2s",
+                                  "essentials.workflows.worker-id=node-a")
               .run(ctx -> {
                   var p = ctx.getBean(EssentialsDurableWorkflowsProperties.class);
                   assertThat(p.getParallelConsumers()).isEqualTo(7);
@@ -418,7 +422,96 @@ class DurableWorkflowsAutoConfigurationTest {
                   assertThat(p.getShutdownGracePeriod()).isEqualTo(Duration.ofSeconds(5));
                   assertThat(p.getInstancesView().isEnabled()).isFalse();
                   assertThat(p.getInstancesGaugeRefreshInterval()).isEqualTo(Duration.ofMinutes(1));
+                  assertThat(p.getMaxTransitionAttempts()).isEqualTo(5);
+                  assertThat(p.getBackpressureDelay()).isEqualTo(Duration.ofSeconds(2));
+                  assertThat(p.getWorkerId()).isEqualTo("node-a");
               });
+    }
+
+    /** Infrastructure without an engine bean, so the starter's own durableWorkflows method runs */
+    @Configuration(proxyBeanMethods = false)
+    static class InfrastructureWithoutEngine {
+        @Bean
+        EventLog eventLog() {
+            return mock(EventLog.class);
+        }
+
+        @Bean
+        DurableQueues durableQueues() {
+            return mock(DurableQueues.class);
+        }
+
+        @Bean
+        EventLogEventStore eventStore() {
+            return mock(EventLogEventStore.class);
+        }
+
+        /** Applied by durableWorkflows after the property setters, so its value must win */
+        @Bean
+        DurableWorkflowsCustomizer parallelConsumersCustomizer() {
+            return builder -> builder.setParallelConsumers(3);
+        }
+    }
+
+    @Test
+    void every_property_reaches_the_engine_builder_and_a_customizer_overrides_it() {
+        // The builder is final and has no getters: the static builder() hands out a mock that records each setter
+        var builder = mock(EventLogDurableWorkflows.Builder.class, RETURNS_SELF);
+        var engine = mock(EventLogDurableWorkflows.class);
+        when(builder.build()).thenReturn(engine);
+        try (var engines = mockStatic(EventLogDurableWorkflows.class)) {
+            engines.when(EventLogDurableWorkflows::builder).thenReturn(builder);
+            new ApplicationContextRunner()
+                    .withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
+                    .withUserConfiguration(InfrastructureWithoutEngine.class)
+                    .withPropertyValues("essentials.workflows.enabled=true",
+                                        "essentials.workflows.definitions=" + GreetingFlow.class.getName(),
+                                        "essentials.workflows.activity-tokens.keys.k1=" + SECRET,
+                                        "essentials.workflows.activity-tokens.accept-unsigned=true",
+                                        "essentials.workflows.parallel-consumers=7",
+                                        "essentials.workflows.max-transition-attempts=5",
+                                        "essentials.workflows.max-concurrent-activities=9",
+                                        "essentials.workflows.backpressure-delay=2s",
+                                        "essentials.workflows.shutdown-grace-period=5s",
+                                        "essentials.workflows.max-scheduled-per-transition=11",
+                                        "essentials.workflows.max-payload-bytes=2048",
+                                        "essentials.workflows.max-history-events=500",
+                                        "essentials.workflows.snapshot-every=0",
+                                        "essentials.workflows.allow-missing-versions=true",
+                                        "essentials.workflows.verify-determinism=GreetingFlow",
+                                        "essentials.workflows.instances-view.enabled=false",
+                                        "essentials.workflows.instances-gauge-refresh-interval=1m",
+                                        "essentials.workflows.worker-id=node-a")
+                    .run(ctx -> {
+                        assertThat(ctx).hasNotFailed();
+                        assertThat(ctx.getBean(DurableWorkflows.class)).isSameAs(engine);
+                        verify(builder).setRegistry(ctx.getBean(WorkflowRegistry.class));
+                        verify(builder).setEventStore(ctx.getBean(EventLogEventStore.class));
+                        verify(builder).setEventLog(ctx.getBean(EventLog.class));
+                        verify(builder).setDurableQueues(ctx.getBean(DurableQueues.class));
+                    });
+        }
+        verify(builder).setMaxTransitionAttempts(5);
+        verify(builder).setMaxConcurrentActivities(9);
+        verify(builder).setBackpressureDelay(Duration.ofSeconds(2));
+        verify(builder).setShutdownGracePeriod(Duration.ofSeconds(5));
+        verify(builder).setMaxScheduledPerTransition(11);
+        verify(builder).setMaxPayloadBytes(2048);
+        verify(builder).setMaxHistoryEvents(500);
+        verify(builder).setSnapshotEvery(0);
+        verify(builder).setAllowMissingVersions(true);
+        verify(builder).setInstancesView(false);
+        verify(builder).setInstancesGaugeRefreshInterval(Duration.ofMinutes(1));
+        verify(builder).setWorkerId("node-a");
+        verify(builder).setAcceptUnsignedTokens(true);
+        verify(builder).setActivityTokenKeys(argThat(keys -> keys.keyIds().equals(List.of("k1"))));
+        verify(builder).setDeterminismVerification(argThat(d -> d.appliesTo(WorkflowName.of("GreetingFlow")) && !d.appliesTo(WorkflowName.of("Other"))));
+
+        // The property is applied first and the customizer second, so the customizer's value is the one the engine gets
+        var order = inOrder(builder);
+        order.verify(builder).setParallelConsumers(7);
+        order.verify(builder).setParallelConsumers(3);
+        order.verify(builder).build();
     }
 
     @Test
