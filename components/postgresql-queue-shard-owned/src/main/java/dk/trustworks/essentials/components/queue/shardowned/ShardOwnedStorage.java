@@ -384,6 +384,64 @@ public final class ShardOwnedStorage {
     }
 
     /**
+     * What an unordered cursor read found: the rows, and how long until the shard's earliest not-yet-visible row becomes
+     * visible.
+     *
+     * @param rows                   visible rows above the cursor, in {@code seq} order
+     * @param millisUntilNextVisible empty when nothing is delayed
+     */
+    public record CursorRead(List<Row> rows, OptionalLong millisUntilNextVisible) {
+    }
+
+    /**
+     * {@link #readFromCursor} and {@link #millisUntilNextVisible(Connection, int)} in ONE statement - the unordered form
+     * of {@link #readOrderedFromCursorWithNextVisible}. The due time is the owner's only wake-up for a delayed row, and
+     * the cursor read alone cannot tell it one exists: it filters on visibility, so a delayed row with no visible row
+     * above it - a lone delayed message on a quiet shard - is not returned, books no hole, and was left to the head sweep
+     * backed off to {@code maxSweepInterval}. Returning the due time with every read lets the read an enqueue's
+     * notification causes learn of it, without a statement of its own.
+     * <p>
+     * Each half of the {@code UNION ALL} is the statement it replaces and keeps its own plan: the interval half is a
+     * min/max probe of {@code (queue_id, shard, visible_at)}, one index descent however many rows are delayed. It comes
+     * back as one extra row whose {@code seq} is NULL. The interval is computed by the SERVER, never
+     * {@code min(visible_at)} minus the client clock.
+     */
+    public CursorRead readFromCursorWithNextVisible(Connection connection, int shard, long cursor, int limit, long ownFence) throws SQLException {
+        var sql = "(SELECT seq, payload, payload_type, NULL::float8 AS until_ms FROM " + UNORDERED_TABLE
+                + "  WHERE queue_id = ? AND shard = ? AND seq > ? AND visible_at <= now()"
+                + "  AND (lease IS NULL OR lease <> ?)"
+                + notRowLeasedClause()
+                + "  ORDER BY seq LIMIT " + limit + ")"
+                + " UNION ALL"
+                + " (SELECT NULL, NULL, NULL, (EXTRACT(EPOCH FROM (min(visible_at) - now())) * 1000)::float8"
+                + "  FROM " + UNORDERED_TABLE + " WHERE queue_id = ? AND shard = ? AND visible_at > now())";
+        try (var statement = prepareFreshlyPlanned(connection, sql)) {
+            statement.setShort(1, queueId);
+            statement.setInt(2, shard);
+            statement.setLong(3, cursor);
+            statement.setLong(4, ownFence);
+            statement.setShort(5, queueId);
+            statement.setInt(6, shard);
+            try (var resultSet = statement.executeQuery()) {
+                var rows      = new ArrayList<Row>();
+                var untilNext = OptionalLong.empty();
+                while (resultSet.next()) {
+                    var seq = resultSet.getLong(1);
+                    if (resultSet.wasNull()) {
+                        var millis = resultSet.getDouble(4);
+                        if (!resultSet.wasNull()) {
+                            untilNext = OptionalLong.of(Math.max(0L, (long) millis));
+                        }
+                        continue;
+                    }
+                    rows.add(new Row(seq, resultSet.getBytes(2), resultSet.getInt(3)));
+                }
+                return new CursorRead(rows, untilNext);
+            }
+        }
+    }
+
+    /**
      * Milliseconds until the shard's earliest not-yet-visible row becomes deliverable, or empty when
      * there is none.
      * <p>
@@ -1722,6 +1780,58 @@ public final class ShardOwnedStorage {
     }
 
     /**
+     * What a cursor read found: the rows, and how long until this unit's earliest not-yet-visible row becomes visible.
+     *
+     * @param rows                   visible rows above the cursor, in {@code seq} order
+     * @param millisUntilNextVisible empty when nothing is delayed
+     */
+    public record OrderedRead(List<OrderedRow> rows, OptionalLong millisUntilNextVisible) {
+    }
+
+    /**
+     * {@link #readOrderedFromCursor} and {@link #millisUntilNextVisible(Connection, String, int)} in ONE statement, so the
+     * owner learns of a delayed row the read stepped over without a statement of its own. That due time is the owner's
+     * only wake-up for such a row, and the head sweep that otherwise books it backs off to {@code maxSweepInterval}: a
+     * separate lookup after each read that stepped over a value cost a statement (and often a transaction) per pass.
+     * <p>
+     * Shaped like {@link #sweepOrderedFromHeadWithNextVisible}: each half of the {@code UNION ALL} is the statement it
+     * replaces, so each keeps its own plan - the interval half is a min/max index probe of {@code (queue_id, shard,
+     * visible_at)}, one descent however many rows are delayed - and the interval comes back as one extra row whose
+     * {@code seq} is NULL. The interval is computed by the SERVER, never {@code min(visible_at)} minus the client clock.
+     */
+    public OrderedRead readOrderedFromCursorWithNextVisible(Connection connection, int shard, long cursor, int limit) throws SQLException {
+        var sql = "(SELECT seq, msg_key, key_order, payload, payload_type, NULL::float8 AS until_ms FROM " + ORDERED_TABLE
+                + "  WHERE queue_id = ? AND shard = ? AND seq > ? AND visible_at <= now() ORDER BY seq LIMIT " + limit + ")"
+                + " UNION ALL"
+                + " (SELECT NULL, NULL, NULL, NULL, NULL, (EXTRACT(EPOCH FROM (min(visible_at) - now())) * 1000)::float8"
+                + "  FROM " + ORDERED_TABLE + " WHERE queue_id = ? AND shard = ? AND visible_at > now())";
+        try (var statement = prepareFreshlyPlanned(connection, sql)) {
+            statement.setShort(1, queueId);
+            statement.setInt(2, shard);
+            statement.setLong(3, cursor);
+            statement.setShort(4, queueId);
+            statement.setInt(5, shard);
+            try (var resultSet = statement.executeQuery()) {
+                var rows      = new ArrayList<OrderedRow>();
+                var untilNext = OptionalLong.empty();
+                while (resultSet.next()) {
+                    var seq = resultSet.getLong(1);
+                    if (resultSet.wasNull()) {
+                        var millis = resultSet.getDouble(6);
+                        if (!resultSet.wasNull()) {
+                            untilNext = OptionalLong.of(Math.max(0L, (long) millis));
+                        }
+                        continue;
+                    }
+                    rows.add(new OrderedRow(seq, resultSet.getString(2), resultSet.getLong(3),
+                                            resultSet.getBytes(4), resultSet.getInt(5)));
+                }
+                return new OrderedRead(rows, untilNext);
+            }
+        }
+    }
+
+    /**
      * The identifiers of every write transaction running right now, which is how the ordered lane
      * decides when a sequence value it has stepped over can never arrive.
      * <p>
@@ -1809,6 +1919,73 @@ public final class ShardOwnedStorage {
             statement.setArray(2, connection.createArrayOf("bigint", boxed(cursors)));
             statement.setShort(3, forQueueId);
             return readOrderedRowsByShard(statement);
+        }
+    }
+
+    /**
+     * What a batched cursor read found, by unit.
+     *
+     * @param rows                   rows by unit; a unit with none is absent
+     * @param millisUntilNextVisible by unit; a unit with nothing delayed is absent
+     */
+    public record BatchedOrderedRead(Map<Integer, List<OrderedRow>> rows, Map<Integer, Long> millisUntilNextVisible) {
+        public static final BatchedOrderedRead NONE = new BatchedOrderedRead(Map.of(), Map.of());
+    }
+
+    /**
+     * {@link #readOrderedFromCursors} with each unit's next due time, in ONE statement - the batched form of
+     * {@link #readOrderedFromCursorWithNextVisible}, for the same reason. The interval is one correlated min/max probe
+     * per unit ({@code min(visible_at)} under equality on queue and unit, so the planner reads one entry of
+     * {@code (queue_id, shard, visible_at)} per unit), NOT {@code shard = ANY(?) ... GROUP BY shard}, which reads every
+     * delayed row of every unit - affordable on the sweep's cadence, not on every read. The queue id is a PARAMETER -
+     * see {@link #readOrderedFromCursors}.
+     */
+    public BatchedOrderedRead readOrderedFromCursorsWithNextVisible(Connection connection,
+                                                                    short forQueueId,
+                                                                    int[] shards,
+                                                                    long[] cursors,
+                                                                    int perShardLimit) throws SQLException {
+        if (shards.length == 0) {
+            return BatchedOrderedRead.NONE;
+        }
+        var sql = "SELECT x.shard, x.seq, x.msg_key, x.key_order, x.payload, x.payload_type, NULL::float8 AS until_ms"
+                + " FROM unnest(?::int[], ?::bigint[]) AS cur(shard, cursor),"
+                + " LATERAL (SELECT o.shard, o.seq, o.msg_key, o.key_order, o.payload, o.payload_type"
+                + "          FROM " + ORDERED_TABLE + " o"
+                + "          WHERE o.queue_id = ? AND o.shard = cur.shard::smallint AND o.seq > cur.cursor"
+                + "            AND o.visible_at <= now()"
+                + "          ORDER BY o.seq LIMIT " + perShardLimit + ") x"
+                + " UNION ALL"
+                + " SELECT n.shard, NULL, NULL, NULL, NULL, NULL,"
+                + "        (SELECT (EXTRACT(EPOCH FROM (min(d.visible_at) - now())) * 1000)::float8 FROM " + ORDERED_TABLE + " d"
+                + "          WHERE d.queue_id = ? AND d.shard = n.shard::smallint AND d.visible_at > now())"
+                + " FROM unnest(?::int[]) AS n(shard)";
+        try (var statement = prepareFreshlyPlanned(connection, sql)) {
+            var shardArray = connection.createArrayOf("int", boxed(shards));
+            statement.setArray(1, shardArray);
+            statement.setArray(2, connection.createArrayOf("bigint", boxed(cursors)));
+            statement.setShort(3, forQueueId);
+            statement.setShort(4, forQueueId);
+            statement.setArray(5, shardArray);
+            try (var resultSet = statement.executeQuery()) {
+                var rows      = new HashMap<Integer, List<OrderedRow>>();
+                var untilNext = new HashMap<Integer, Long>();
+                while (resultSet.next()) {
+                    var shard = resultSet.getInt(1);
+                    var seq   = resultSet.getLong(2);
+                    if (resultSet.wasNull()) {
+                        var millis = resultSet.getDouble(7);
+                        if (!resultSet.wasNull()) {
+                            untilNext.put(shard, Math.max(0L, (long) millis));
+                        }
+                        continue;
+                    }
+                    rows.computeIfAbsent(shard, ignored -> new ArrayList<>())
+                        .add(new OrderedRow(seq, resultSet.getString(3), resultSet.getLong(4),
+                                            resultSet.getBytes(5), resultSet.getInt(6)));
+                }
+                return new BatchedOrderedRead(rows, untilNext);
+            }
         }
     }
 

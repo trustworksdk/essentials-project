@@ -18,6 +18,11 @@ remove it, instead of keeping it because nobody can tell._
 - Shard-owned queues: `purgeQueue` inside a unit of work commits or rolls back with it (§1.1.1).
 - Shard-owned queues: an `IllegalArgumentException` or another permanent error is dead-lettered on its first
   delivery, as on `PostgresqlDurableQueues`, instead of being retried until the policy runs out (§1.1.2).
+- Durable queues: the Micrometer queue-size gauges are read when the meter registry reads them, at most once a second
+  per queue, instead of re-counting the queue after every enqueue, which made each enqueue slower the fuller the queue
+  was (§1.1.3).
+- Shard-owned queues: a delayed message is delivered when due even when its shard holds a delayed row due later,
+  instead of up to `maxSweepInterval` (30 s) late (§3).
 - A new event store engine, as a **preview** and off by default (`essentials.event-log.enabled`): its modules, a
   Spring Boot starter, admin operations and an admin console view (§2.2-§2.7). Existing event processors must be
   ported to run on it. Its parked aggregates retry by themselves, with meters, bulk admin operations and a health
@@ -25,6 +30,8 @@ remove it, instead of keeping it because nobody can tell._
 - Aggregate snapshots: `DelayedAddAndDeleteAggregateSnapshotDelegate` no longer runs blocking database work on the JDK common pool, and logs its failures (§3).
 - `immutable-jackson3`: a property declared as an interface or abstract class (e.g. a sealed interface with `@JsonTypeInfo`) deserializes instead of failing in Objenesis (§3).
 - Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
+- Examples: a new Kotlin webshop demo on the new event store engine, `essentials-webshop-demo` (§5).
+- New event store engine: every processor base class can start a new subscription at the head instead of the beginning, with `startFrom()` (§2.18).
 
 ---
 
@@ -50,6 +57,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)](#215-new-event-store-engine-a-rolled-back-append-no-longer-stalls-contiguous-subscribers-for-up-to-100-ms-postgresql-event-log-postgresql-event-log-processor)
    - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
    - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
+   - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -122,6 +130,41 @@ Only `IllegalArgumentException` and `ClassCastException` can be opted out. `Dura
 `MismatchedInputException` are always permanent. One difference remains: on the shard-owned adapter a stored message
 whose payload fails to deserialize is not classified - it is retried until the policy runs out, then dead-lettered. Alternatively, throw a
 retryable exception for such a condition. Maintainer decision QP-d1c6d3ae56.
+
+#### 1.1.3 The queue-size gauges are read when the meter registry reads them, not after every enqueue (`foundation`)
+
+`DurableQueuesMicrometerInterceptor` (registered by the Spring Boot starters whenever a `MeterRegistry` is present)
+publishes two gauges per queue, `DurableQueues_QueuedMessages_Size` and `DurableQueues_DeadLetterMessages_Size`. Until
+now it kept them current by calling `DurableQueues.getQueuedMessageCountsFor(queueName)` after every enqueue,
+dead-lettering, retry, resurrection, acknowledgement and delete. Counting a queue reads every message it holds, delayed
+messages included, so every enqueue cost time in proportion to the size of the queue. On the shard-owned queues this
+was measured at 4 ms per enqueue with 50 000 delayed messages and 31 ms with 200 000, more than 90 % of the database's
+time; a workflow load fell from 963 to 259 transitions per second as its queue filled, where with the interceptor
+switched off it stayed flat at about 3 600 per second.
+
+The gauges now read the counts themselves, when the meter registry asks for their values (a Prometheus scrape, a
+push registry's publish). One read serves both gauges of a queue for a refresh interval, by default one second
+(`DurableQueuesMicrometerInterceptor.DEFAULT_GAUGE_REFRESH_INTERVAL`), so a scrape costs one count per queue and a
+registry that polls more often than that costs no more. A read that fails keeps the previous values and is logged at
+DEBUG, instead of failing the scrape. As before, gauges are only registered and counted for a queue that is active
+(consumed) on this node; a queue that stops being consumed keeps its last values. The enqueue, dead-letter, retry and
+resurrect operations now only register the gauges the first time they see a queue, and so does handling a message.
+`AcknowledgeMessageAsHandled` and `DeleteMessage` are no longer intercepted at all: they only refreshed the gauges, and
+had to look the message's queue name up first, which on `PostgresqlDurableQueues` is a SQL query per acknowledgement.
+The counters are unchanged.
+
+A new constructor, `DurableQueuesMicrometerInterceptor(MeterRegistry, String moduleTag, Duration gaugeRefreshInterval)`,
+sets the refresh interval; the existing two-argument constructor uses the default.
+
+**What changes for you:** enqueue, acknowledgement and delete no longer pay for a queue count, so throughput no longer
+falls as a queue grows. A gauge read straight after an enqueue or an acknowledgement may show the count from up to one
+refresh interval earlier, and the count is now taken on the thread that reads the registry rather than on the
+enqueuing thread. To observe it: with a queue holding many delayed messages, time `queueMessage(...)` with the
+interceptor registered - before, it grew with the queue's size and each call issued a count query; now it does not,
+and the count query runs once per scrape.
+
+**What to do:** nothing. If a test asserted a gauge's value immediately after an enqueue, build the interceptor with
+`Duration.ZERO` as the refresh interval so every gauge read counts the queue.
 
 ---
 
@@ -703,6 +746,24 @@ authorize each request themselves. Reference: `LLM/LLM-admin-api.md`, "Admin UI:
 `AdminUiController` with your own bean, it keeps working through the existing three-argument constructor and shows no
 contributed views; use the new four-argument constructor to show them.
 
+### 2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)
+
+**Preview:** part of the new event store engine (§2.7), off by default.
+
+A classic `EventProcessor` could override `isStartSubscriptionFromLatestEvent()` to start at the newest event instead of
+replaying the history. `EventLogInboxProcessor` and `EventLogPartitionedViewProcessor` had no equivalent, so one added to
+a database that already held events processed every past event. All four base classes (`EventLogViewProcessor`,
+`EventLogReactor`, `EventLogInboxProcessor`, `EventLogPartitionedViewProcessor`) now have the protected hook
+`StartFrom startFrom()`; the view processor and the reactor already had it, and it is now documented on every class.
+Return `StartFrom.head()` to start at the aggregate type's head, or `StartFrom.globalOrder(n)` for a fixed position.
+
+It applies only when the subscription has no progress row yet, that is at the processor's first start against the
+database. A subscription that already has progress keeps its position whatever the hook returns. A `rebuild()` of a
+view or partitioned view started at the head replays from global order 1.
+
+**What changes for you:** nothing; the default is still `StartFrom.beginning()`. When porting a classic processor that
+returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom()` to return `StartFrom.head()`.
+
 ---
 
 ## 3. Bug fixes
@@ -714,6 +775,7 @@ contributed views; use the new four-argument constructor to show them.
 | New event store engine, preview (`postgresql-event-log-processor`) | An application on foundation's JDBI unit of work with no Spring on its class path could not append through `EventLogEventStore`. Every append calls `EventLogCommits.afterCommit(unitOfWork, eventLog, type)`, and `EventLogCommits` also held the Spring commit path, whose `TransactionSynchronization` the JVM must load to verify the class, although spring-tx is a `provided` dependency. To observe it: before, the first `appendToStream` without spring-tx on the class path threw `NoClassDefFoundError: org/springframework/transaction/support/TransactionSynchronization`; now it appends and wakes the subscriptions after commit. The Spring code now sits in a package-private class that only `EventLogCommits.afterSpringCommit` loads; Spring applications see no change. If you added spring-tx only to work around this, you can remove it. | this change |
 | Aggregate snapshots (`eventsourced-aggregates`) | `DelayedAddAndDeleteAggregateSnapshotDelegate` ran its delayed `aggregateUpdated` and `deleteSnapshots` calls through `CompletableFuture.runAsync` with no executor. That put blocking database work on `ForkJoinPool.commonPool()`, which it shares with parallel streams and every other `runAsync` in the JVM, and any failure was silently dropped with the unobserved future. The work now runs on one virtual thread per operation, named `delayed-aggregate-snapshot`, with at most `availableProcessors - 1` (at least 1) running the delegate at once per instance, so a burst cannot take every database connection. There is no pool, so nothing needs shutting down and nothing stays running once the work is done. A failing operation, or one the executor rejects, is logged at ERROR. To observe it: before, a snapshot write that threw logged nothing and ran on a `ForkJoinPool.commonPool-worker-N` thread; now it logs `[<type>:<id>] Delayed aggregateUpdated failed` with the exception. New: `delegateTo(repository, executor)` and a matching constructor take your own `Executor`, which you own and shut down. Nothing to do on upgrade. | this change |
 | Immutable objects (`immutable-jackson3`) | `EssentialsImmutableJacksonModule` wrapped the value instantiator of every bean type in an `ImmutableObjectsValueInstantiator`, including interfaces and abstract classes, and that instantiator asks Objenesis for an instantiator of its type as soon as it is created. Objenesis cannot do that for an interface or an abstract class, so building a deserializer for such a type failed - for example a record or immutable class with a field `Fact fact`, where `Fact` is a (sealed) interface whose implementations are written with `@JsonTypeInfo`. To observe it: `objectMapper.readValue(json, Holder.class)` (or `readValue(json, Fact.class)`) on a mapper with the module registered threw `org.objenesis.ObjenesisException` caused by `UnsupportedOperationException: public java.lang.Object() not a superclass of …Fact`; now it returns the instance, with the concrete type resolved by Jackson's normal polymorphic handling. The module now leaves interfaces and abstract classes to Jackson. Serialized JSON is unchanged. A custom deserializer written to work around this can be removed. | this change |
+| Shard-owned queues (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`) | A delayed message (`Message.delayed` / `Message.delayedOrdered`, or a `DurableQueues` delivery delay through the adapter) could be delivered up to the head sweep's back-off (`maxSweepInterval`, 30 s by default) late when its shard already held a delayed row due later, and on the unordered lane also when it was the only message on a quiet shard. The owner learns when its shard's next delayed row comes due only from the head sweep, so after a sweep that saw a row due in two hours, a message delayed by five seconds was noticed only if its hole was still being chased when it came due (at most `maxHolesPerChase` holes, each written off after `holeExpiry`; on the ordered lane the watermark steps over it), and otherwise waited for the next backed-off sweep. Even when the owner did wake at a delayed row's due time, that pass did not run the head sweep, so the row still waited for the sweep's own cadence. Measured with 100 000 workflows each holding a timer two hours out and probe timers five seconds out at 50/s over 16 shards: lateness p50 1.3 ms but p99 4-15 s, and 46 of 4 000 deliveries came from the head sweep (`QueueStatistics.sweepRecoveries`). A lone delayed message on an unordered shard with nothing else in it was worse off still: the cursor read only returns visible rows, so the read its enqueue's notification caused found nothing, and the message waited for the next backed-off sweep however soon it was due. Now the owner also learns the next due time from its cursor reads and keeps the earlier of that and the time it had: on both lanes every cursor read returns it in the same statement as the rows (one index probe, no added statement). A pass that finds a delayed row due runs the head sweep. To observe it: a message delayed by one second, enqueued after a much later one on the same shard or alone on an empty shard, arrived at the next sweep (up to 30 s) before and about one second after enqueueing now. A lower `maxSweepInterval` set to work around this can be raised again. | this change |
 
 ---
 
@@ -722,10 +784,11 @@ contributed views; use the new four-argument constructor to show them.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
-- **0.61.1-5** — the queue references document shard-owned dead-lettering (§1.1.2): `spi.DeadLetterRequested`, the
+- **0.61.1-7** — the queue references document shard-owned dead-lettering (§1.1.2): `spi.DeadLetterRequested`, the
   adapter's classification as on `PostgresqlDurableQueues`, and the remaining difference for a payload that fails to
   deserialize; and they no longer list `NoClassDefFoundError` as dead-lettered, since every consumer rethrows it as a
   critical error.
+- **0.61.1-6** — the event-log reference documents `startFrom()` on every processor base class (§2.18).
 - **0.61.1-4** — the admin reference describes the admin console's extension point for contributed views (§2.17).
 - **0.61.1-1** — the event-log reference for the new event store engine (preview, §2.7): a new reference,
   `LLM-postgresql-event-log.md`, covering when to choose the engine, the starter, the processor base classes including
@@ -766,6 +829,16 @@ Not published; listed because they are the reference for how to use the framewor
   (`event-log` profile). *Fail - retrying* makes the orders view throw on every newly placed order, so the engine parks
   those orders and retries them by itself until the fault is switched off; *Fail - terminal* throws
   `ParkEventException`, so they stay parked until an operator retries or discards them in the admin console (§2.12).
+
+- **New example: `essentials-webshop-demo`, a Kotlin webshop on the new event store engine.** Three bounded contexts
+  (`sales`, `shipping`, `payment`) written as `kotlin-eventsourcing` deciders, with JPA read models, a payment
+  automation that holds and captures funds through a simulated card gateway (webhook into an `Inbox`, reconciliation
+  of unanswered captures), a Kafka publication of shipped orders, a browser shop page and the admin console. It runs
+  on the event log (`spring-boot-starter-postgresql-event-log`, `essentials.event-log.enabled: true`): its views
+  extend `EventLogViewProcessor` and its automations and publisher `EventLogInboxProcessor`, and the deciders bind to
+  `EventLogEventStore` through `DeciderAndAggregateTypeConfigurator` unchanged. It is the only example that uses
+  `kotlin-eventsourcing`. Start it with `mvn spring-boot:run -pl :essentials-webshop-demo
+  -Dspring-boot.run.profiles=compose` (Docker); `WebshopFlowIT` runs the whole flow against Testcontainers.
 
 ---
 

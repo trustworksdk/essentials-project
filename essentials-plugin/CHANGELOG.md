@@ -3,7 +3,7 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
-## 0.61.1-5 — targets Essentials 0.61.1
+## 0.61.1-7 — targets Essentials 0.61.1
 
 - **Shard-owned queues: dead-letter classification** — the shard-owned queue reference documents the engine's
   `spi.DeadLetterRequested` (dead-letters on this attempt; counted, observed, the key blocked behind it) next to
@@ -16,6 +16,14 @@ targets, with a `-N` suffix for plugin-only releases.
 - **`NoClassDefFoundError` is not dead-lettered** — the foundation and postgresql-queue references no longer list it
   among the permanent errors a queue dead-letters: it is a `LinkageError`, which every queue consumer rethrows as a
   critical error before classifying, so it propagates instead. No skill, rule or script changed.
+
+## 0.61.1-6 — targets Essentials 0.61.1
+
+- **Event log: where a new processor starts** — the event-log reference documents the `startFrom()` hook on all four
+  processor base classes (`StartFrom.beginning()` by default; `StartFrom.head()` is the counterpart of the classic
+  `isStartSubscriptionFromLatestEvent()`), that it applies only while the subscription has no progress row, and that a
+  rebuild of a head view replays every event; the porting steps map the classic flag to it. No skill, rule or script
+  changed.
 
 ## 0.61.1-4 — targets Essentials 0.61.1
 

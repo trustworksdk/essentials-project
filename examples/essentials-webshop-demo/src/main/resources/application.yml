@@ -1,0 +1,38 @@
+spring:
+  application:
+    name: essentials-webshop-demo
+
+logging:
+  level:
+    root: INFO
+    org.springframework: INFO
+    dk.trustworks.essentials: INFO
+    # The demo's own classes log the outcomes worth watching during a talk and nothing else: a command refused,
+    # a hold authorized or declined, an order blocked or cancelled, an event published to Kafka. Set this to
+    # DEBUG to also see the payment automation deciding whether its work item is complete yet.
+    dk.trustworks.essentials.examples.webshop: INFO
+    # Creating the producer logs its entire effective configuration - one event, about a hundred lines, right in
+    # the middle of the one moment the demo wants the console readable. Warnings still come through.
+    org.apache.kafka.common.config.AbstractConfig: WARN
+
+essentials:
+  event-log:
+    # The event log (new event store engine, preview) is off unless enabled; without this the starter declares
+    # nothing and there is no EventStore for the deciders. Its tables are prefixed el_; it needs neither logical
+    # replication nor a gap handler. The application's database role must be able to read pg_stat_activity's
+    # backend_xid (a superuser, or a role granted pg_read_all_stats) - the compose and Testcontainers users are
+    # superusers.
+    enabled: true
+    # How long a caught-up subscription waits before reading again without a wake-up. Appends in this JVM wake the
+    # subscriptions at commit, so this only bounds how late a missed wake-up is noticed.
+    backstop-interval: 200ms
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-components: always
+      show-details: always
