@@ -230,7 +230,7 @@
             <label>Version <input type="number" id="wfShVersion" value="${esc(s.version)}" placeholder="current" min="1" style="width:6em"></label>
             <label>Workflow id <input type="text" id="wfShId" value="${esc(s.workflowId)}" placeholder="new instance" size="22"></label>
             <label>Mode <select id="wfShMode">${['STRICT', 'LENIENT'].map((m) => `<option ${m === s.mode ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
-            <label>Starting at <input type="text" id="wfShStart" value="${esc(s.startingAt)}" placeholder="now (ISO instant)" size="22"></label>
+            <label>Starting at (live instance only) <input type="text" id="wfShStart" value="${esc(s.startingAt)}" placeholder="last history entry (ISO instant)" size="22"></label>
             <label class="wf-wide">Input (JSON, for a new instance)<textarea class="wf-textarea" id="wfShInput" rows="3" spellcheck="false">${esc(s.input)}</textarea></label>
             <label class="wf-wide">Stubs (JSON array of { requestType, resultType, result } or { requestType, failure, exceptionType? })
               <textarea class="wf-textarea" id="wfShStubs" rows="5" spellcheck="false">${esc(s.stubs)}</textarea></label>
@@ -365,6 +365,9 @@
                            stubs: field('wfShStubs'), signals: field('wfShSignals'), result: null, error: null });
         try {
             if (!s.type) throw { message: 'Pick the workflow type to shadow.' };
+            if (s.startingAt && !s.workflowId) {
+                throw { message: 'Starting at applies to a shadow of a live instance only: give its workflow id, or leave Starting at empty.' };
+            }
             const request = {
                 workflowId: s.workflowId || null,
                 version: s.version ? Number(s.version) : null,

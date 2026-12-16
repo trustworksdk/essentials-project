@@ -342,6 +342,8 @@ class DurableWorkflowsApiTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("is not a registered definition");
         assertThatThrownBy(() -> api.shadow("p", NAME, new ApiShadowRequest(null, 9, null, input, null, null, null, null)))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("version 9 is not registered");
+        assertThatThrownBy(() -> api.shadow("p", NAME, new ApiShadowRequest(null, null, null, input, null, null, null, Instant.parse("2026-12-01T10:00:00Z"))))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("startingAt applies to a shadow of a live instance only");
     }
 
     // ------------------------------------------------------------------------------------------------ the history

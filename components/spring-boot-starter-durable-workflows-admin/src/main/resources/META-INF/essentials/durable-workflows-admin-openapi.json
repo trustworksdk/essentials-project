@@ -1628,7 +1628,8 @@
           "startingAt": {
             "type": "string",
             "format": "date-time",
-            "nullable": true
+            "nullable": true,
+            "description": "Only together with workflowId: the instant the live instance's shadow continues from, by default the time of its history's last entry; an earlier instant is refused. Refused (400) without workflowId."
           }
         },
         "description": "What to shadow-run and with which stubs and signals."

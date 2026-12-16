@@ -87,6 +87,21 @@ class WorkflowsUiContractParityTest {
         assertThat(uncovered).as("the durable workflows API has an operation the Workflows view does not offer").isEmpty();
     }
 
+    /**
+     * {@code DefaultDurableWorkflowsApi.shadow} refuses {@code startingAt} without a {@code workflowId}: the contract says
+     * so, the shadow form labels its field that way and refuses the combination before it calls the API.
+     */
+    @Test
+    void the_shadow_form_and_the_contract_state_that_starting_at_needs_a_workflow_id() throws Exception {
+        try (InputStream fragment = WorkflowsUiContractParityTest.class.getResourceAsStream(FRAGMENT)) {
+            var startingAt = new ObjectMapper().readTree(fragment).at("/components/schemas/ApiShadowRequest/properties/startingAt/description");
+            assertThat(startingAt.isMissingNode()).as("ApiShadowRequest.startingAt has a description").isFalse();
+            assertThat(startingAt.asString()).contains("workflowId").contains("Refused (400) without workflowId");
+        }
+        assertThat(workflowsJs).contains("Starting at (live instance only)")
+                               .contains("if (s.startingAt && !s.workflowId)");
+    }
+
     @Test
     void the_page_talks_only_to_the_api() {
         assertThat(workflowsJs).doesNotContain("DurableWorkflowsApi")

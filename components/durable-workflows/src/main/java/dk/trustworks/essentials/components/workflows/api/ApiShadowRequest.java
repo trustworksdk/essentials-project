@@ -31,7 +31,8 @@ import java.util.*;
  *     <li>{@code stubs}, {@code signals}: see {@link ApiShadowStub}, {@link ApiShadowSignal}.</li>
  *     <li>{@code mode}: {@code STRICT} (default; an unstubbed activity fails the run) or {@code LENIENT} (it completes
  *     with a placeholder and is listed in {@code unstubbed}).</li>
- *     <li>{@code startingAt}: a live shadow's continuation start, never earlier than its history's last entry.</li>
+ *     <li>{@code startingAt}: a live shadow's continuation start (default: its history's last entry), never earlier
+ *     than that entry. Only with {@code workflowId}: refused ({@link IllegalArgumentException}) without one.</li>
  * </ul>
  */
 public record ApiShadowRequest(String workflowId, Integer version, String definitionClass, JsonNode input, List<ApiShadowStub> stubs,
