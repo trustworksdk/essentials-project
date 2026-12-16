@@ -26,6 +26,7 @@ import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.persistence.*;
 import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgrade;
 import org.slf4j.*;
+import org.springframework.aop.scope.ScopedProxyUtils;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.*;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
@@ -37,6 +38,7 @@ import org.springframework.core.ResolvableType;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.util.ClassUtils;
 
+import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.util.*;
 
@@ -119,6 +121,14 @@ public class DurableWorkflowsAutoConfiguration {
      * annotation is the merged one ({@link AnnotatedElementUtils#findMergedAnnotation}), so it may also be a
      * meta-annotation (an annotation of the application's own that is annotated {@code @WorkflowActivity}) or come
      * from a superclass.
+     * <p>
+     * A candidate is created only when it may be an activity bean: when the bean factory resolves its type to a class
+     * without the annotation, it is skipped before {@link ListableBeanFactory#getBean} is called, so a prototype or lazy
+     * {@link Activity} bean that is not a workflow activity is never instantiated here. Its type cannot settle that
+     * when the factory resolves none, an interface (a {@code @Bean} method declaring {@code Activity}) or a JDK proxy
+     * class; then the bean is created and its target class decides. The {@code scopedTarget.} bean behind a scoped proxy
+     * ({@link ScopedProxyUtils#isScopedTarget}) is never a candidate: the scoped proxy is registered in its place, so
+     * each call goes through the scope.
      */
     static void registerActivities(WorkflowRegistry registry, ListableBeanFactory beanFactory) {
         var candidates = new LinkedHashSet<String>();
@@ -126,6 +136,14 @@ public class DurableWorkflowsAutoConfiguration {
         candidates.addAll(Arrays.asList(beanFactory.getBeanNamesForType(Activity.class)));
         candidates.addAll(Arrays.asList(beanFactory.getBeanNamesForType(AsyncActivity.class)));
         for (var beanName : candidates) {
+            if (ScopedProxyUtils.isScopedTarget(beanName)) {
+                continue;
+            }
+            var type = beanFactory.getType(beanName);
+            if (type != null && !type.isInterface() && !Proxy.isProxyClass(type)
+                && AnnotatedElementUtils.findMergedAnnotation(ClassUtils.getUserClass(type), WorkflowActivity.class) == null) {
+                continue;
+            }
             var bean = beanFactory.getBean(beanName);
             var targetClass = AopUtils.getTargetClass(bean);
             var annotation = AnnotatedElementUtils.findMergedAnnotation(targetClass, WorkflowActivity.class);

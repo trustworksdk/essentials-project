@@ -42,6 +42,10 @@ its engine and registry beans.
   `AsyncActivity` beans, since the annotation is not visible on the proxy type.
   Every activity bean, proxied or not, goes through that overload with the merged annotation, so a meta-annotation or
   an annotated superclass (a test double subclassing an activity) works; `registerActivity(Object)` misses both.
+  A candidate whose type the bean factory resolves to a class without the annotation is skipped before `getBean`, so a
+  prototype or lazy `Activity` bean that is not a workflow activity is not created; only an unresolved type, an
+  interface or a JDK proxy class is created to read its target class. The `scopedTarget.` bean of a scoped proxy is
+  skipped (`ScopedProxyUtils.isScopedTarget`): the scoped proxy is registered, once, and calls go through the scope.
 - `DurableWorkflowsCustomizer` beans adjust the engine builder after the properties and meters (e.g. the
   `RedeliveryPolicy`, which has no property).
 - The registry bean instantiates every `@WorkflowActivity` bean, so an activity must not depend on `DurableWorkflows`

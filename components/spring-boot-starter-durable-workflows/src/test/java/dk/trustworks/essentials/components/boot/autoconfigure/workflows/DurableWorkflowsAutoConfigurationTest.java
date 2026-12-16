@@ -31,9 +31,12 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.config.ConfigurableBeanFactory;
+import org.springframework.beans.factory.config.CustomScopeConfigurer;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.*;
 import org.springframework.context.annotation.*;
+import org.springframework.context.support.SimpleThreadScope;
 import org.springframework.core.annotation.AliasFor;
 import org.springframework.transaction.*;
 import org.springframework.transaction.annotation.*;
@@ -181,6 +184,60 @@ class DurableWorkflowsAutoConfigurationTest {
         }
     }
 
+    /** An {@link Activity} that is not a workflow activity (no annotation); counts its instances */
+    public static class NotAWorkflowActivity implements Activity<Ping, String> {
+        static final AtomicInteger instances = new AtomicInteger();
+
+        public NotAWorkflowActivity() {
+            instances.incrementAndGet();
+        }
+
+        @Override
+        public String execute(Ping request, ActivityContext ctx) {
+            return "not " + request.value();
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class NonActivityBeans {
+        @Bean
+        @Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
+        NotAWorkflowActivity prototypeNotAWorkflowActivity() {
+            return new NotAWorkflowActivity();
+        }
+
+        @Bean
+        @Lazy
+        NotAWorkflowActivity lazyNotAWorkflowActivity() {
+            return new NotAWorkflowActivity();
+        }
+    }
+
+    @WorkflowActivity("Test.Scoped")
+    public static class ScopedActivity implements Activity<Ping, String> {
+        @Override
+        public String execute(Ping request, ActivityContext ctx) {
+            return "scoped " + request.value();
+        }
+    }
+
+    /** A scoped activity behind a class-based scoped proxy: the proxy and its {@code scopedTarget.} bean both carry the annotation */
+    @Configuration(proxyBeanMethods = false)
+    static class ScopedActivities {
+        @Bean
+        static CustomScopeConfigurer threadScope() {
+            var configurer = new CustomScopeConfigurer();
+            configurer.addScope("thread", new SimpleThreadScope());
+            return configurer;
+        }
+
+        @Bean
+        @Scope(value = "thread", proxyMode = ScopedProxyMode.TARGET_CLASS)
+        ScopedActivity scopedActivity() {
+            return new ScopedActivity();
+        }
+    }
+
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))
             .withUserConfiguration(Infrastructure.class)
@@ -243,6 +300,29 @@ class DurableWorkflowsAutoConfigurationTest {
             assertThat(ProxiedActivities.jdkInterceptions).hasValue(1);
 
             assertThat(registry.activity("Greeting.Greet")).isPresent();
+        });
+    }
+
+    @Test
+    void activity_beans_without_the_annotation_are_not_instantiated() {
+        NotAWorkflowActivity.instances.set(0);
+        runner.withUserConfiguration(NonActivityBeans.class).run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            assertThat(ctx.getBean(WorkflowRegistry.class).activity("Greeting.Greet")).isPresent();
+            assertThat(NotAWorkflowActivity.instances).hasValue(0);
+        });
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void a_scoped_activity_bean_registers_once_as_its_scoped_proxy() {
+        runner.withUserConfiguration(ScopedActivities.class).run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            var scoped = ctx.getBean(WorkflowRegistry.class).activity("Test.Scoped").orElseThrow();
+            assertThat(scoped.requestType()).isEqualTo(Ping.class);
+            assertThat(scoped.activity()).isSameAs(ctx.getBean("scopedActivity"));
+            assertThat(AopUtils.isAopProxy(scoped.activity())).isTrue();
+            assertThat(((Activity) scoped.activity()).execute(new Ping("a"), mock(ActivityContext.class))).isEqualTo("scoped a");
         });
     }
 
