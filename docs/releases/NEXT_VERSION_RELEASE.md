@@ -823,6 +823,15 @@ Not published; listed because they are the reference for how to use the framewor
   those orders and retries them by itself until the fault is switched off; *Fail - terminal* throws
   `ParkEventException`, so they stay parked until an operator retries or discards them in the admin console (§2.12).
 
+- `essentials-trading-demo` load driver: in a fault run with trading sessions, the steady-state check
+  (`booked p99 under 10 s outside bursts, and from 30 s after each`) no longer fails on the burst the fault hit. When no
+  10 s bucket lies outside the bursts, the check falls back to "every burst recovered within 30 s"; that fallback now
+  skips a burst whose window or 30 s recovery overlaps the fault window plus 30 s, as the bucket check already did,
+  since the fault's own recovery check judges it. Before: an F-3 run killed 9 s into an opening burst reported
+  `steadyState.passed: false` on that burst's 44 s recovery while the F-3 check passed. After: the burst is listed under
+  `steadyState.excludedBursts` and the remaining bursts decide. If every burst is excluded the check fails, with
+  `judgedBy` saying nothing was judged.
+
 - **New example: `essentials-webshop-demo`, a Kotlin webshop on the new event store engine.** Three bounded contexts
   (`sales`, `shipping`, `payment`) written as `kotlin-eventsourcing` deciders, with JPA read models, a payment
   automation that holds and captures funds through a simulated card gateway (webhook into an `Inbox`, reconciliation
