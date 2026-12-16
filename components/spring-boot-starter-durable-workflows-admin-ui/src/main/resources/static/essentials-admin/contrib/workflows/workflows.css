@@ -17,7 +17,9 @@
 /*
  * Workflows view additions to the console's admin.css, linked after it by the console for viewers of the view. Every
  * rule is scoped to a wf-* class the view's own markup carries, and uses only the console's design tokens (CSS custom
- * properties), so it follows the light and dark themes. Folded into admin.css with the view.
+ * properties), so it follows the light and dark themes. The one literal colour is the pressed chip's white text on the
+ * --accent fill, as admin.css writes text on a filled colour (.btn-solid-danger); the console has no on-accent token.
+ * Folded into admin.css with the view.
  */
 .wf-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .wf-chip { font: inherit; font-size: 12px; cursor: pointer; background: var(--surface-1); color: var(--ink-secondary); }

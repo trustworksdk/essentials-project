@@ -23,7 +23,9 @@ neither.
   `errorState`, `openDialog`, ...). Never a console global, internal function or DOM id. Its listeners hang off
   `ctx.host` (bound once); state lives in one IIFE; it re-renders with `ctx.refresh()`; action buttons check
   `ctx.can('write')`. Its own ids are `wf*`, its attributes `data-wf-*`, its CSS classes `wf-*`.
-- `workflows.css` scopes every rule to a `wf-*` class and uses only the console's design tokens.
+- `workflows.css` scopes every rule to a `wf-*` class and uses only the console's design tokens, except for the
+  pressed chip's white text (`#fff`) on the `--accent` fill. That is the same literal `admin.css` uses for text on a
+  filled colour (`.btn-solid-danger`), because the console has no on-accent token; switch to one if `admin.css` gains it.
 
 ## The page
 
