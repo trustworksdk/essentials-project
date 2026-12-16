@@ -43,8 +43,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Nothing in the SPI is mocked, so these tests fail if the controller ever skips the SPI's role checks or the SPI
  * checks the wrong role.
  * <p>
- * The list and shadow operations reach the database-backed queries or the shadow runner once the role check passes;
- * for those, a request that the SPI rejects with {@code 400} right after the role check proves the role was accepted.
+ * The list operation reaches the database-backed queries once the role check passes; for it, and for the shadow
+ * operation's role checks, a request that the SPI rejects with {@code 400} right after the role check proves the role
+ * was accepted. The payload redaction of a shadow is proven by a shadow from an input of {@link EchoFlow}, which runs
+ * in memory and needs no engine.
  */
 class DurableWorkflowsRolesTest {
     private static final String BASE     = AdminApiPaths.DEFAULT_BASE_PATH;
@@ -86,7 +88,7 @@ class DurableWorkflowsRolesTest {
             public void logout() {
             }
         };
-        var registry = new WorkflowRegistry();
+        var registry = new WorkflowRegistry().register(new EchoFlow());
         var api = new DefaultDurableWorkflowsApi(securityProvider, fakeEngine(), new DurableWorkflowsQueries(unusedUnitOfWorkFactory(), registry), registry);
         mockMvc = MockMvcBuilders.standaloneSetup(new DurableWorkflowsController(api, new AdminApiPrincipalResolver(user)))
                                  .setControllerAdvice(new DurableWorkflowsExceptionHandler(), new AdminApiExceptionHandler())
@@ -114,6 +116,31 @@ class DurableWorkflowsRolesTest {
         });
     }
 
+    /** Completes at once with its input as the result, so a shadow of it carries the input in its result and its trace */
+    static final class EchoFlow implements WorkflowDefinition<String, String> {
+        static final String NAME = "echo";
+
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of(NAME, 1);
+        }
+
+        @Override
+        public String initialState(String input) {
+            return input;
+        }
+
+        @Override
+        public String evolve(String state, Fact fact, Instant at) {
+            return state;
+        }
+
+        @Override
+        public List<Effect> decide(String state, Fact fact, Instant at) {
+            return fact instanceof Fact.Started ? List.of(Effects.complete(state)) : List.of();
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static EventStoreUnitOfWorkFactory<EventStoreUnitOfWork> unusedUnitOfWorkFactory() {
         return (EventStoreUnitOfWorkFactory<EventStoreUnitOfWork>) Proxy.newProxyInstance(EventStoreUnitOfWorkFactory.class.getClassLoader(),
@@ -132,6 +159,11 @@ class DurableWorkflowsRolesTest {
 
     private ResultActions shadowWithBadMode() throws Exception {
         return mockMvc.perform(post(BASE + "/workflows/orders/shadow").contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"BOGUS\"}"));
+    }
+
+    private ResultActions shadowOfSecret() throws Exception {
+        return mockMvc.perform(post(BASE + "/workflows/" + EchoFlow.NAME + "/shadow").contentType(MediaType.APPLICATION_JSON)
+                                                                                  .content("{\"input\":\"" + SECRET + "\",\"mode\":\"STRICT\"}"));
     }
 
     private ResultActions cancel() throws Exception {
@@ -221,6 +253,31 @@ class DurableWorkflowsRolesTest {
         getInstance().andExpect(status().isOk())
                      .andExpect(jsonPath("$.timeline[0].payloadType").value(String.class.getName()))
                      .andExpect(jsonPath("$.timeline[0].payload").value(SECRET));
+    }
+
+    @Test
+    void a_reader_without_the_payload_role_gets_a_shadow_without_its_payloads() throws Exception {
+        roles.add(READER);
+
+        shadowOfSecret().andExpect(status().isOk())
+                        .andExpect(jsonPath("$.outcome").value("COMPLETED"))
+                        .andExpect(jsonPath("$.resultType").value(String.class.getName()))
+                        .andExpect(jsonPath("$.result").doesNotExist())
+                        .andExpect(jsonPath("$.trace[0].fact").value("Started[input=<redacted " + String.class.getName() + ">]"))
+                        .andExpect(jsonPath("$.trace[0].effects[0]").value("Complete[result=<redacted " + String.class.getName() + ">]"))
+                        .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(SECRET))));
+    }
+
+    @Test
+    void a_reader_with_the_payload_role_gets_a_shadow_with_its_payloads() throws Exception {
+        roles.add(READER);
+        roles.add(PAYLOADS);
+
+        shadowOfSecret().andExpect(status().isOk())
+                        .andExpect(jsonPath("$.resultType").value(String.class.getName()))
+                        .andExpect(jsonPath("$.result").value(SECRET))
+                        .andExpect(jsonPath("$.trace[0].fact").value(org.hamcrest.Matchers.containsString(SECRET)))
+                        .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("<redacted"))));
     }
 
     @Test
