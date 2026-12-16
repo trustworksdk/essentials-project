@@ -77,6 +77,17 @@
     <!-- A test asserts every observable consequence of the one behaviour it names
          (row held, unit served, owner counted); splitting it repeats the setup per assert. -->
     <exclude name="UnitTestContainsTooManyAsserts"/>
+    <!-- Re-added below, with MockMvc's andExpect counted as an assertion. -->
+    <exclude name="UnitTestShouldIncludeAssert"/>
+  </rule>
+
+  <!-- Spring MockMvc tests assert through ResultActions.andExpect(...), which throws an
+       AssertionError when the expected status, header or body does not match. PMD does not
+       know that method, so name it here; every other test still needs an assert or fail. -->
+  <rule ref="category/java/bestpractices.xml/UnitTestShouldIncludeAssert">
+    <properties>
+      <property name="extraAssertMethodNames" value="andExpect"/>
+    </properties>
   </rule>
 
 </ruleset>
