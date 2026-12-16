@@ -26,6 +26,10 @@ and `essentials.workflows.enabled=true`, i.e. profiles `event-log,workflows` (`a
 - **Early fills:** the stub exchange fills at once, so a demo-flow fill may reach the process before its stub submit.
   E2 tolerates it (cancel of a not-yet-started timer is dropped; settlement starts; the close still fires and releases
   0). The baseline mirrors it. Measuring bursts use `GATE-` orders, filled only after submit.
+- **A feed start must be a function of the event.** The inbox redelivers `OrderPlaced` whose handling did not commit
+  (F-3's kill -9), and the engine refuses a start of an existing id with a different input - which dead-lettered the
+  order's inbox key. `OrderWorkflowFeed` dates `closesAt`/`settlesAt` from the persisted event's timestamp (read back by
+  the forwarded event id), never `Instant.now()`; `GateModes.order(..., Duration, Duration)` is for one-shot starts only.
 - **Pool:** the default Hikari pool (10) is exhausted with the engine and the baseline beside the demo's processors
   (`OrderWorkflowsIT` sets 40); the `compose` profile's 60 is enough.
 - Business clock compresses only the input dates; the engine's timers run on the real clock, so lateness is real time.

@@ -77,14 +77,25 @@ public class GateModes {
         };
     }
 
-    /** E2's input for an order placed now, dated by the compressed business clock */
-    public PlaceOrder order(String orderId, String accountId, String instrument, Side side, long quantity, java.math.BigDecimal limitPrice) {
-        return order(orderId, accountId, instrument, side, quantity, limitPrice, dayCloseAfter, settlementAfter);
+    /**
+     * E2's input for an order placed at {@code placedAt}, dated by the compressed business clock. The same arguments
+     * always give an equal input, so a start repeated for the same placement (an inbox redelivery) is the same start,
+     * which the engine takes as a no-op instead of refusing it as a different input.
+     */
+    public PlaceOrder order(String orderId, String accountId, String instrument, Side side, long quantity, java.math.BigDecimal limitPrice,
+                            Instant placedAt) {
+        return order(orderId, accountId, instrument, side, quantity, limitPrice, placedAt, dayCloseAfter, settlementAfter);
+    }
+
+    /** E2's input for an order placed now: only for a start that is never repeated, as {@link GateMeasurements}' own */
+    public static PlaceOrder order(String orderId, String accountId, String instrument, Side side, long quantity, java.math.BigDecimal limitPrice,
+                                   Duration closeAfter, Duration settleAfter) {
+        return order(orderId, accountId, instrument, side, quantity, limitPrice, Instant.now(), closeAfter, settleAfter);
     }
 
     public static PlaceOrder order(String orderId, String accountId, String instrument, Side side, long quantity, java.math.BigDecimal limitPrice,
-                                   Duration closeAfter, Duration settleAfter) {
-        var now = Instant.now();
-        return new PlaceOrder(orderId, accountId, instrument, side, quantity, limitPrice, now.plus(closeAfter), now.plus(settleAfter));
+                                   Instant placedAt, Duration closeAfter, Duration settleAfter) {
+        requireNonNull(placedAt, "No placedAt provided");
+        return new PlaceOrder(orderId, accountId, instrument, side, quantity, limitPrice, placedAt.plus(closeAfter), placedAt.plus(settleAfter));
     }
 }
