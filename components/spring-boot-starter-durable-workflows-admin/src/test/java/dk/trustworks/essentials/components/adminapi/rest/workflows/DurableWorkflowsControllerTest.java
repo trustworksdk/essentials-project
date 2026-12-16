@@ -195,11 +195,20 @@ class DurableWorkflowsControllerTest {
     }
 
     @Test
-    void retry_and_resume_answer_404_for_an_unknown_instance() throws Exception {
+    void retry_answers_accepted() throws Exception {
         when(api.retryNow(any(), any(), any())).thenReturn(true);
-        when(api.resumeDiverged(any(), any(), any())).thenReturn(false);
 
         mockMvc.perform(post(INSTANCE + "/retry")).andExpect(status().isOk()).andExpect(jsonPath("$.accepted").value(true));
+
+        verify(api).retryNow("test-principal", WorkflowName.of("orders"), WorkflowId.of("w-1"));
+    }
+
+    @Test
+    void retry_and_resume_answer_404_for_an_unknown_instance() throws Exception {
+        when(api.retryNow(any(), any(), any())).thenReturn(false);
+        when(api.resumeDiverged(any(), any(), any())).thenReturn(false);
+
+        mockMvc.perform(post(INSTANCE + "/retry")).andExpect(status().isNotFound());
         mockMvc.perform(post(INSTANCE + "/resume")).andExpect(status().isNotFound());
     }
 
