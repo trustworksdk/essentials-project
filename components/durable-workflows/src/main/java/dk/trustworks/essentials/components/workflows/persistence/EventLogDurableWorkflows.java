@@ -1687,19 +1687,30 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * handler's acknowledgement and the transition commit together.
      */
     public static final class Builder {
+        /** Default {@link #setParallelConsumers(int)} */
+        public static final int      DEFAULT_PARALLEL_CONSUMERS        = 4;
+        /** Default {@link #setMaxTransitionAttempts(int)} */
+        public static final int      DEFAULT_MAX_TRANSITION_ATTEMPTS   = 3;
+        /** Default {@link #setMaxConcurrentActivities(int)} */
+        public static final int      DEFAULT_MAX_CONCURRENT_ACTIVITIES = 256;
+        /** Default {@link #setBackpressureDelay(Duration)} */
+        public static final Duration DEFAULT_BACKPRESSURE_DELAY        = Duration.ofMillis(500);
+        /** Default {@link #setShutdownGracePeriod(Duration)} */
+        public static final Duration DEFAULT_SHUTDOWN_GRACE_PERIOD     = Duration.ofSeconds(30);
+
         private WorkflowRegistry                                                registry;
         private ConfigurableEventStore<EventLogAggregateEventStreamConfiguration> eventStore;
         private DurableQueues                                                   durableQueues;
         private Clock                                                           clock                 = Clock.systemUTC();
         private RedeliveryPolicy                                                redeliveryPolicy      = RedeliveryPolicy.exponentialBackoff(Duration.ofMillis(200), Duration.ofMillis(200), 2.0,
                                                                                                                          Duration.ofSeconds(30), 20);
-        private int                                                             parallelConsumers     = 4;
-        private int                                                             maxTransitionAttempts = 3;
+        private int                                                             parallelConsumers     = DEFAULT_PARALLEL_CONSUMERS;
+        private int                                                             maxTransitionAttempts = DEFAULT_MAX_TRANSITION_ATTEMPTS;
         private SchemaOwnership                                                 schemaOwnership       = SchemaOwnership.COMPONENT;
         private DeterminismVerification                                         determinism           = DeterminismVerification.off();
-        private int                                                             maxConcurrentActivities = 256;
-        private Duration                                                        backpressureDelay     = Duration.ofMillis(500);
-        private Duration                                                        shutdownGracePeriod   = Duration.ofSeconds(30);
+        private int                                                             maxConcurrentActivities = DEFAULT_MAX_CONCURRENT_ACTIVITIES;
+        private Duration                                                        backpressureDelay     = DEFAULT_BACKPRESSURE_DELAY;
+        private Duration                                                        shutdownGracePeriod   = DEFAULT_SHUTDOWN_GRACE_PERIOD;
         private int                                                             maxScheduledPerTransition = TransitionLimits.DEFAULT_MAX_SCHEDULED_PER_TRANSITION;
         private int                                                             maxPayloadBytes       = TransitionLimits.DEFAULT_MAX_PAYLOAD_BYTES;
         private int                                                             maxHistoryEvents      = TransitionLimits.DEFAULT_MAX_HISTORY_EVENTS;

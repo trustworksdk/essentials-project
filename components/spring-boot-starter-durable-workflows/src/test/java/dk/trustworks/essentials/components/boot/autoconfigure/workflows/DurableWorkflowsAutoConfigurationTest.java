@@ -522,6 +522,11 @@ class DurableWorkflowsAutoConfigurationTest {
         assertThat(p.getMaxHistoryEvents()).isEqualTo(dk.trustworks.essentials.components.workflows.engine.TransitionLimits.DEFAULT_MAX_HISTORY_EVENTS);
         assertThat(p.getSnapshotEvery()).isEqualTo(WorkflowSnapshots.DEFAULT_SNAPSHOT_EVERY);
         assertThat(p.getInstancesGaugeRefreshInterval()).isEqualTo(MicrometerWorkflowMeters.DEFAULT_INSTANCES_REFRESH_INTERVAL);
+        assertThat(p.getParallelConsumers()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_PARALLEL_CONSUMERS);
+        assertThat(p.getMaxTransitionAttempts()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_MAX_TRANSITION_ATTEMPTS);
+        assertThat(p.getMaxConcurrentActivities()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_MAX_CONCURRENT_ACTIVITIES);
+        assertThat(p.getBackpressureDelay()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_BACKPRESSURE_DELAY);
+        assertThat(p.getShutdownGracePeriod()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_SHUTDOWN_GRACE_PERIOD);
         assertThat(p.getActivityTokens().isEnabled()).isTrue();
         assertThat(p.toDeterminismVerification().appliesTo(WorkflowName.of("GreetingFlow"))).isFalse();
     }
