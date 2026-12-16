@@ -107,6 +107,8 @@ admin console also has a *Workflows* view showing where each order is in the flo
 database (`--fresh`), never switch one with orders in flight. The comparison - size, what each gets for free, what
 each costs, where the processors are simpler - is in
 [`docs/design/durable-workflows-e3-webshop-comparison.md`](../../docs/design/durable-workflows-e3-webshop-comparison.md).
+[`docs/order-flow-two-ways.html`](docs/order-flow-two-ways.html) shows the same flow both ways side by side: the processors
+as an event-model board, the workflow as one flow diagram, with the code and the coupling each brings.
 
 ## Trying the unhappy paths
 

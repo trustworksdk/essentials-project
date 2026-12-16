@@ -1,0 +1,739 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Webshop Order, Two Ways</title>
+<style>
+/* Layout: one reading column of prose; wide bands where the two versions sit side by side (teal = slices, ochre = workflow); diagrams and code scroll inside their own frames. */
+:root {
+  --bg: #f4f6f5;
+  --surface: #ffffff;
+  --ink: #1b2220;
+  --rule: #c7cfcb;
+  --slice: #17766a;
+  --flow: #a05f12;
+  --muted: color-mix(in srgb, var(--ink) 64%, var(--bg));
+  --font-head: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --font-body: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #131817;
+    --surface: #1b2120;
+    --ink: #e2e8e5;
+    --rule: #37403d;
+    --slice: #5cc3b2;
+    --flow: #e3a556;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #131817;
+  --surface: #1b2120;
+  --ink: #e2e8e5;
+  --rule: #37403d;
+  --slice: #5cc3b2;
+  --flow: #e3a556;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 64px;
+}
+.page { max-width: 1240px; margin: 0 auto; display: grid; gap: 56px; }
+section { display: grid; gap: 18px; min-width: 0; }
+h1, h2, h3 { font-family: var(--font-head); text-wrap: balance; line-height: 1.2; margin: 0; font-weight: 600; }
+h1 { font-size: 2.3rem; letter-spacing: -0.01em; }
+h2 { font-size: 1.55rem; }
+h3 { font-size: 1.1rem; }
+p, ol, ul { margin: 0; }
+.prose { max-width: 65ch; display: grid; gap: 12px; }
+.prose ol, .prose ul { padding-left: 1.3em; display: grid; gap: 6px; }
+.eyebrow { font-family: var(--font-code); font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+code, .mono { font-family: var(--font-code); font-size: 0.86em; }
+a { color: inherit; }
+.muted { color: var(--muted); }
+.small { font-size: 0.86rem; }
+
+.key { display: flex; flex-wrap: wrap; gap: 10px 24px; font-size: 0.88rem; }
+.key span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 14px; height: 14px; border: 2px solid var(--muted); background: var(--surface); display: inline-block; }
+.sw.slice { border-color: var(--slice); background: color-mix(in srgb, var(--slice) 16%, var(--surface)); }
+.sw.flow { border-color: var(--flow); background: color-mix(in srgb, var(--flow) 16%, var(--surface)); }
+.sw.ev { background: color-mix(in srgb, var(--ink) 10%, var(--surface)); }
+
+.tag-slice { color: var(--slice); font-weight: 600; }
+.tag-flow { color: var(--flow); font-weight: 600; }
+
+.question {
+  border-left: 3px solid var(--ink);
+  padding: 4px 0 4px 16px;
+  font-family: var(--font-head);
+  font-size: 1.15rem;
+  max-width: 60ch;
+}
+
+/* frames for wide things */
+.frame { overflow-x: auto; border: 1px solid var(--rule); background: var(--surface); }
+.frame svg { display: block; }
+
+/* two columns: slices | workflow */
+.duo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.col { display: grid; gap: 10px; min-width: 0; }
+.col > h3 { padding-bottom: 6px; border-bottom: 2px solid var(--rule); }
+.col.s > h3 { border-color: var(--slice); }
+.col.w > h3 { border-color: var(--flow); }
+@media (max-width: 860px) { .duo { grid-template-columns: minmax(0, 1fr); } }
+
+.wfgrid { display: grid; grid-template-columns: minmax(0, 560px) minmax(0, 1fr); gap: 24px; align-items: start; }
+@media (max-width: 1000px) { .wfgrid { grid-template-columns: minmax(0, 1fr); } }
+
+/* code */
+figure.code { margin: 0; display: grid; min-width: 0; }
+figure.code figcaption {
+  font-family: var(--font-code); font-size: 0.74rem; color: var(--muted);
+  padding: 6px 10px; border: 1px solid var(--rule); border-bottom: 0; background: var(--bg);
+  overflow-wrap: anywhere;
+}
+.s figure.code figcaption { box-shadow: inset 3px 0 0 var(--slice); }
+.w figure.code figcaption, figure.code.w figcaption { box-shadow: inset 3px 0 0 var(--flow); }
+pre {
+  margin: 0; overflow-x: auto; padding: 12px 14px;
+  background: var(--surface); border: 1px solid var(--rule);
+  font-family: var(--font-code); font-size: 0.78rem; line-height: 1.55;
+  font-variant-numeric: tabular-nums; tab-size: 4; white-space: pre;
+}
+pre .c { color: var(--muted); }
+pre .k { color: var(--slice); }
+.w pre .k, figure.code.w pre .k { color: var(--flow); }
+
+/* tables */
+.tablewrap { overflow-x: auto; border: 1px solid var(--rule); background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--rule); }
+thead th { font-family: var(--font-head); font-weight: 600; background: var(--bg); white-space: nowrap; }
+thead th.s { box-shadow: inset 0 -3px 0 var(--slice); }
+thead th.w { box-shadow: inset 0 -3px 0 var(--flow); }
+tbody th { font-weight: 600; width: 16%; }
+tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
+td.n { white-space: nowrap; font-family: var(--font-code); }
+.files td { font-family: var(--font-code); font-size: 0.78rem; }
+.files td:first-child { font-family: var(--font-body); font-size: 0.88rem; }
+
+.note { border-left: 3px solid var(--flow); padding: 2px 0 2px 16px; max-width: 70ch; display: grid; gap: 10px; }
+.note.neutral { border-color: var(--muted); }
+
+/* svg */
+svg text { font-family: var(--font-body); fill: var(--ink); }
+svg .tag { font-family: var(--font-code); font-size: 8.5px; letter-spacing: 0.06em; fill: var(--muted); }
+svg .nm { font-size: 11.5px; font-weight: 500; }
+svg .lane-a { fill: var(--surface); }
+svg .lane-b { fill: color-mix(in srgb, var(--ink) 3.5%, var(--surface)); }
+svg .lane-lbl { font-family: var(--font-code); font-size: 9.5px; letter-spacing: 0.06em; fill: var(--muted); }
+svg .col-lbl { font-family: var(--font-head); font-size: 13px; font-weight: 600; }
+svg .sep { stroke: var(--rule); stroke-width: 1; stroke-dasharray: 2 4; }
+svg .box { fill: var(--surface); stroke: var(--muted); stroke-width: 1.2; }
+svg .ev { fill: color-mix(in srgb, var(--ink) 10%, var(--surface)); stroke: var(--muted); stroke-width: 1.2; }
+svg .out { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 3; }
+svg .own { fill: color-mix(in srgb, var(--slice) 16%, var(--surface)); stroke: var(--slice); stroke-width: 2; }
+svg .ar { fill: none; stroke: var(--muted); stroke-width: 1.4; }
+svg .ar.s { stroke: var(--slice); stroke-width: 1.8; }
+svg .ar.f { stroke: var(--flow); stroke-width: 1.6; }
+svg .head { fill: var(--muted); }
+svg .head.s { fill: var(--slice); }
+svg .head.f { fill: var(--flow); }
+svg .wstep { fill: var(--surface); stroke: var(--flow); stroke-width: 1.6; }
+svg .wwait { fill: color-mix(in srgb, var(--flow) 7%, var(--surface)); stroke: var(--flow); stroke-width: 1.6; stroke-dasharray: 5 3; }
+svg .wend { fill: color-mix(in srgb, var(--flow) 20%, var(--surface)); stroke: var(--flow); stroke-width: 1.6; }
+svg .wdec { fill: var(--surface); stroke: var(--muted); stroke-width: 1.2; }
+svg .wplumb { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 3; }
+svg .lbl { font-family: var(--font-code); font-size: 9.5px; fill: var(--muted); }
+svg .ctr { text-anchor: middle; }
+
+@media (max-width: 520px) {
+  h1 { font-size: 1.8rem; }
+  body { font-size: 14.5px; }
+}
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap">
+
+</head>
+<body>
+<div class="page">
+
+<!-- 1. Intro -->
+<section>
+  <p class="eyebrow">E3 review · examples/essentials-webshop-demo · branch design/durable-workflows</p>
+  <h1>Webshop order, two ways</h1>
+  <div class="prose">
+    <p>The webshop demo runs the order flow after placement in two versions, switched by one property, <code>webshop-demo.order-flow</code>. <span class="tag-slice">Event processors</span> (the default) split it into automation slices that each react to events. A <span class="tag-flow">durable workflow</span> (the <code>workflow</code> profile) writes it as one <code>StepWorkflow</code>. Both send the same commands to the same deciders, so they record the same events and every view looks the same.</p>
+    <p>What happens to an order, in business terms:</p>
+    <ol>
+      <li><strong>Placement.</strong> A card order gets a hold on the card (a synchronous gateway call). An invoice order needs none. A declined hold stops the order; a person cancels it from the shop page.</li>
+      <li><strong>The warehouse.</strong> A person packs the order, or cancels it first.</li>
+      <li><strong>Capture.</strong> Once packed, record the capture request with a derived idempotency key, then ask the gateway for the money. The gateway answers <code>202</code> at once and the outcome later, on a webhook.</li>
+      <li><strong>The outcome.</strong> The webhook may arrive twice or never. After 15 s without an answer, ask the gateway what it knows: record a settled outcome, re-send a request it never got, or keep waiting.</li>
+      <li><strong>Dispatch.</strong> A person ships the parcel; <code>OrderShipped</code> is published to Kafka.</li>
+    </ol>
+  </div>
+  <p class="question">Looking at both versions of the same flow: is the overview the workflow gives worth the coupling it adds?</p>
+  <p class="prose small muted">Everything below is taken from the code on this branch. Excerpts are copied verbatim (comments trimmed where marked with <code>…</code>). Paths are relative to <code>examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/</code> unless they start elsewhere.</p>
+</section>
+
+<!-- 2. Slice board -->
+<section>
+  <p class="eyebrow">Version A</p>
+  <h2>The slices, as an event-model board</h2>
+  <div class="prose">
+    <p>Time runs left to right. Each column is one business step; the rows are who acts, the commands and automations, the events recorded, and the state the automations keep. Teal pieces exist only in the processor version; grey pieces are shared by both versions. The flow itself is not drawn anywhere in the code: it is the sum of the subscriptions below and the conditions in <code>needsHold</code> and <code>needsCapture</code>.</p>
+  </div>
+  <div class="key">
+    <span><i class="sw slice"></i>only in the processor version</span>
+    <span><i class="sw"></i>command, automation or view shared by both</span>
+    <span><i class="sw ev"></i>event (recorded by a shared decider)</span>
+    <span><i class="sw" style="border-style:dashed;background:transparent"></i>outside the system</span>
+  </div>
+  <div class="frame" role="img" aria-label="Event model board of the processor version of the webshop order flow">
+  <svg viewBox="0 0 1500 530" width="1500" height="530" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0,0 L8,4 L0,8 z"/></marker>
+      <marker id="ahs" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head s" d="M0,0 L8,4 L0,8 z"/></marker>
+    </defs>
+    <!-- lanes -->
+    <rect class="lane-a" x="0" y="36" width="1500" height="80"/>
+    <rect class="lane-b" x="0" y="116" width="1500" height="144"/>
+    <rect class="lane-a" x="0" y="260" width="1500" height="140"/>
+    <rect class="lane-b" x="0" y="400" width="1500" height="130"/>
+    <text class="lane-lbl" x="12" y="70">OUTSIDE /</text><text class="lane-lbl" x="12" y="83">PEOPLE</text>
+    <text class="lane-lbl" x="12" y="180">COMMANDS &amp;</text><text class="lane-lbl" x="12" y="193">AUTOMATIONS</text>
+    <text class="lane-lbl" x="12" y="325">EVENTS</text>
+    <text class="lane-lbl" x="12" y="455">STATE, VIEWS,</text><text class="lane-lbl" x="12" y="468">CLOCK</text>
+    <!-- column separators -->
+    <line class="sep" x1="120" y1="8" x2="120" y2="530"/>
+    <line class="sep" x1="345" y1="8" x2="345" y2="530"/>
+    <line class="sep" x1="575" y1="8" x2="575" y2="530"/>
+    <line class="sep" x1="805" y1="8" x2="805" y2="530"/>
+    <line class="sep" x1="1035" y1="8" x2="1035" y2="530"/>
+    <line class="sep" x1="1265" y1="8" x2="1265" y2="530"/>
+    <!-- column titles -->
+    <text class="col-lbl" x="130" y="26">1 · Place order</text>
+    <text class="col-lbl" x="360" y="26">2 · Hold</text>
+    <text class="col-lbl" x="590" y="26">3 · Warehouse</text>
+    <text class="col-lbl" x="820" y="26">4 · Capture</text>
+    <text class="col-lbl" x="1050" y="26">5 · Outcome</text>
+    <text class="col-lbl" x="1280" y="26">6 · Dispatch</text>
+
+    <!-- col 1 -->
+    <rect class="out" x="130" y="58" width="200" height="36" rx="3"/><text class="tag" x="138" y="71">PERSON</text><text class="nm" x="138" y="86">Customer, shop page</text>
+    <rect class="box" x="130" y="126" width="200" height="36" rx="3"/><text class="tag" x="138" y="139">COMMAND</text><text class="nm" x="138" y="154">RequestCheckOut</text>
+    <rect class="box" x="130" y="166" width="200" height="36" rx="3"/><text class="tag" x="138" y="179">COMMAND</text><text class="nm" x="138" y="194">AddPaymentDetailsToOrder</text>
+    <rect class="box" x="130" y="206" width="200" height="36" rx="3"/><text class="tag" x="138" y="219">COMMAND</text><text class="nm" x="138" y="234">PlaceOrder</text>
+    <path class="ar" d="M230,242 L230,268" marker-end="url(#ah)"/>
+    <rect class="ev" x="130" y="272" width="200" height="36" rx="3"/><text class="tag" x="138" y="285">EVENT · SHOPPINGBASKETS</text><text class="nm" x="138" y="300">CheckOutRequested</text>
+    <rect class="ev" x="130" y="312" width="200" height="36" rx="3"/><text class="tag" x="138" y="325">EVENT · ORDERS</text><text class="nm" x="138" y="340">PaymentDetailsAdded</text>
+    <rect class="ev" x="130" y="352" width="200" height="36" rx="3"/><text class="tag" x="138" y="365">EVENT · ORDERS</text><text class="nm" x="138" y="380">OrderPlaced</text>
+    <rect class="box" x="130" y="420" width="200" height="36" rx="3"/><text class="tag" x="138" y="433">VIEW</text><text class="nm" x="138" y="448">order_summary</text>
+    <path class="ar" d="M230,388 L230,416" marker-end="url(#ah)"/>
+
+    <!-- col 1 events -> hold policy (three subscriptions) -->
+    <path class="ar s" d="M330,290 L345,290 M330,330 L345,330 M330,370 L345,370 L345,144 L355,144" marker-end="url(#ahs)"/>
+
+    <!-- col 2 -->
+    <rect class="out" x="360" y="58" width="200" height="36" rx="3"/><text class="tag" x="368" y="71">GATEWAY · SYNC</text><text class="nm" x="368" y="86">placeHold(orderId, total)</text>
+    <rect class="own" x="360" y="126" width="200" height="36" rx="3"/><text class="tag" x="368" y="139">AUTOMATION · INBOX</text><text class="nm" x="368" y="154">HoldFundsOnOrderPlacedPolicy</text>
+    <path class="ar s" d="M460,126 L460,98" marker-end="url(#ahs)"/>
+    <rect class="box" x="360" y="166" width="200" height="36" rx="3"/><text class="tag" x="368" y="179">COMMAND</text><text class="nm" x="368" y="194">PlaceHoldOnCreditCard</text>
+    <path class="ar" d="M460,202 L460,268" marker-end="url(#ah)"/>
+    <rect class="ev" x="360" y="272" width="200" height="36" rx="3"/><text class="tag" x="368" y="285">EVENT · CREDITCARDHOLDS</text><text class="nm" x="368" y="300">CreditCardHoldPlaced</text>
+    <rect class="ev" x="360" y="312" width="200" height="36" rx="3"/><text class="tag" x="368" y="325">EVENT · CREDITCARDHOLDS</text><text class="nm" x="368" y="340">CreditCardHoldRejected</text>
+    <rect class="own" x="360" y="420" width="200" height="36" rx="3"/><text class="tag" x="368" y="433">STATE ROW · orders_awaiting_hold</text><text class="nm" x="368" y="448">OrderAwaitingHold</text>
+    <text class="lbl" x="360" y="476">total, method, placed, outcome</text>
+    <text class="lbl" x="360" y="490">written and read by the policy</text>
+
+    <!-- hold events -> capture policy -->
+    <path class="ar s" d="M560,290 L575,290 L575,262 L805,262 L805,144 L815,144" marker-end="url(#ahs)"/>
+
+    <!-- col 3 -->
+    <rect class="out" x="590" y="58" width="200" height="36" rx="3"/><text class="tag" x="598" y="71">PERSON</text><text class="nm" x="598" y="86">Warehouse</text>
+    <rect class="box" x="590" y="126" width="200" height="36" rx="3"/><text class="tag" x="598" y="139">COMMAND</text><text class="nm" x="598" y="154">PackageOrder</text>
+    <rect class="box" x="590" y="166" width="200" height="36" rx="3"/><text class="tag" x="598" y="179">COMMAND</text><text class="nm" x="598" y="194">CancelOrder</text>
+    <path class="ar" d="M690,202 L690,268" marker-end="url(#ah)"/>
+    <rect class="ev" x="590" y="272" width="200" height="36" rx="3"/><text class="tag" x="598" y="285">EVENT · SHIPPINGORDERS</text><text class="nm" x="598" y="300">OrderPackagingRequested</text>
+    <rect class="ev" x="590" y="312" width="200" height="36" rx="3"/><text class="tag" x="598" y="325">EVENT · ORDERS</text><text class="nm" x="598" y="340">OrderCancelled</text>
+    <rect class="box" x="590" y="420" width="200" height="36" rx="3"/><text class="tag" x="598" y="433">VIEW</text><text class="nm" x="598" y="448">orders_ready_for_packaging</text>
+    <path class="ar s" d="M790,290 L805,290"/>
+
+    <!-- col 4 -->
+    <rect class="out" x="820" y="58" width="200" height="36" rx="3"/><text class="tag" x="828" y="71">GATEWAY · 202, ANSWERS LATER</text><text class="nm" x="828" y="86">requestCapture(key, …)</text>
+    <rect class="own" x="820" y="126" width="200" height="36" rx="3"/><text class="tag" x="828" y="139">AUTOMATION · INBOX · UoW NONE</text><text class="nm" x="828" y="154">CaptureFundsWhenPackaged…</text>
+    <path class="ar s" d="M920,126 L920,98" marker-end="url(#ahs)"/>
+    <rect class="box" x="820" y="166" width="200" height="36" rx="3"/><text class="tag" x="828" y="179">COMMAND</text><text class="nm" x="828" y="194">RequestFundsCapture</text>
+    <path class="ar" d="M920,202 L920,268" marker-end="url(#ah)"/>
+    <rect class="ev" x="820" y="272" width="200" height="36" rx="3"/><text class="tag" x="828" y="285">EVENT · CREDITCARDHOLDS</text><text class="nm" x="828" y="300">FundsCaptureRequested</text>
+    <rect class="own" x="820" y="420" width="200" height="36" rx="3"/><text class="tag" x="828" y="433">STATE ROW · orders_awaiting_capture</text><text class="nm" x="828" y="448">OrderAwaitingCapture</text>
+    <text class="lbl" x="820" y="476">authorizedAmount, packaged, outcome</text>
+    <text class="lbl" x="820" y="490">closed by FundsCaptured / …Failed</text>
+    <path class="ar" d="M1020,290 L1035,290 L1035,438 L1046,438" marker-end="url(#ah)"/>
+
+    <!-- col 5 -->
+    <rect class="out" x="1050" y="58" width="200" height="36" rx="3"/><text class="tag" x="1058" y="71">GATEWAY</text><text class="nm" x="1058" y="86">POST webhook, 0..n times</text>
+    <path class="ar" d="M1150,94 L1150,122" marker-end="url(#ah)"/>
+    <rect class="box" x="1050" y="126" width="200" height="36" rx="3"/><text class="tag" x="1058" y="139">INBOX</text><text class="nm" x="1058" y="154">CardGatewayCaptureOutcomes</text>
+    <rect class="box" x="1050" y="166" width="200" height="36" rx="3"/><text class="tag" x="1058" y="179">COMMAND</text><text class="nm" x="1058" y="194">RecordCaptureOutcome</text>
+    <path class="ar" d="M1150,202 L1150,268" marker-end="url(#ah)"/>
+    <rect class="ev" x="1050" y="272" width="200" height="36" rx="3"/><text class="tag" x="1058" y="285">EVENT · CREDITCARDHOLDS</text><text class="nm" x="1058" y="300">FundsCaptured</text>
+    <rect class="ev" x="1050" y="312" width="200" height="36" rx="3"/><text class="tag" x="1058" y="325">EVENT · CREDITCARDHOLDS</text><text class="nm" x="1058" y="340">FundsCaptureFailed</text>
+    <rect class="box" x="1050" y="420" width="200" height="36" rx="3"/><text class="tag" x="1058" y="433">VIEW · TO-DO LIST</text><text class="nm" x="1058" y="448">captures_awaiting_outcome</text>
+    <path class="ar s" d="M1150,456 L1150,468" marker-end="url(#ahs)"/>
+    <rect class="own" x="1050" y="472" width="200" height="36" rx="3"/><text class="tag" x="1058" y="485">TIMER · @Scheduled every 5 s</text><text class="nm" x="1058" y="500">CaptureReconciler</text>
+    <path class="ar s" d="M1250,490 L1262,490 L1262,184 L1254,184" marker-end="url(#ahs)"/>
+    <text class="lbl" x="1050" y="522">asks outcomeFor(key) when older than 15 s</text>
+
+    <!-- col 6 -->
+    <rect class="out" x="1280" y="58" width="200" height="36" rx="3"/><text class="tag" x="1288" y="71">PERSON</text><text class="nm" x="1288" y="86">Warehouse</text>
+    <rect class="box" x="1280" y="126" width="200" height="36" rx="3"/><text class="tag" x="1288" y="139">COMMAND</text><text class="nm" x="1288" y="154">ShipOrder</text>
+    <path class="ar" d="M1380,162 L1380,268" marker-end="url(#ah)"/>
+    <rect class="ev" x="1280" y="272" width="200" height="36" rx="3"/><text class="tag" x="1288" y="285">EVENT · SHIPPINGORDERS</text><text class="nm" x="1288" y="300">OrderShipped</text>
+    <path class="ar" d="M1380,308 L1380,416" marker-end="url(#ah)"/>
+    <rect class="box" x="1280" y="420" width="200" height="36" rx="3"/><text class="tag" x="1288" y="433">AUTOMATION · INBOX</text><text class="nm" x="1288" y="448">OrderShippedKafkaPublisher</text>
+    <rect class="out" x="1280" y="472" width="200" height="36" rx="3"/><text class="tag" x="1288" y="485">KAFKA</text><text class="nm" x="1288" y="500">ExternalOrderShipped</text>
+  </svg>
+  </div>
+  <p class="small muted">Teal arrows are subscriptions or calls that only the processor version has. Not drawn, to keep the board readable: <code>FundsCaptured</code> and <code>FundsCaptureFailed</code> also flow back into <code>CaptureFundsWhenPackagedPolicy</code> to close its row; <code>CreditCardHoldPlaced</code>/<code>Rejected</code> flow back into the hold policy for the same reason.</p>
+
+  <h3>Files per step (processor version)</h3>
+  <div class="tablewrap">
+  <table class="files">
+    <thead><tr><th>Step</th><th class="s">Only in this version</th><th>Shared by both versions</th></tr></thead>
+    <tbody>
+      <tr><td>1 Place order</td><td>none</td><td>sales/use_cases/request_checkout/*, add_payment_details_to_order/*, place_order/*; sales/views/order_summary/*</td></tr>
+      <tr><td>2 Hold</td><td>payment/automations/hold_funds_on_order_placed/HoldFundsOnOrderPlacedPolicy.kt<br>…/OrderAwaitingHold.kt</td><td>payment/use_cases/place_hold_on_credit_card/*; payment/external_systems/payment_gateway/PaymentGateway.kt</td></tr>
+      <tr><td>3 Warehouse</td><td>none</td><td>shipping/use_cases/package_order/*; sales/use_cases/cancel_order/*; shipping/views/orders_ready_for_packaging/*</td></tr>
+      <tr><td>4 Capture</td><td>payment/automations/capture_funds_when_packaged/CaptureFundsWhenPackagedPolicy.kt<br>…/OrderAwaitingCapture.kt</td><td>payment/use_cases/request_funds_capture/*; payment/types/IdempotencyKey.kt</td></tr>
+      <tr><td>5 Outcome</td><td>payment/automations/reconcile_unanswered_captures/CaptureReconciler.kt</td><td>payment/external_systems/payment_gateway/incoming/*; payment/use_cases/record_capture_outcome/*; payment/views/captures_awaiting_outcome/* (the shop page shows it in both versions)</td></tr>
+      <tr><td>6 Dispatch</td><td>none</td><td>shipping/use_cases/ship_order/*; shipping/external_systems/order_management/outgoing/*</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="small muted">The webshop has no <code>slice.yaml</code> manifests on this branch (searched the module for <code>*slice*</code>); its slices are the package folders <code>use_cases/</code>, <code>automations/</code>, <code>views/</code> and <code>external_systems/</code>. The board was drawn from the policies' <code>@MessageHandler</code> methods and the aggregate types each processor subscribes to.</p>
+</section>
+
+<!-- 3. Workflow -->
+<section>
+  <p class="eyebrow">Version B</p>
+  <h2>The workflow, as one flow</h2>
+  <div class="prose">
+    <p>The same process is one method, <code>OrderFulfilment.run</code>. Solid boxes are steps (activities, each recorded in the instance's history), dashed boxes are waits for a signal, and the rounded ends are the four outcomes. Events reach the workflow through one adapter, <code>OrderFulfilmentSignals</code>: <code>OrderPlaced</code> starts an instance with the order id as the workflow id, and five other events become signals.</p>
+  </div>
+  <div class="wfgrid">
+    <div class="frame" role="img" aria-label="Flow diagram of the OrderFulfilment workflow">
+    <svg viewBox="0 0 600 830" width="560" xmlns="http://www.w3.org/2000/svg" style="max-width:100%;height:auto">
+      <defs>
+        <marker id="af" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head f" d="M0,0 L8,4 L0,8 z"/></marker>
+        <marker id="ag" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0,0 L8,4 L0,8 z"/></marker>
+      </defs>
+      <!-- start -->
+      <rect class="wplumb" x="70" y="10" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="23">OrderFulfilmentSignals</text>
+      <text class="nm ctr" x="190" y="39">OrderPlaced → start(FulfilOrder)</text>
+      <path class="ar f" d="M190,46 L190,60" marker-end="url(#af)"/>
+      <rect class="wstep" x="70" y="64" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="77">STEP</text><text class="nm ctr" x="190" y="93">look-up-payment</text>
+      <path class="ar f" d="M190,100 L190,112" marker-end="url(#af)"/>
+      <polygon class="wdec" points="190,116 260,138 190,160 120,138"/>
+      <text class="nm ctr" x="190" y="142">byCard?</text>
+      <!-- invoice route left -->
+      <path class="ar" d="M120,138 L40,138 L40,314 L66,314" marker-end="url(#ag)"/>
+      <text class="lbl" x="44" y="130">invoice</text>
+      <path class="ar f" d="M190,160 L190,174" marker-end="url(#af)"/>
+      <rect class="wstep" x="70" y="178" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="191">STEP · GATEWAY, SYNC</text><text class="nm ctr" x="190" y="207">place-hold</text>
+      <path class="ar f" d="M190,214 L190,226" marker-end="url(#af)"/>
+      <polygon class="wdec" points="190,230 260,252 190,274 120,252"/>
+      <text class="nm ctr" x="190" y="256">authorized?</text>
+      <path class="ar" d="M260,252 L376,252" marker-end="url(#ag)"/>
+      <text class="lbl" x="272" y="246">declined</text>
+      <rect class="wend" x="380" y="234" width="190" height="36" rx="18"/>
+      <text class="nm ctr" x="475" y="256">HOLD_DECLINED</text>
+      <path class="ar f" d="M190,274 L190,292" marker-end="url(#af)"/>
+      <rect class="wwait" x="70" y="296" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="309">WAIT FOR SIGNAL</text><text class="nm ctr" x="190" y="325">"warehouse"</text>
+      <path class="ar f" d="M190,332 L190,344" marker-end="url(#af)"/>
+      <polygon class="wdec" points="190,348 260,370 190,392 120,370"/>
+      <text class="nm ctr" x="190" y="374">Cancelled?</text>
+      <path class="ar" d="M260,370 L376,370" marker-end="url(#ag)"/>
+      <text class="lbl" x="272" y="364">yes</text>
+      <rect class="wend" x="380" y="352" width="190" height="36" rx="18"/>
+      <text class="nm ctr" x="475" y="374">CANCELLED</text>
+      <path class="ar f" d="M190,392 L190,406" marker-end="url(#af)"/>
+      <text class="lbl" x="196" y="404">Packed</text>
+      <polygon class="wdec" points="190,410 260,432 190,454 120,432"/>
+      <text class="nm ctr" x="190" y="436">byCard?</text>
+      <path class="ar" d="M120,432 L40,432 L40,740 L66,740" marker-end="url(#ag)"/>
+      <text class="lbl" x="44" y="424">invoice</text>
+      <path class="ar f" d="M190,454 L190,468" marker-end="url(#af)"/>
+      <rect class="wstep" x="70" y="472" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="485">STEP · COMMAND</text><text class="nm ctr" x="190" y="501">record-capture-request</text>
+      <path class="ar f" d="M190,508 L190,518" marker-end="url(#af)"/>
+      <rect class="wstep" x="70" y="522" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="535">STEP · GATEWAY, 202</text><text class="nm ctr" x="190" y="551">request-capture</text>
+      <path class="ar f" d="M190,558 L190,570" marker-end="url(#af)"/>
+      <rect class="wwait" x="70" y="574" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="587">WAIT, TIMEOUT 15 s (DURABLE TIMER)</text><text class="nm ctr" x="190" y="603">"capture-outcome-n"</text>
+      <!-- timeout loop -->
+      <path class="ar f" d="M310,592 L376,592" marker-end="url(#af)"/>
+      <text class="lbl" x="318" y="586">timeout</text>
+      <rect class="wstep" x="380" y="574" width="190" height="36" rx="3"/>
+      <text class="tag ctr" x="475" y="587">STEP · GATEWAY</text><text class="nm ctr" x="475" y="603">ask-gateway-n</text>
+      <path class="ar f" d="M475,610 L475,628 L250,628 L250,614" marker-end="url(#af)"/>
+      <text class="lbl" x="300" y="642">n = 1 … 20, then wait again</text>
+      <path class="ar" d="M475,574 L475,560" marker-end="url(#ag)"/>
+      <text class="lbl" x="482" y="568">n = 20</text>
+      <rect class="wend" x="380" y="520" width="190" height="36" rx="18"/>
+      <text class="tag ctr" x="475" y="533">failAndCompensate</text><text class="nm ctr" x="475" y="549">FAILED</text>
+      <path class="ar f" d="M190,610 L190,650" marker-end="url(#af)"/>
+      <polygon class="wdec" points="190,654 260,676 190,698 120,676"/>
+      <text class="nm ctr" x="190" y="680">Failed?</text>
+      <path class="ar" d="M260,676 L376,676" marker-end="url(#ag)"/>
+      <text class="lbl" x="272" y="670">yes</text>
+      <rect class="wend" x="380" y="658" width="190" height="36" rx="18"/>
+      <text class="nm ctr" x="475" y="680">CAPTURE_FAILED</text>
+      <path class="ar f" d="M190,698 L190,718" marker-end="url(#af)"/>
+      <text class="lbl" x="196" y="714">Captured</text>
+      <rect class="wwait" x="70" y="722" width="240" height="36" rx="3"/>
+      <text class="tag ctr" x="190" y="735">WAIT FOR SIGNAL</text><text class="nm ctr" x="190" y="751">"shipped"</text>
+      <path class="ar f" d="M190,758 L190,772" marker-end="url(#af)"/>
+      <rect class="wend" x="70" y="776" width="240" height="36" rx="18"/>
+      <text class="nm ctr" x="190" y="798">SHIPPED</text>
+    </svg>
+    </div>
+    <figure class="code w">
+      <figcaption>fulfilment/workflow/OrderFulfilment.kt, lines 38-85 (85 lines in the file; licence header, imports and class KDoc above line 38)</figcaption>
+<pre><span class="k">class</span> OrderFulfilment : StepWorkflow&lt;FulfilOrder, FulfilmentOutcome&gt;() {
+
+    <span class="k">override fun</span> type(): WorkflowType = WorkflowType.of("OrderFulfilment", 1)
+
+    <span class="k">override fun</span> run(order: FulfilOrder, ctx: StepContext): FulfilmentOutcome {
+        val payment = ctx.step("look-up-payment", LookUpPaymentTerms(order.orderId), PaymentTerms::class.java)
+
+        <span class="c">// 1. Reserve the money when the order is placed - card orders only; an invoice needs no hold</span>
+        if (payment.byCard) {
+            val hold = ctx.step("place-hold", PlaceHold(order.orderId, payment.total), HoldAnswer::class.java)
+            if (!hold.authorized) {
+                return FulfilmentOutcome.HOLD_DECLINED  <span class="c">// a person cancels the order from the shop page</span>
+            }
+        }
+
+        <span class="c">// 2. Wait for the warehouse: the order is packed, or a person cancels it first</span>
+        val decision = ctx.awaitSignal("warehouse", WarehouseDecision::class.java)
+        if (decision is WarehouseDecision.Cancelled) {
+            return FulfilmentOutcome.CANCELLED
+        }
+
+        <span class="c">// 3. Take the money now the parcel is packed: record the request first, then ask the gateway</span>
+        if (payment.byCard) {
+            ctx.step("record-capture-request", RecordCaptureRequest(order.orderId, payment.total), Done::class.java)
+            ctx.step("request-capture", RequestCapture(order.orderId, payment.total), Done::class.java)
+
+            <span class="c">// 4. Wait for the gateway's answer; when none arrives in time, ask the gateway and wait again</span>
+            if (awaitCaptureOutcome(order, payment, ctx) is CaptureSettled.Failed) {
+                return FulfilmentOutcome.CAPTURE_FAILED  <span class="c">// the parcel stays on the bench; nothing to undo</span>
+            }
+        }
+
+        <span class="c">// 5. The parcel leaves</span>
+        ctx.awaitSignal("shipped", Shipped::class.java)
+        return FulfilmentOutcome.SHIPPED
+    }
+
+    <span class="k">private fun</span> awaitCaptureOutcome(order: FulfilOrder, payment: PaymentTerms, ctx: StepContext): CaptureSettled {
+        for (round in 1..MAX_RE_ASKS) {
+            val outcome = ctx.awaitSignal("capture-outcome-$round", CaptureSettled::class.java, order.reAskCaptureAfter)
+            if (outcome.isPresent) {
+                return outcome.get()
+            }
+            ctx.step("ask-gateway-$round", AskGatewayAboutCapture(order.orderId, payment.total), Done::class.java)
+        }
+        throw ctx.failAndCompensate("No capture outcome for order '${order.orderId}' after $MAX_RE_ASKS re-asks")
+    }
+}</pre>
+    </figure>
+  </div>
+  <div class="tablewrap">
+  <table class="files">
+    <thead><tr><th>File (fulfilment/workflow/)</th><th class="w">What it holds</th></tr></thead>
+    <tbody>
+      <tr><td>OrderFulfilment.kt</td><td>the flow above</td></tr>
+      <tr><td>OrderFulfilmentActivities.kt</td><td>five activities: LookUpPaymentTerms, PlaceHold, RecordCaptureRequest, RequestCapture, AskGatewayAboutCapture; each sends the same command or makes the same gateway call as the matching policy code</td></tr>
+      <tr><td>OrderFulfilmentMessages.kt</td><td>input, activity requests and results, signals, outcome; persisted in the history as JSON ("add, never rename")</td></tr>
+      <tr><td>OrderFulfilmentSignals.kt</td><td>an EventLogInboxProcessor on Orders, ShippingOrders and CreditCardHolds: start on OrderPlaced, signal on five events, retry when the instance is not started yet, drop when it has ended</td></tr>
+      <tr><td>OrderFulfilmentConfiguration.kt</td><td>registers the definition</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- 4. Same step, two ways -->
+<section>
+  <p class="eyebrow">Side by side</p>
+  <h2>Same step, two ways</h2>
+
+  <h3>Placing the hold</h3>
+  <div class="prose"><p>Three facts are needed: total, payment method and placement. They arrive on three streams in no fixed order. The policy keeps a row and asks "is this row complete work now?" after every event. The workflow reads the facts once from the order summary view (retried until the view has caught up), and the answer is fixed in the history. That one step is where the workflow version depends on a read model's freshness.</p></div>
+  <div class="duo">
+    <div class="col s">
+      <h3 class="tag-slice">Processor</h3>
+      <figure class="code">
+        <figcaption>payment/automations/hold_funds_on_order_placed/HoldFundsOnOrderPlacedPolicy.kt, lines 97-139 (KDoc and logging trimmed)</figcaption>
+<pre>@MessageHandler
+fun on(e: CheckOutRequested, message: OrderedMessage) =
+    updateThenAct(e.orderId) { it.total = e.total }
+
+@MessageHandler
+fun on(e: PaymentDetailsAdded, message: OrderedMessage) =
+    updateThenAct(e.id) { it.paymentMethod = e.paymentMethod.name }
+
+@MessageHandler
+fun on(e: OrderPlaced, message: OrderedMessage) =
+    updateThenAct(e.id) { it.placed = true }
+<span class="c">… two more handlers record the outcome (HELD / REJECTED)</span>
+
+private fun updateThenAct(orderId: OrderId, change: (OrderAwaitingHold) -&gt; Unit) {
+    val row = awaitingHold.findById(orderId.toString())
+        .orElseGet { OrderAwaitingHold(id = orderId.toString()) }
+    change(row)
+
+    if (row.outcome == null &amp;&amp; row.placed &amp;&amp; row.paymentMethod != null &amp;&amp; row.paymentMethod != CARD) {
+        <span class="c">… an invoice order closes the work item</span>
+        row.outcome = "NOT_REQUIRED"
+    }
+    awaitingHold.save(row)
+
+    if (!row.needsHold(CARD)) {
+        return
+    }
+    placeHold(orderId, row)
+}</pre>
+      </figure>
+      <figure class="code">
+        <figcaption>…/hold_funds_on_order_placed/OrderAwaitingHold.kt, line 64</figcaption>
+<pre>fun needsHold(cardPaymentMethod: String): Boolean =
+    placed &amp;&amp; total != null &amp;&amp; paymentMethod == cardPaymentMethod &amp;&amp; outcome == null</pre>
+      </figure>
+    </div>
+    <div class="col w">
+      <h3 class="tag-flow">Workflow</h3>
+      <figure class="code w">
+        <figcaption>fulfilment/workflow/OrderFulfilment.kt</figcaption>
+<pre>val payment = ctx.step("look-up-payment", LookUpPaymentTerms(order.orderId), PaymentTerms::class.java)
+
+if (payment.byCard) {
+    val hold = ctx.step("place-hold", PlaceHold(order.orderId, payment.total), HoldAnswer::class.java)
+    if (!hold.authorized) {
+        return FulfilmentOutcome.HOLD_DECLINED
+    }
+}</pre>
+      </figure>
+      <figure class="code w">
+        <figcaption>fulfilment/workflow/OrderFulfilmentActivities.kt, LookUpPaymentTermsActivity</figcaption>
+<pre>override fun execute(request: LookUpPaymentTerms, ctx: ActivityContext): PaymentTerms {
+    val summary = orderSummaries.findById(request.orderId.toString()).orElse(null)
+    val total = summary?.total
+    val method = summary?.paymentMethod
+    if (summary == null || !summary.placed || total == null || method == null) {
+        throw OrderNotProjectedYetException(request)
+    }
+    return PaymentTerms(total, method == PaymentMethod.CREDIT_CARD.name)
+}</pre>
+      </figure>
+      <p class="small muted">PlaceHoldActivity holds the same gateway call and <code>PlaceHoldOnCreditCard</code> command as the policy's <code>placeHold</code>.</p>
+    </div>
+  </div>
+
+  <h3>Capture once packed, with no transaction during the gateway call</h3>
+  <div class="prose"><p>The rule in both: commit <code>FundsCaptureRequested</code> first, then call the gateway with no transaction open. The policy has to draw that boundary by hand with <code>UnitOfWorkMode.NONE</code> and an explicit <code>withUnitOfWork</code>; the workflow gets it by splitting the work into two steps, because a non-transactional activity runs outside the engine's transaction by default.</p></div>
+  <div class="duo">
+    <div class="col s">
+      <h3 class="tag-slice">Processor</h3>
+      <figure class="code">
+        <figcaption>payment/automations/capture_funds_when_packaged/CaptureFundsWhenPackagedPolicy.kt, lines 119-151</figcaption>
+<pre>@MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
+fun on(e: CreditCardHoldPlaced, message: OrderedMessage) =
+    updateThenCapture(e.id) { it.authorizedAmount = e.amount }
+
+@MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
+fun on(e: OrderPackagingRequested, message: OrderedMessage) =
+    updateThenCapture(e.id) { it.packaged = true }
+<span class="c">… FundsCaptured / FundsCaptureFailed set the row's outcome</span>
+
+private fun updateThenCapture(orderId: OrderId, change: (OrderAwaitingCapture) -&gt; Unit) {
+    val requested: FundsCaptureRequested = unitOfWorkFactory.withUnitOfWork&lt;FundsCaptureRequested?&gt; { _ -&gt;
+        val row = update(orderId, change)
+        if (row.needsCapture()) requestCapture(orderId, row) else null
+    } ?: return
+
+    callGateway(orderId, requested)
+}</pre>
+      </figure>
+      <figure class="code">
+        <figcaption>…/capture_funds_when_packaged/OrderAwaitingCapture.kt, line 60</figcaption>
+<pre>fun needsCapture(): Boolean = packaged &amp;&amp; authorizedAmount != null &amp;&amp; outcome == null</pre>
+      </figure>
+    </div>
+    <div class="col w">
+      <h3 class="tag-flow">Workflow</h3>
+      <figure class="code w">
+        <figcaption>fulfilment/workflow/OrderFulfilment.kt</figcaption>
+<pre>val decision = ctx.awaitSignal("warehouse", WarehouseDecision::class.java)
+if (decision is WarehouseDecision.Cancelled) {
+    return FulfilmentOutcome.CANCELLED
+}
+
+if (payment.byCard) {
+    ctx.step("record-capture-request", RecordCaptureRequest(order.orderId, payment.total), Done::class.java)
+    ctx.step("request-capture", RequestCapture(order.orderId, payment.total), Done::class.java)
+    …</pre>
+      </figure>
+      <figure class="code w">
+        <figcaption>fulfilment/workflow/OrderFulfilmentSignals.kt (the warehouse's events become one signal type)</figcaption>
+<pre>@MessageHandler
+fun on(e: OrderPackagingRequested, message: OrderedMessage) = signal(e.id, WarehouseDecision.Packed(e.id))
+
+@MessageHandler
+fun on(e: OrderCancelled, message: OrderedMessage) = signal(e.id, WarehouseDecision.Cancelled(e.id, e.reason))</pre>
+      </figure>
+      <p class="small muted">A cancel after packing is not waited for: the flow has moved past the <code>"warehouse"</code> wait. In the processor version a cancel is not seen by the capture policy at all.</p>
+    </div>
+  </div>
+
+  <h3>The capture nobody answers</h3>
+  <div class="prose"><p>There is no event for "the webhook never came". The processor version therefore adds a clock: a scheduled job sweeping a to-do view every 5 s and acting on captures older than 15 s, so its re-ask lands 15 to 20 s after the request and repeats forever. The workflow starts a durable timer per order when it begins to wait, re-asks exactly at 15 s, and gives up visibly after 20 re-asks.</p></div>
+  <div class="duo">
+    <div class="col s">
+      <h3 class="tag-slice">Processor</h3>
+      <figure class="code">
+        <figcaption>payment/automations/reconcile_unanswered_captures/CaptureReconciler.kt, lines 75-114 (condensed: log calls removed, branch braces collapsed)</figcaption>
+<pre>@Scheduled(fixedDelayString = "\${webshop-demo.payment.reconcile-interval:5s}")
+fun reconcileUnansweredCaptures() {
+    val cutoff = OffsetDateTime.now().minus(properties.reconcileCapturesAfter)
+    val overdue = pendingCaptures.findAllByRequestedAtBefore(cutoff)
+    if (overdue.isEmpty()) {
+        return
+    }
+    overdue.forEach { pending -&gt;
+        val orderId = OrderId.of(pending.id)
+        val key = IdempotencyKey.of(pending.idempotencyKey)
+        when (val state = paymentGateway.outcomeFor(key)) {
+            is CaptureState.Captured -&gt; paymentCommandBus.send&lt;Any?, RecordCaptureOutcome&gt;(
+                RecordCaptureOutcome(orderId, key, gatewayReference = state.gatewayReference))
+            is CaptureState.Failed -&gt; paymentCommandBus.send&lt;Any?, RecordCaptureOutcome&gt;(
+                RecordCaptureOutcome(orderId, key, failureReason = state.reason))
+            CaptureState.NeverReceived -&gt;
+                paymentGateway.requestCapture(key, orderId, pending.amount!!)
+            CaptureState.Pending -&gt; <span class="c">… wait rather than ask again</span>
+        }
+    }
+}</pre>
+      </figure>
+      <p class="small muted">The class comment says a second instance would run the same sweep at the same time (harmless here; a <code>FencedLock</code> would fix it, and the demo leaves it out).</p>
+    </div>
+    <div class="col w">
+      <h3 class="tag-flow">Workflow</h3>
+      <figure class="code w">
+        <figcaption>fulfilment/workflow/OrderFulfilment.kt, lines 75-84</figcaption>
+<pre>private fun awaitCaptureOutcome(order: FulfilOrder, payment: PaymentTerms, ctx: StepContext): CaptureSettled {
+    for (round in 1..MAX_RE_ASKS) {
+        val outcome = ctx.awaitSignal("capture-outcome-$round", CaptureSettled::class.java, order.reAskCaptureAfter)
+        if (outcome.isPresent) {
+            return outcome.get()
+        }
+        ctx.step("ask-gateway-$round", AskGatewayAboutCapture(order.orderId, payment.total), Done::class.java)
+    }
+    throw ctx.failAndCompensate("No capture outcome for order '${order.orderId}' after $MAX_RE_ASKS re-asks")
+}</pre>
+      </figure>
+      <p class="small muted">The <code>when</code> over <code>CaptureState</code> moved unchanged into <code>AskGatewayAboutCaptureActivity</code>. A settled outcome is still recorded with <code>RecordCaptureOutcome</code>, and reaches the workflow as the same signal the webhook's outcome produces.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 5. Hides / exposes -->
+<section>
+  <p class="eyebrow">Trade-offs</p>
+  <h2>What each version hides, and what it makes you write</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Concern</th><th class="s">Event processors (slices)</th><th class="w">Durable workflow</th></tr></thead>
+    <tbody>
+      <tr><th>Where one order stands</th><td>Reassembled from four tables: <code>order_summary</code>, <code>orders_awaiting_hold</code>, <code>orders_awaiting_capture</code>, <code>captures_awaiting_outcome</code>, plus the server log. Nothing records which handler acted, when, or why one did not.</td><td>One instance: <code>DurableWorkflows.status</code> or the admin console's workflow pages show status (<code>WAITING_SIGNAL</code>, <code>WAITING_TIMER</code>), current step, next timer, last error, and the history with each step's request and result.</td></tr>
+      <tr><th>Order of steps</th><td>Not written down. It follows from which events update which row and from <code>needsHold</code> / <code>needsCapture</code>.</td><td>Written top to bottom in 36 lines. A signal that arrives early is kept until a wait takes it.</td></tr>
+      <tr><th>Retries</th><td>The inbox's redelivery policy, per message. A failure after the side effect needs the handler to be idempotent.</td><td>Per step, with backoff, each attempt's failure recorded in the history.</td></tr>
+      <tr><th>Timers</th><td>One <code>@Scheduled</code> job over a to-do view; its own interval; no lock across instances.</td><td><code>awaitSignal(…, timeout)</code>: a durable timer per instance (a queue message with a delivery delay).</td></tr>
+      <tr><th>Idempotency</th><td>The row's <code>outcome</code> column, the deciders' own checks, and the derived <code>IdempotencyKey</code>.</td><td>Same deciders and same key; an activity may still run twice (crash after its effect), so each activity must be safe to repeat. Plus a new rule: a repeated <em>start</em> must carry an equal input (below).</td></tr>
+      <tr><th>Transaction around the gateway call</th><td><code>UnitOfWorkMode.NONE</code> and a hand-drawn <code>withUnitOfWork { }</code> that the module's CLAUDE.md warns not to break.</td><td>The default for a non-<code>transactional</code> activity.</td></tr>
+      <tr><th>Compensation and cancel</th><td>Written by hand when needed; not needed here.</td><td><code>failAndCompensate</code>, step compensations and <code>cancel</code> exist; this flow uses only <code>failAndCompensate</code> after 20 re-asks, with nothing registered to compensate. The gateway port cannot release a hold, and capture waits for packing so a refused capture costs nothing. Cancel is a signal the flow waits for, because a person cancels through <code>sales</code>.</td></tr>
+      <tr><th>Testing the flow</th><td><code>WebshopFlowIT</code>: 6 scenarios, about 13 s, PostgreSQL container and Spring context.</td><td>Same 6 IT scenarios (<code>WebshopWorkflowFlowIT</code>, about 18.5 s) plus <code>OrderFulfilmentShadowTest</code>: 9 shadow runs, timers on a virtual clock, no database, about a second.</td></tr>
+      <tr><th>Coupling it adds</th><td>Each policy knows only its events and its row. Deleting the hold policy changes nothing in <code>sales</code>.</td><td>All steps sit in one definition, so a change to any step is a change to the definition. The 52-line signal adapter couples the workflow to five event types across three aggregate types. Messages are a persisted JSON contract; renaming a class breaks running instances.</td></tr>
+      <tr><th>Write path</th><td>The events, and one row write per handled event.</td><td>Every transition locks the instance head row, appends history and enqueues the next work: a shipped card order takes eight transitions. The E3 comparison measured 0.76x the processor version's throughput; phase 11's gate measured 0.72x the hand-written baseline for E2 in the trading demo.</td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <div class="duo">
+    <div class="note">
+      <h3>A workflow's start input must be a function of the event that starts it</h3>
+      <p>Phase 11's fault run F-3 (kill -9 at a business-day open on the trading demo) left 7 dead letters in <code>Inbox:OrderWorkflowFeed</code>. The gate feed built E2's input with <code>closesAt</code>/<code>settlesAt</code> from <code>Instant.now()</code> at delivery. After the crash the inbox redelivered <code>OrderPlaced</code> events whose start had already committed; the second start carried different timestamps, the engine refused it as a start of an existing id with a different input, and each order's inbox key was blocked behind the dead letter. Commit <code>fcde26222</code> dates the input from the stored event's timestamp, so every delivery produces an equal input and a repeated start is a no-op.</p>
+      <p>The trading demo's hand-written baseline had no such rule to break: its state-row insert is <code>ON CONFLICT DO NOTHING</code>, and a duplicate reservation is filtered by the row. This is coupling the slices do not have. The event that starts the workflow, and everything in the input, become part of one contract.</p>
+      <p>The webshop shows the same exposure in a milder form: <code>OrderFulfilmentSignals</code> starts with <code>FulfilOrder(e.id, paymentProperties.reconcileCapturesAfter)</code>, an event field plus a configuration value read at delivery. By the same engine rule, a redelivered <code>OrderPlaced</code> after <code>reconcile-captures-after</code> was changed would carry a different input and be refused. This is read from the code, not tested.</p>
+    </div>
+    <div class="note neutral">
+      <h3>Changing the flow with orders in flight</h3>
+      <p><span class="tag-slice">Slices:</span> change a handler or a row and deploy. Orders in flight take the new code at their next event. A column added to a row later needs <code>@ColumnDefault</code> (as <code>OrderAwaitingCapture.packaged</code> has). Nothing tells you which orders were half-way when you changed it.</p>
+      <p><span class="tag-flow">Workflow:</span> step ids, message classes and the order of steps are part of a version's contract, because running instances replay their history against <code>run</code>. A change is a new version (<code>WorkflowType.of("OrderFulfilment", 2)</code>) running side by side with version 1, or an <code>upgrade</code> with a step-id map; a shadow run of a live instance shows the effect before the change. More ceremony, but the in-flight orders are a list you can see.</p>
+      <p><span class="muted">Neither version takes over the other's orders: <code>config/OrderFlow.kt</code> warns never to switch a database with orders in flight.</span></p>
+    </div>
+  </div>
+</section>
+
+<!-- 6. Numbers -->
+<section>
+  <p class="eyebrow">Counted</p>
+  <h2>The numbers</h2>
+  <div class="tablewrap">
+  <table>
+    <thead><tr><th>Measure</th><th class="s">Event processors</th><th class="w">Durable workflow</th><th>How counted</th></tr></thead>
+    <tbody>
+      <tr><th>Files only in this version</th><td class="n">5</td><td class="n">5 + 1 yml</td><td>Processors: 3 classes + 2 JPA rows under <code>payment/automations/</code>. Workflow: the 5 files in <code>fulfilment/workflow/</code> and <code>application-workflow.yml</code>. <code>config/OrderFlow.kt</code> (the switch) is shared.</td></tr>
+      <tr><th>Code lines, orchestration</th><td class="n">208</td><td class="n">203</td><td>Lines in <code>src/main</code> after stripping <code>/* */</code> blocks (licence, KDoc), <code>//</code> lines, blank, <code>package</code> and <code>import</code> lines; one <code>@ProcessorOrderFlow</code> line removed per processor class. Processors: Hold 65, Capture 62, Reconciler 48, rows 17 + 16. Workflow: flow 36, activities 91, messages 24, signals 52; configuration 7 not included. The comparison doc gives 206 for the processors; the 2-line gap is in the two policies.</td></tr>
+      <tr><th>Lines with comments</th><td class="n">589</td><td class="n">504</td><td><code>wc -l</code> of the same files (workflow incl. configuration). Both are heavily commented teaching code.</td></tr>
+      <tr><th>Lines that state the order of steps</th><td class="n">0</td><td class="n">36</td><td>The body of <code>OrderFulfilment</code>. No processor file states the sequence.</td></tr>
+      <tr><th>Event handlers</th><td class="n">9</td><td class="n">6</td><td><code>fun on(e:</code> methods: Hold policy 5, Capture policy 4; signal adapter 6 (1 start, 5 signals).</td></tr>
+      <tr><th>Activities / step kinds</th><td class="n">n/a</td><td class="n">5</td><td><code>@WorkflowActivity</code> classes.</td></tr>
+      <tr><th>Inboxes and queues added</th><td class="n">2</td><td class="n">1 + 1</td><td>Processors: one inbox per <code>EventLogInboxProcessor</code> policy. Workflow: the signal adapter's inbox and the engine's queue <code>wf:OrderFulfilment</code> (one per workflow type). Shared by both and not counted: the webhook inbox <code>Payment:CardGatewayCaptureOutcomes</code> and the Kafka publisher's inbox.</td></tr>
+      <tr><th>Own state</th><td class="n">2 tables</td><td class="n">history</td><td>Processors: <code>orders_awaiting_hold</code>, <code>orders_awaiting_capture</code>, plus the reconciler reads the shared view <code>captures_awaiting_outcome</code>. Workflow: the engine's <code>wf_*</code> tables.</td></tr>
+      <tr><th>Timers</th><td class="n">1 job</td><td class="n">≤ 20 per order</td><td>Processors: one <code>@Scheduled</code>, 5 s fixed delay, global sweep. Workflow: one <code>awaitSignal</code> timeout per re-ask round, at most one pending at a time, 20 rounds before failing.</td></tr>
+      <tr><th>Places to read to follow one order</th><td class="n">6</td><td class="n">1 (3)</td><td>Processors: 3 classes, 2 rows, and the <code>captures_awaiting_outcome</code> projection (it decides when the reconciler sees a capture). Workflow: <code>OrderFulfilment.kt</code> for the sequence; add Signals and Activities (3) to see every effect and trigger.</td></tr>
+      <tr><th>Tests of the flow</th><td class="n">6 IT</td><td class="n">6 IT + 9 shadow</td><td><code>AbstractWebshopFlowIT</code> run by both subclasses; <code>OrderFulfilmentShadowTest</code> <code>@Test</code> methods.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="prose small muted">
+    <p>Sources: <code>docs/design/durable-workflows-e3-webshop-comparison.md</code> (the timings, the 0.76x figure and the eight transitions are quoted from it, not re-measured), <code>docs/design/durable-workflows.md</code> (queues, step ids, versioning), <code>docs/plans/durable-workflows-implementation-plan.md</code> (E3 row, decision P1), commit <code>fcde26222</code>, and the webshop module's sources and tests.</p>
+  </div>
+</section>
+
+</div>
+</body>
+</html>
