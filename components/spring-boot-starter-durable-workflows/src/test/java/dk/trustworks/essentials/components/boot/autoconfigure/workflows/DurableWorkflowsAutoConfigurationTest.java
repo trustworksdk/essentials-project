@@ -547,6 +547,26 @@ class DurableWorkflowsAutoConfigurationTest {
     }
 
     @Test
+    void properties_to_string_shows_every_bound_setting() {
+        var properties = new EssentialsDurableWorkflowsProperties();
+        properties.setMaxTransitionAttempts(7);
+        properties.setBackpressureDelay(Duration.ofMillis(123));
+        properties.setShutdownGracePeriod(Duration.ofSeconds(45));
+        properties.setMaxScheduledPerTransition(321);
+        properties.setMaxPayloadBytes(4096);
+        properties.setWorkerId("worker-a");
+        properties.setInstancesGaugeRefreshInterval(Duration.ofSeconds(17));
+
+        assertThat(properties.toString()).contains("maxTransitionAttempts=7",
+                                                   "backpressureDelay=PT0.123S",
+                                                   "shutdownGracePeriod=PT45S",
+                                                   "maxScheduledPerTransition=321",
+                                                   "maxPayloadBytes=4096",
+                                                   "workerId=worker-a",
+                                                   "instancesGaugeRefreshInterval=PT17S");
+    }
+
+    @Test
     void refuses_to_start_without_a_key() {
         // The real engine bean (not the mock) checks the key before it touches the database
         new ApplicationContextRunner().withConfiguration(AutoConfigurations.of(DurableWorkflowsAutoConfiguration.class))

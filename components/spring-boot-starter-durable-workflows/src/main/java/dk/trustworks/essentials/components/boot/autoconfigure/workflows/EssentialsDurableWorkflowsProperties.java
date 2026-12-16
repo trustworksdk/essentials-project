@@ -269,12 +269,19 @@ public class EssentialsDurableWorkflowsProperties {
                 "enabled=" + enabled +
                 ", definitions=" + definitions +
                 ", parallelConsumers=" + parallelConsumers +
+                ", maxTransitionAttempts=" + maxTransitionAttempts +
                 ", maxConcurrentActivities=" + maxConcurrentActivities +
-                ", snapshotEvery=" + snapshotEvery +
+                ", backpressureDelay=" + backpressureDelay +
+                ", shutdownGracePeriod=" + shutdownGracePeriod +
+                ", maxScheduledPerTransition=" + maxScheduledPerTransition +
+                ", maxPayloadBytes=" + maxPayloadBytes +
                 ", maxHistoryEvents=" + maxHistoryEvents +
+                ", snapshotEvery=" + snapshotEvery +
                 ", allowMissingVersions=" + allowMissingVersions +
                 ", verifyDeterminism=" + verifyDeterminism +
+                ", workerId=" + workerId +
                 ", instancesView=" + instancesView.enabled +
+                ", instancesGaugeRefreshInterval=" + instancesGaugeRefreshInterval +
                 ", activityTokens=" + activityTokens +
                 '}';
     }
