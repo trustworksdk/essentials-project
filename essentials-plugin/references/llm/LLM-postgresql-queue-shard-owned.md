@@ -343,11 +343,40 @@ Through the `DurableQueues` adapter these come from the `ConsumeFromQueue`'s `Re
 `postgresql-queue`.
 
 **What counts as a failure.** Any `RuntimeException`, and any non-critical `Error` such as an `AssertionError`,
-is a failed attempt that runs through the policy. Critical errors (`VirtualMachineError`, `LinkageError`) propagate
-uncounted, as they do on `postgresql-queue`. To deliver a message again later without it being a failure, throw
-`spi.RedeliveryRequested(delay)`. The message comes back after `delay`. The request is not an attempt: it does not
-raise the redelivery count or use up the policy's budget, and it never dead-letters the message, also not at a
-takeover. This differs from `postgresql-queue`, where a manual redelivery counts. Through the adapter, `QueuedMessage.markForRedeliveryIn(delay)` does exactly this.
+is a failed attempt: it is counted, and the message is retried on the policy's backoff until `maxAttempts`, then
+dead-lettered. Critical errors (`VirtualMachineError`, `LinkageError` - so also `NoClassDefFoundError`) propagate
+uncounted, as they do on `postgresql-queue`. Two exceptions from `spi` change that outcome:
+
+- `spi.RedeliveryRequested(delay)` delivers the message again later without it being a failure. The message comes
+  back after `delay`. The request is not an attempt: it does not raise the redelivery count or use up the policy's
+  budget, and it never dead-letters the message, also not at a takeover. This differs from `postgresql-queue`, where a
+  manual redelivery counts. Through the adapter, `QueuedMessage.markForRedeliveryIn(delay)` does exactly this.
+- `spi.DeadLetterRequested(failure)` dead-letters the message on this attempt, whatever attempts the policy still
+  allows - for a failure that can never succeed on a retry. Unlike `RedeliveryRequested` it *is* a failure: the
+  attempt is counted, the `QueueObserver` is told of it with `failure`, and the message takes the same fenced move to
+  the dead letters as an exhausted one, so on the ordered lane its key is blocked behind it. The dead letter's error is
+  `failure` (what the handler actually threw), not the request.
+
+**Through the `DurableQueues` adapter, a failure is classified as on `PostgresqlDurableQueues`** (since the release
+after 0.61.1). The adapter's consumer asks the consumer's `RedeliveryPolicy`'s `MessageDeliveryErrorHandler` for its
+verdict first, then matches the whole cause chain against the built-in permanent-error list
+(`MessageDeliveryClassifier.findBuiltInPermanentError`), and turns a permanent error into `DeadLetterRequested`, so it
+is dead-lettered on its first delivery instead of being retried until the policy runs out. The list and the opt-out
+are the classic queue's: `IllegalArgumentException` (incl. `NumberFormatException`, as thrown by
+`FailFast.requireNonNull`/`requireTrue` and Kotlin `require(...)`) and `ClassCastException` can be opted out with
+`alwaysRetryOn(...)`; `DurableQueueDeserializationException` and `MismatchedInputException` cannot - see
+[LLM-foundation.md § The built-in permanent-error list](LLM-foundation.md#the-built-in-permanent-error-list). Not
+classified, and so retried as before: a failure on a consumer that is stopping (the handler thread interrupted) or
+retired, and a failure while classifying (a custom error handler reaching for `getTotalDeliveryAttempts()`, which the
+adapter's message does not answer - logged at WARN). A handler written directly against the engine's `MessageHandler`
+gets no classification: throw `DeadLetterRequested` yourself.
+
+**Gap: a stored message the adapter cannot read is retried, not dead-lettered.** The adapter deserializes the
+`MessageEnvelope` before the handler runs and outside the classification, so a payload that fails to deserialize (and
+a row in an envelope format the adapter does not read) is an ordinary failed attempt: it is retried on the policy's
+backoff until `maxAttempts`, and only then dead-lettered. On `PostgresqlDurableQueues` the same failure
+(`DurableQueueDeserializationException`) dead-letters on its first delivery. On the ordered lane the key is blocked
+for those retries.
 
 **A failure is recorded only under the owner's lease fence.** An owner that has lost a shard does not
 schedule the retry or dead-letter the message; the next owner redelivers it.

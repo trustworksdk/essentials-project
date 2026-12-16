@@ -97,7 +97,9 @@ then call it outside the unit of work.
 throws a type on the built-in permanent-error list, anywhere in the cause chain. The second is when the
 `RedeliveryPolicy`'s `MessageDeliveryErrorHandler` says the error is permanent. The list holds
 `IllegalArgumentException` (including `NumberFormatException`), `ClassCastException`,
-`DurableQueueDeserializationException`, `MismatchedInputException` and `NoClassDefFoundError`.
+`DurableQueueDeserializationException` and `MismatchedInputException`. (`MessageDeliveryClassifier` also lists
+`NoClassDefFoundError`, but no consumer classifies one: it is a `LinkageError`, which both engines rethrow as a critical
+error, so it propagates instead of being dead-lettered.)
 `IllegalArgumentException` is the one that matters most, because it is what `FailFast.requireNonNull(...)` /
 `requireTrue(...)` and Kotlin's `require(...)` throw. `ShardOwnedDurableQueues` applied neither case. It retried every
 failure until the policy's `maximumNumberOfRedeliveries` ran out, and only then dead-lettered the message. It now
@@ -124,8 +126,9 @@ To observe it, consume with `RedeliveryPolicy.fixedBackoff(Duration.ofMillis(10)
 **What to do:** if a handler throws one of these types for a condition that may become true later, and you relied
 on the retries, keep the old behaviour by opting the type out of the list:
 `RedeliveryPolicy.builder()....setDeliveryErrorHandler(MessageDeliveryErrorHandler.builder().alwaysRetryOn(IllegalArgumentException.class, ClassCastException.class).build())`.
-Only `IllegalArgumentException` and `ClassCastException` can be opted out. `DurableQueueDeserializationException`,
-`MismatchedInputException` and `NoClassDefFoundError` are always permanent, on both engines. Alternatively, throw a
+Only `IllegalArgumentException` and `ClassCastException` can be opted out. `DurableQueueDeserializationException` and
+`MismatchedInputException` are always permanent. One difference remains: on the shard-owned adapter a stored message
+whose payload fails to deserialize is not classified - it is retried until the policy runs out, then dead-lettered. Alternatively, throw a
 retryable exception for such a condition. Maintainer decision QP-d1c6d3ae56.
 
 #### 1.1.3 The queue-size gauges are read when the meter registry reads them, not after every enqueue (`foundation`)
@@ -781,6 +784,10 @@ returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-7** — the queue references document shard-owned dead-lettering (§1.1.2): `spi.DeadLetterRequested`, the
+  adapter's classification as on `PostgresqlDurableQueues`, and the remaining difference for a payload that fails to
+  deserialize; and they no longer list `NoClassDefFoundError` as dead-lettered, since every consumer rethrows it as a
+  critical error.
 - **0.61.1-6** — the event-log reference documents `startFrom()` on every processor base class (§2.18).
 - **0.61.1-4** — the admin reference describes the admin console's extension point for contributed views (§2.17).
 - **0.61.1-1** — the event-log reference for the new event store engine (preview, §2.7): a new reference,
@@ -844,6 +851,9 @@ Not published; listed because they are the reference for how to use the framewor
   porting section states plainly what each port keeps: `EventLogInboxProcessor` forwards exactly once, `onRebuild` runs
   once per rebuild with no aggregate type, and `EventLogReactor` is at least once like the classic `EventProcessor`. A contributor reference, `docs/design/event-log.md`, describes the engine as built; its plan documents
   moved to `docs/archive/`. The plugin ships the new reference (§4).
+- The queue LLM docs describe dead-lettering on shard-owned queues (§1.1.2), including the remaining difference from
+  `PostgresqlDurableQueues` for a payload that fails to deserialize, and no longer list `NoClassDefFoundError` as a
+  permanent error that is dead-lettered: every consumer rethrows it as a critical error. The plugin ships them (§4).
 - The admin API's LLM docs gave the contract as 40 operations; it has 67 (the shard-owned queue and event-log
   subscription operations were not counted).
 
