@@ -124,7 +124,9 @@ class WorkflowUpgradeTest {
         started();
         var result = loop.upgrade(V2, upgrade(V1, V2, RENAME), ID, T0.plusSeconds(10), history());
 
-        assertThat(result.appended()).singleElement().isInstanceOf(WorkflowUpgraded.class);
+        assertThat(result.appended()).hasSize(2);
+        assertThat(result.appended().getFirst()).isInstanceOf(WorkflowUpgraded.class);
+        assertThat(result.appended().get(1)).isEqualTo(new UpgradeAnnounced(V1.type(), V2.type(), T0.plusSeconds(10)));
         var view = HistoryView.of(history());
         assertThat(view.type()).contains(V2.type());
         assertThat(view.isOpen(StepId.of("reserve"))).isTrue();
@@ -191,7 +193,7 @@ class WorkflowUpgradeTest {
     void a_dropped_step_s_timer_is_cancelled() {
         started();
         var result = loop.upgrade(V3_NO_TIMER, upgrade(V1, V3_NO_TIMER, StepIdMap.builder().drop("deadline").build()), ID, T0, history());
-        assertThat(result.appended()).hasSize(2);
+        assertThat(result.appended()).hasSize(3);
         assertThat(result.appended().getFirst()).isEqualTo(new TimerCancelled(TimerId.of("deadline"), T0));
         assertThat(result.view().pendingTimers()).isEmpty();
         assertThat(HistoryView.of(history()).pendingTimers()).isEmpty();
@@ -269,7 +271,8 @@ class WorkflowUpgradeTest {
     void upgrading_a_diverged_instance_to_a_matching_version_un_diverges_it() {
         diverged();
         var result = loop.upgrade(V2, upgrade(V1, V2, RENAME), ID, T0.plusSeconds(60), history());
-        assertThat(result.appended()).hasSize(2);
+        assertThat(result.appended()).hasSize(3);
+        assertThat(result.appended().get(2)).isInstanceOf(UpgradeAnnounced.class);
         assertThat(result.appended().get(1)).isInstanceOfSatisfying(ActivityScheduled.class, s -> assertThat((Object) s.step()).isEqualTo(StepId.of("ship")));
         var view = HistoryView.of(history());
         assertThat(view.status()).isEqualTo(WorkflowInstanceStatus.RUNNING);

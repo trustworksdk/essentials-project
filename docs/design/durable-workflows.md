@@ -661,6 +661,67 @@ How an upgrade runs:
   below), the upgrade is refused, nothing is appended, and the instance stays on its old version. A refused upgrade
   never leaves an instance half-upgraded.
 
+**3b. Upgrading data (built 2026-12-17).** A step id map is enough when only the shape of the
+definition changes. When a new version changes a step's request or result type, or the workflow's input or a signal
+type, the stored values no longer fit: the history still holds the old version's objects, and the replay check
+refuses the upgrade. Review feedback asked for the upgrade to convert that data, including filling in data the old
+value objects never held. Those are two different needs, and they are met in two different places.
+
+*Converting stored values* is part of the upgrade. A `WorkflowUpgrade` may declare a payload conversion next to its
+step id map:
+
+```java
+public final class OrderFulfilmentV1ToV2 implements WorkflowUpgrade {
+    // from(), to(), stepIds() as above
+
+    public PayloadConversion payloads() {
+        return PayloadConversion.builder()
+            .input(PlaceOrderV1.class, v1 -> new PlaceOrder(v1.orderId(), v1.lines(), Currency.DKK))
+            .result("reserve", ReservationV1.class, v1 -> new Reservation(v1.reservationId(), v1.lines(), null))
+            .request("ship", ShipV1.class, v1 -> new Ship(v1.orderId(), v1.address(), ShippingClass.STANDARD))
+            .signal(AddressChangedV1.class, v1 -> new AddressChanged(v1.address(), null))
+            .build();                                  // values of types not listed are kept as they are
+    }
+}
+```
+
+- **Run once, recorded, never re-run.** The conversion runs inside the upgrade transition, under the instance's row
+  lock, on the history read through the step id map (so `"reserve"` is the step's id in the new version). Every value
+  it changes is written into the `WorkflowUpgraded` record (`payloads`: history position, field, converted value).
+  From then on the history is read through those recorded values, exactly as it is read through the recorded step id
+  map. The history keeps explaining itself: the upgrade class can be deleted once it has run, and editing the
+  conversion later cannot change how an already upgraded history reads. The old version's payload classes still have
+  to stay on the class path, because the original records are still read; removing those is a separate topic.
+- **Pure, and part of the check.** A conversion must not do I/O and must give the same output for the same input. The
+  replay check runs on the converted history, so the new version is checked against exactly the values it will see.
+  An exception in a conversion refuses the upgrade, naming the step and the type, and nothing is appended.
+- **A pending step runs with its converted request.** A step scheduled but not started when the upgrade runs is
+  carried over, and its worker executes the converted request, not the stored one. Retries of that step do the same.
+  Queue messages carry ids only (`RunActivity`, `FireTimer`), so in-flight messages need no conversion.
+- **Size.** Each converted value is checked against `maxPayloadBytes`. A value above it refuses the upgrade in the
+  first cut; recording it by reference is left for later.
+- **Visible.** The admin timeline's `WorkflowUpgraded` entry lists the converted values: their positions and types in
+  the summary, and the values themselves as the entry's payload for the payload reader role (G124).
+- **Previewed.** `ShadowRun.fromHistory(...).upgrade(upgrade)` runs the engine's own upgrade transition on an in-memory
+  copy of a live history (step id map, conversion and `Fact.Upgraded`), then replays and continues from it. A refused
+  upgrade ends the run as `ShadowOutcome.Diverged` with the refusal. Nothing is written.
+
+*Fetching missing data* is not part of the upgrade, because it needs I/O. It is a step of the new version: an
+ordinary activity (e.g. `"enrich-order"`), whose result is recorded, so the instance replays deterministically and the
+step gets retries and an idempotency key like any other. The replay check stops the new version from asking for that
+step at a point the history already covers (the history does not have it, so the upgrade is refused). There are two
+ways to place it:
+
+- **When the data is needed**, at the next fact after the upgrade (the next step's completion, a signal). That already
+  works, with no engine change.
+- **Right after the upgrade.** The upgrade transition delivers a new fact, `Fact.Upgraded(from, to)`, to the new
+  version once the history has been checked, and appends the effects it asks for in the same transition. A version
+  that has nothing to fetch returns no effects. The fact is recorded as `UpgradeAnnounced` right after
+  `WorkflowUpgraded`, so later replays see it at the same point: a later version must ask for the same effects there.
+  An upgrade transition appends, in order: the cancelled timers of dropped steps, `WorkflowUpgraded`, the re-decided
+  effects of a diverged instance, `UpgradeAnnounced`, and the effects decided for it. A `continueAsNew` on
+  `Fact.Upgraded` refuses the upgrade.
+
 **4. Divergence is the backstop, not the versioning mechanism.** If a definition changes without a version bump, the
 first transition that notices appends `WorkflowDiverged` and stops the instance instead of corrupting it. Examples:
 - a step id the history recorded is no longer asked for at that point
@@ -1072,6 +1133,24 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G140 | The instances view under Spring transactions | `SpringTransactionAwareEventStoreUnitOfWorkFactory` exposes no Jdbi, so the view's default `UnitOfWorkPageTransactions` cannot be built from it. `Builder.setPageTransactions(PageTransactionSource)` takes the page transactions of the view's projections; the starter passes the event-log starter's `PageTransactionSource` bean (`SpringPageTransactions`). Without it the default is unchanged |
 | G141 | Proxied activity beans and the Clock bean in the starter | An `@WorkflowActivity` bean behind an AOP proxy (a CGLIB subclass, e.g. for `@Transactional`, or a JDK proxy) does not carry the annotation or the generic request type on its own class. The starter reads both from the target class (`AopUtils.getTargetClass`, `AnnotatedElementUtils.findMergedAnnotation`) and registers the proxy through `WorkflowRegistry.registerActivity(Object activity, WorkflowActivity annotation, Class<?> requestType)`, so the engine invokes the proxy and the application's advice still applies. JDK proxies are found as `Activity`/`AsyncActivity` beans. A single `java.time.Clock` bean is passed to the engine builder (`setClock`); with none the engine keeps its default; with several the starter uses none and logs one INFO line naming them |
 | G139 | A redacted shadow result's type | `ApiShadowResult.resultType`: the class name of a completed run's result, present also when the result is redacted (G124). In the OpenAPI fragment |
+
+## Settled for upgrading data (2026-12-17, built)
+
+From review feedback: should an upgrade also convert data, for example fill in data missing from stored value objects?
+Design in *Versioning* point 3b.
+
+| # | Question | Settled |
+|---|---|---|
+| G142 | Does an upgrade convert payloads? | Yes. `WorkflowUpgrade.payloads()` returns a `PayloadConversion` (default: none) that converts the workflow input, activity requests and results, and signals by type, optionally limited to one step id (the id in the new version) |
+| G143 | Converted on every read, or once? | Once, inside the upgrade transition. The converted values are recorded in `WorkflowUpgraded`, and the history is read through them, as it is read through the recorded step id map. Converting on every read was rejected: the upgrade class would have to stay registered for as long as any history that crossed it exists, completed instances included, and editing the conversion would silently change how old histories read |
+| G144 | What may a conversion do? | Nothing but compute: no I/O, the same output for the same input. It runs before the replay check, which checks the new version against the converted history. An exception refuses the upgrade and appends nothing |
+| G145 | Fetching data the old version never held | A step of the new version (an activity), never part of the conversion. It is placed either at the next fact after the upgrade, which needs no engine change, or right after the upgrade through the new `Fact.Upgraded(from, to)`, which the upgrade transition delivers once the history has been checked. Its effects are appended in the same transition |
+| G146 | A step that is pending at the upgrade | Carried over as today. Its worker executes the converted request, and so do its retries. Queue messages carry ids only, so they need no conversion |
+| G147 | A converted value above `maxPayloadBytes` | Refuses the upgrade in the first cut. Recording it by reference is left for later |
+| G148 | Can the old version's payload classes be deleted? | Not by this work. The original records are still deserialised, so the classes stay on the class path. Only the upgrade class itself can be deleted once it has run |
+
+| G149 | Is `Fact.Upgraded` delivered on every upgrade? | Yes, recorded as `UpgradeAnnounced` (stable name `wf.UpgradeAnnounced`) after every `WorkflowUpgraded`; a version with nothing to fetch returns no effects. The alternative, an opt-in per version, was rejected: it would make the history's shape depend on a flag of the definition. `Fact` is sealed, so an exhaustive `switch` over it needs a case for `Upgraded`; the module is unreleased, so that is allowed. The step DSL records it as nothing: step code that needs missing data asks for it where it needs it |
+| G150 | The queue position of a message the upgrade transition queues | The messages of effects appended after `WorkflowUpgraded` carry the position after it (`historyOrder`), so they are not mapped through that upgrade's step id map again on arrival. Before, every message of a transition carried the position before the append, and a step the newer version scheduled under an id the map drops would have been acknowledged as ignored |
 
 ## Later
 

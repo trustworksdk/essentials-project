@@ -68,6 +68,7 @@ class HistoryEventNamesTest {
                                                    "wf.TimerCancelled",
                                                    "wf.TimerFired",
                                                    "wf.TimerStarted",
+                                                   "wf.UpgradeAnnounced",
                                                    "wf.WorkflowCompleted",
                                                    "wf.WorkflowContinuedAsNew",
                                                    "wf.WorkflowDiverged",

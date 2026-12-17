@@ -31,7 +31,8 @@ import com.fasterxml.jackson.annotation.*;
                @JsonSubTypes.Type(value = Fact.ActivityFailed.class, name = "ActivityFailed"),
                @JsonSubTypes.Type(value = Fact.TimerFired.class, name = "TimerFired"),
                @JsonSubTypes.Type(value = Fact.SignalReceived.class, name = "SignalReceived"),
-               @JsonSubTypes.Type(value = Fact.CancelRequested.class, name = "CancelRequested")})
+               @JsonSubTypes.Type(value = Fact.CancelRequested.class, name = "CancelRequested"),
+               @JsonSubTypes.Type(value = Fact.Upgraded.class, name = "Upgraded")})
 public sealed interface Fact {
     record Started(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input) implements Fact {}
 
@@ -48,4 +49,18 @@ public sealed interface Fact {
     record SignalReceived(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object signal) implements Fact {}
 
     record CancelRequested(String reason) implements Fact {}
+
+    /**
+     * The instance was just upgraded from {@code from} to {@code to}; delivered once to the newer version, after the
+     * upgrade has been checked against the history (design *Versioning* point 3b, G145). A version that has nothing to
+     * do on an upgrade returns no effects. A version that needs data the older one never held schedules the step that
+     * fetches it here. Replayed at the same point of the history like every other fact, so a later version must ask for
+     * the same effects at it.
+     */
+    record Upgraded(WorkflowType from, WorkflowType to) implements Fact {
+        public Upgraded {
+            dk.trustworks.essentials.shared.FailFast.requireNonNull(from, "No from provided");
+            dk.trustworks.essentials.shared.FailFast.requireNonNull(to, "No to provided");
+        }
+    }
 }

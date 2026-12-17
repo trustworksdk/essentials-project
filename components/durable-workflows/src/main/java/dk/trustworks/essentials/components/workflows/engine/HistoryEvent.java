@@ -19,9 +19,10 @@ package dk.trustworks.essentials.components.workflows.engine;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import dk.trustworks.essentials.components.workflows.*;
-import dk.trustworks.essentials.components.workflows.upgrade.StepIdMap;
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 
 import java.time.Instant;
+import java.util.List;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
@@ -203,12 +204,43 @@ public sealed interface HistoryEvent {
      * with {@code to}; the events before this one are read through {@code stepIds}, never rewritten. A diverged instance
      * runs again after it (the upgrade's replay proved the new version matches its history).
      */
-    record WorkflowUpgraded(WorkflowType from, WorkflowType to, StepIdMap stepIds, Instant at) implements HistoryEvent {
+    record WorkflowUpgraded(WorkflowType from, WorkflowType to, StepIdMap stepIds, Instant at,
+                            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<ConvertedPayload> payloads) implements HistoryEvent {
+        /**
+         * @param payloads the values the upgrade's {@code PayloadConversion} changed (design *Versioning* point 3b,
+         *                 G143); the entries before this one are read through them. Written only when there are any,
+         *                 so an upgrade recorded before conversions existed reads as having none
+         */
         public WorkflowUpgraded {
             requireNonNull(from, "No from provided");
             requireNonNull(to, "No to provided");
             requireNonNull(stepIds, "No stepIds provided");
             requireNonNull(at, "No at provided");
+            payloads = payloads == null ? List.of() : List.copyOf(payloads);
+        }
+
+        /** An upgrade that converts no values */
+        public WorkflowUpgraded(WorkflowType from, WorkflowType to, StepIdMap stepIds, Instant at) {
+            this(from, to, stepIds, at, List.of());
+        }
+    }
+
+    /**
+     * The fact that the instance was upgraded from {@code from} to {@code to}, delivered to the newer version right
+     * after the {@link WorkflowUpgraded} it follows (design *Versioning* point 3b, G145): the point where the newer
+     * version can schedule a step that fetches data the older version never held. Unlike {@link WorkflowUpgraded} it
+     * changes nothing about how the history is read; it is folded and decided like any other fact.
+     */
+    record UpgradeAnnounced(WorkflowType from, WorkflowType to, Instant at) implements FactEvent {
+        public UpgradeAnnounced {
+            requireNonNull(from, "No from provided");
+            requireNonNull(to, "No to provided");
+            requireNonNull(at, "No at provided");
+        }
+
+        @Override
+        public Fact fact() {
+            return new Fact.Upgraded(from, to);
         }
     }
 
@@ -240,6 +272,7 @@ public sealed interface HistoryEvent {
             case Fact.TimerFired fired -> new TimerFired(fired.timer(), at);
             case Fact.SignalReceived signal -> new SignalReceived(signal.signal(), at);
             case Fact.CancelRequested cancel -> new CancelRequested(cancel.reason(), at);
+            case Fact.Upgraded upgraded -> new UpgradeAnnounced(upgraded.from(), upgraded.to(), at);
         };
     }
 }

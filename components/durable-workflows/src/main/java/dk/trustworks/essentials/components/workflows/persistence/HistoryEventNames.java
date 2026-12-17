@@ -55,7 +55,8 @@ public final class HistoryEventNames {
                                                                                      Map.entry(WorkflowDiverged.class, "wf.WorkflowDiverged"),
                                                                                      Map.entry(FactIgnored.class, "wf.FactIgnored"),
                                                                                      Map.entry(WorkflowUpgraded.class, "wf.WorkflowUpgraded"),
-                                                                                     Map.entry(WorkflowResumed.class, "wf.WorkflowResumed"));
+                                                                                     Map.entry(WorkflowResumed.class, "wf.WorkflowResumed"),
+                                                                                     Map.entry(UpgradeAnnounced.class, "wf.UpgradeAnnounced"));
 
     private static final Map<EventName, Class<? extends HistoryEvent>> TYPES = reverse(NAMES);
 

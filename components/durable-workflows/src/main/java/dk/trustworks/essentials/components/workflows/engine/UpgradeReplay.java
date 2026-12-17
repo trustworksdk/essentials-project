@@ -44,20 +44,30 @@ import java.util.*;
  * pre-deploy divergence check and an upgrade agree on what contradicts a history.
  */
 public final class UpgradeReplay {
-    record Result(String refusal, List<HistoryEvent> newEvents) {
+    /**
+     * @param newEvents       the effects decided again for the fact that diverged (a diverged instance only)
+     * @param announcedEvents the effects the version asks for on the closing {@code UpgradeAnnounced} (an upgrade only)
+     */
+    record Result(String refusal, List<HistoryEvent> newEvents, List<HistoryEvent> announcedEvents) {
     }
 
     private UpgradeReplay() {
     }
 
     static Result replay(WorkflowDefinition<?, ?> definition, WorkflowId id, List<HistoryEvent> mapped, ActivityTypeResolver activityTypes,
-                         RequestEquality equality, boolean diverged, int generation) {
+                         RequestEquality equality, boolean diverged, boolean announced, int generation) {
         var loop = new TransitionLoop(new InMemoryHistoryStore(), activityTypes, equality).generation(generation);
         var store = loop.store();
         var name = definition.type().name();
         var version = "version " + definition.type().version();
         var divergingFact = diverged ? lastDivergingFact(mapped) : -1;
         var newEvents = new ArrayList<HistoryEvent>();
+        var announcedEvents = new ArrayList<HistoryEvent>();
+        // the closing UpgradeAnnounced of an upgrade: decided anew, so only checked for a divergence (G145)
+        var announcedFact = announced ? mapped.size() - 1 : -1;
+        if (announced && !(mapped.getLast() instanceof UpgradeAnnounced)) {
+            throw new IllegalArgumentException("An upgrade's replay must end with UpgradeAnnounced");
+        }
         for (int i = 0; i < mapped.size(); i++) {
             if (!(mapped.get(i) instanceof FactEvent fact)) {
                 continue;
@@ -69,15 +79,20 @@ public final class UpgradeReplay {
             } catch (RuntimeException e) {
                 return refused(version + " failed while replaying " + describe(fact) + ": " + e);
             }
-            var mismatch = mismatch(mapped, i, result, equality, version, i == divergingFact);
+            var mismatch = mismatch(mapped, i, result, equality, version, i == divergingFact || i == announcedFact);
             if (mismatch != null) {
                 return refused(mismatch);
             }
             if (i == divergingFact) {
                 newEvents.addAll(result.appended().subList(1, result.appended().size()));
+            } else if (i == announcedFact) {
+                if (TransitionLoop.continuedAsNew(result).isPresent()) {
+                    return refused(version + " continues as new on " + describe(fact) + ", which an upgrade does not allow");
+                }
+                announcedEvents.addAll(result.appended().subList(1, result.appended().size()));
             }
         }
-        return new Result(null, newEvents);
+        return new Result(null, newEvents, announcedEvents);
     }
 
     /**
@@ -117,7 +132,7 @@ public final class UpgradeReplay {
     }
 
     private static Result refused(String reason) {
-        return new Result(reason, List.of());
+        return new Result(reason, List.of(), List.of());
     }
 
     /** @return the index of the fact that the last {@link WorkflowDiverged} answered; -1 when there is none */
@@ -190,6 +205,7 @@ public final class UpgradeReplay {
             case HistoryEvent.TimerFired e -> "timer '" + e.timer() + "' firing";
             case HistoryEvent.SignalReceived e -> "signal " + (e.signal() == null ? "null" : e.signal().getClass().getSimpleName());
             case HistoryEvent.CancelRequested ignored -> "the cancel request";
+            case HistoryEvent.UpgradeAnnounced e -> "the upgrade from version " + e.from().version() + " to " + e.to().version();
             case ActivityScheduled e -> "step '" + e.step() + "' with request " + e.request();
             case TimerStarted e -> "timer '" + e.timer() + "'";
             case TimerCancelled e -> "cancelling timer '" + e.timer() + "'";

@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.persistence.*;
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 
 import java.time.*;
 import java.util.*;
@@ -139,6 +140,22 @@ final class DefaultShadowRun implements ShadowRun {
         return this;
     }
 
+    private WorkflowUpgrade upgrade;
+
+    @Override
+    public ShadowRun upgrade(WorkflowUpgrade upgrade) {
+        requireNonNull(upgrade, "No upgrade provided");
+        if (seed == null) {
+            throw new IllegalStateException("Only a shadow run from a live instance can preview an upgrade; workflow " + definition.type().name() +
+                                            " runs from an input");
+        }
+        if (!upgrade.to().equals(definition.type())) {
+            throw new IllegalArgumentException("Upgrade " + upgrade.from() + " -> " + upgrade.to() + " does not lead to the shadowed definition " + definition.type());
+        }
+        this.upgrade = upgrade;
+        return this;
+    }
+
     @Override
     public ShadowRun lenient() {
         strict = false;
@@ -178,14 +195,21 @@ final class DefaultShadowRun implements ShadowRun {
         private       HistoryView                view;
         private       int                        replayed;
         private       String                     divergence;
+        private       List<HistoryEvent>         history   = seed;
 
         ShadowRunResult run() {
             if (seed != null) {
+                if (upgrade != null) {
+                    history = upgraded();
+                    if (divergence != null) {
+                        return result();
+                    }
+                }
                 replay();
                 if (divergence != null || view.isStopped()) {
                     return result();
                 }
-                var recorded = HistoryView.of(seed);
+                var recorded = HistoryView.of(history);
                 if (recorded.isStopped()) {
                     // G110: stopped by an engine record (terminate, a divergence), not by a
                     // replayed fact; the shadow ends where the history ends and never continues past the stop
@@ -262,7 +286,7 @@ final class DefaultShadowRun implements ShadowRun {
          * fact whose replayed effects contradict what the history recorded after it ({@link #divergence}).
          */
         private void replay() {
-            var mapped = UpgradedHistory.map(seed);
+            var mapped = UpgradedHistory.map(history);
             var version = "version " + definition.type().version();
             for (int i = 0; i < mapped.size(); i++) {
                 if (!(mapped.get(i) instanceof FactEvent fact)) {
@@ -286,6 +310,24 @@ final class DefaultShadowRun implements ShadowRun {
                 }
             }
             now = start;
+        }
+
+        /**
+         * The live history with {@link #upgrade} applied by the engine's own upgrade transition, on an in-memory copy;
+         * the seed itself when the upgrade is refused, with the refusal in {@link #divergence}
+         */
+        private List<HistoryEvent> upgraded() {
+            var name = definition.type().name();
+            var store = new InMemoryHistoryStore().generation(generation);
+            store.append(name, id, 0, seed);
+            var upgrading = new TransitionLoop(store, ActivityTypeResolver.anyRequest(), ENGINE_EQUALITY).generation(generation);
+            try {
+                upgrading.upgrade(definition, upgrade, id, seed.getLast().at(), store.load(name, id));
+            } catch (WorkflowUpgradeRefusedException e) {
+                divergence = e.getMessage();
+                return seed;
+            }
+            return store.load(name, id);
         }
 
         /** One transition at {@link #now}, recorded in the trace; the snapshot taken when due */

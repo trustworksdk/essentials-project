@@ -370,23 +370,97 @@ public final class TransitionLoop {
         var map = upgrade.stepIds();
         var appended = new ArrayList<HistoryEvent>();
         view.pendingTimers().keySet().stream().filter(timer -> map.map(timer).isEmpty()).forEach(timer -> appended.add(new TimerCancelled(timer, at)));
-        appended.add(new WorkflowUpgraded(upgrade.from(), upgrade.to(), map, at));
+        var upgraded = new WorkflowUpgraded(upgrade.from(), upgrade.to(), map, at);
+        appended.add(upgraded);
         var candidate = new ArrayList<>(history);
         candidate.addAll(appended);
-        var mapped = UpgradedHistory.map(candidate);
         var merged = mergedStep(view, map);
         if (merged != null) {
             throw new WorkflowUpgradeRefusedException(where + merged, false);
         }
-        var replay = UpgradeReplay.replay(to, id, mapped, activityTypes, requestEquality, diverged, generation);
+        // design *Versioning* point 3b: convert once, record the changed values in WorkflowUpgraded (G143)
+        var payloads = convertPayloads(where, name, id, upgrade.payloads(), UpgradedHistory.mapWithOrders(candidate), history.size());
+        if (!payloads.isEmpty()) {
+            upgraded = new WorkflowUpgraded(upgrade.from(), upgrade.to(), map, at, payloads);
+            appended.set(appended.size() - 1, upgraded);
+            candidate.set(candidate.size() - 1, upgraded);
+        }
+        // G145: the newer version receives Fact.Upgraded once the history replays; its effects are appended after it
+        var announced = new UpgradeAnnounced(upgrade.from(), upgrade.to(), at);
+        candidate.add(announced);
+        var replay = UpgradeReplay.replay(to, id, UpgradedHistory.map(candidate), activityTypes, requestEquality, diverged, true, generation);
         if (replay.refusal() != null) {
             throw new WorkflowUpgradeRefusedException(where + "the history does not replay through version " + to.type().version() + ": " + replay.refusal(), false);
         }
         appended.addAll(replay.newEvents());
+        appended.add(announced);
+        appended.addAll(replay.announcedEvents());
         limits.checkHistorySize(name, id, history.size(), appended.size());
         store.append(name, id, history.size(), appended);
-        candidate.addAll(replay.newEvents());
+        candidate = new ArrayList<>(history);
+        candidate.addAll(appended);
         return new TransitionResult<>(null, at, appended, List.of(), List.of(), fold(to, id, candidate), HistoryView.of(candidate));
+    }
+
+    /**
+     * Runs the upgrade's conversion over the stored history (design *Versioning* point 3b, G142-G144, G147), read
+     * through the upgrade's step id map so steps carry their newer ids.
+     *
+     * @param mapped     the candidate history (the stored one plus the new {@code WorkflowUpgraded}) read through every
+     *                   upgrade, with stored positions
+     * @param storedSize how many entries are stored; only those are converted
+     * @return the values the conversion changed, by stored position
+     * @throws WorkflowUpgradeRefusedException when a conversion throws, returns null, or gives a value above the
+     *                                          payload limit
+     */
+    private List<ConvertedPayload> convertPayloads(String where, WorkflowName name, WorkflowId id, PayloadConversion conversion, UpgradedHistory.Mapped mapped,
+                                                   int storedSize) {
+        if (conversion.isNone()) {
+            return List.of();
+        }
+        var converted = new ArrayList<ConvertedPayload>();
+        for (int k = 0; k < mapped.events().size() && mapped.orders()[k] < storedSize; k++) {
+            var order = mapped.orders()[k];
+            switch (mapped.events().get(k)) {
+                case WorkflowStarted e -> convertPayload(where, name, id, conversion, order, ConvertedPayload.Field.INPUT, null, e.input(), "the input", converted);
+                case ActivityScheduled e -> convertPayload(where, name, id, conversion, order, ConvertedPayload.Field.REQUEST, e.step(), e.request(),
+                                                           "the request of step '" + e.step() + "'", converted);
+                case HistoryEvent.ActivityCompleted e -> convertPayload(where, name, id, conversion, order, ConvertedPayload.Field.RESULT, e.step(), e.result(),
+                                                                        "the result of step '" + e.step() + "'", converted);
+                case HistoryEvent.SignalReceived e -> convertPayload(where, name, id, conversion, order, ConvertedPayload.Field.SIGNAL, null, e.signal(),
+                                                                     "signal #" + order, converted);
+                default -> {
+                }
+            }
+        }
+        return converted;
+    }
+
+    private void convertPayload(String where, WorkflowName name, WorkflowId id, PayloadConversion conversion, int order, ConvertedPayload.Field field, StepId step,
+                                Object value, String what, List<ConvertedPayload> converted) {
+        var convert = conversion.conversionFor(field, step, value);
+        if (convert.isEmpty()) {
+            return;
+        }
+        var from = value.getClass().getName();
+        Object result;
+        try {
+            result = convert.get().apply(value);
+        } catch (RuntimeException e) {
+            throw new WorkflowUpgradeRefusedException(where + "converting " + what + " (" + from + ") failed: " + e, false);
+        }
+        if (result == null) {
+            throw new WorkflowUpgradeRefusedException(where + "converting " + what + " (" + from + ") returned null", false);
+        }
+        if (Objects.equals(result, value)) {
+            return;
+        }
+        try {
+            limits.checkPayload("converted " + what, name, id, result);
+        } catch (WorkflowLimitExceededException e) {
+            throw new WorkflowUpgradeRefusedException(where + e.getMessage(), false);
+        }
+        converted.add(new ConvertedPayload(order, field, result));
     }
 
     /**
@@ -411,7 +485,7 @@ public final class TransitionLoop {
             throw new IllegalArgumentException("Workflow " + name + "/" + id + " runs version " + view.type().orElseThrow().version() +
                                                ", not the given definition's version " + definition.type().version());
         }
-        var replay = UpgradeReplay.replay(definition, id, UpgradedHistory.map(history), activityTypes, requestEquality, true, generation);
+        var replay = UpgradeReplay.replay(definition, id, UpgradedHistory.map(history), activityTypes, requestEquality, true, false, generation);
         if (replay.refusal() != null) {
             throw new WorkflowUpgradeRefusedException("Resume of diverged workflow " + name + "/" + id + " refused, it still diverges: " + replay.refusal(), false);
         }

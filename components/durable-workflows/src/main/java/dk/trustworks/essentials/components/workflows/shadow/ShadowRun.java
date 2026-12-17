@@ -124,6 +124,19 @@ public interface ShadowRun {
     ShadowRun lenient();
 
     /**
+     * Previews an upgrade of a live instance (design *Versioning* point 3b): before the replay, the run applies
+     * {@code upgrade} to the history exactly as {@code DurableWorkflows.upgrade} would, on an in-memory copy, step id
+     * map, payload conversion and {@code Fact.Upgraded} included. A refused upgrade ends the run with
+     * {@link ShadowOutcome.Diverged} carrying the refusal; otherwise the run replays the upgraded history and continues
+     * from it, so the trace shows the steps the newer version schedules on {@code Fact.Upgraded}. Nothing is written.
+     *
+     * @param upgrade the upgrade from the version the history runs to this run's definition's version
+     * @throws IllegalStateException    on a shadow run from an input, which has no history to upgrade
+     * @throws IllegalArgumentException when {@code upgrade} does not lead to this run's definition's version
+     */
+    ShadowRun upgrade(dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgrade upgrade);
+
+    /**
      * Runs every transition the way the engine does with history snapshots (phase 8): a snapshot of the folded state
      * is written as JSON every {@code entries} history entries and read back, and each later transition starts from
      * the latest snapshot plus the entries after it. A run with snapshots must give the same result as one without;

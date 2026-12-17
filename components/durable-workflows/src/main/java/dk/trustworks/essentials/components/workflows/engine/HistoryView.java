@@ -230,6 +230,9 @@ public final class HistoryView {
             case HistoryEvent.TimerFired fired -> pendingTimers.remove(fired.timer());
             case HistoryEvent.SignalReceived ignored -> {
             }
+            case HistoryEvent.UpgradeAnnounced ignored -> {
+                // a fact for the newer version; the type moved with the WorkflowUpgraded before it
+            }
             case HistoryEvent.CancelRequested ignored -> {
                 cancelRequested = true;
                 if (status == WorkflowInstanceStatus.RUNNING) {

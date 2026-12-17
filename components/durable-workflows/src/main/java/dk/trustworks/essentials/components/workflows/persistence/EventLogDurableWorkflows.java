@@ -1375,7 +1375,14 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private void enqueueEffects(WorkflowName type, WorkflowId id, Tx tx) {
         var order = tx.history.size();
         List<Message> dueNow = null;
+        var index = 0;
         for (var event : tx.result.appended()) {
+            index++;
+            if (event instanceof HistoryEvent.WorkflowUpgraded) {
+                // a step the newer version schedules in the upgrade's own transition is named by its newer id: its
+                // message must not be mapped through this upgrade's step id map again
+                order = tx.history.size() + index;
+            }
             var due = switch (event) {
                 case ActivityScheduled scheduled -> message(id, order, new RunActivity(id, tx.generation, scheduled.step(), 1));
                 case TimerStarted timer -> {

@@ -18,7 +18,7 @@ package dk.trustworks.essentials.components.workflows.engine;
 
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
-import dk.trustworks.essentials.components.workflows.upgrade.StepIdMap;
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 
 import java.util.*;
 
@@ -28,7 +28,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * Reads a history across its upgrades (phase 7, design *Versioning* point 3). The history itself is never rewritten:
  * every event recorded before a {@link WorkflowUpgraded} is read through that upgrade's {@link StepIdMap}, and through
  * every later upgrade's map in turn. An event of a dropped step or timer is left out of the mapped history, so its
- * result is discarded and a pending timer of it is gone.
+ * result is discarded and a pending timer of it is gone. A payload an upgrade converted (its recorded
+ * {@link ConvertedPayload}s, design *Versioning* point 3b) is read as the converted value.
  * <p>
  * A history without upgrades is returned as it is (the same list), so the mapping costs one scan on every other
  * instance. An event the maps do not change is kept as the same object.
@@ -59,6 +60,22 @@ public final class UpgradedHistory {
         if (!hasUpgrades(history)) {
             return history;
         }
+        return mapWithOrders(history).events();
+    }
+
+    /**
+     * The mapped history ({@link #map}) with, for each of its entries, the position in {@code history} of the stored
+     * entry it was read from
+     */
+    record Mapped(List<HistoryEvent> events, int[] orders) {
+    }
+
+    /**
+     * {@link #map}, also naming each mapped entry's stored position; used by the upgrade to record its conversions
+     * against stored positions
+     */
+    static Mapped mapWithOrders(List<HistoryEvent> history) {
+        requireNonNull(history, "No history provided");
         var upgradeIndexes = new ArrayList<Integer>(2);
         for (int i = 0; i < history.size(); i++) {
             if (history.get(i) instanceof WorkflowUpgraded) {
@@ -66,6 +83,7 @@ public final class UpgradedHistory {
             }
         }
         var mapped = new ArrayList<HistoryEvent>(history.size());
+        var orders = new int[history.size()];
         var firstLater = 0;
         for (int i = 0; i < history.size(); i++) {
             while (firstLater < upgradeIndexes.size() && upgradeIndexes.get(firstLater) <= i) {
@@ -73,13 +91,38 @@ public final class UpgradedHistory {
             }
             var event = history.get(i);
             for (int u = firstLater; u < upgradeIndexes.size() && event != null; u++) {
-                event = map(event, ((WorkflowUpgraded) history.get(upgradeIndexes.get(u))).stepIds());
+                var upgraded = (WorkflowUpgraded) history.get(upgradeIndexes.get(u));
+                event = map(event, upgraded.stepIds());
+                if (event != null && !upgraded.payloads().isEmpty()) {
+                    event = convert(event, i, upgraded.payloads());
+                }
             }
             if (event != null) {
+                orders[mapped.size()] = i;
                 mapped.add(event);
             }
         }
-        return mapped;
+        return new Mapped(mapped, Arrays.copyOf(orders, mapped.size()));
+    }
+
+    /**
+     * @return {@code event} with the payload a recorded conversion replaced at position {@code order} (G143); the same
+     * object when none did
+     */
+    private static HistoryEvent convert(HistoryEvent event, int order, List<ConvertedPayload> payloads) {
+        for (var payload : payloads) {
+            if (payload.order() != order) {
+                continue;
+            }
+            var value = payload.value();
+            event = switch (payload.field()) {
+                case INPUT -> event instanceof WorkflowStarted e ? new WorkflowStarted(e.type(), value, e.at(), e.businessKey()) : event;
+                case REQUEST -> event instanceof ActivityScheduled e ? new ActivityScheduled(e.step(), e.activityType(), value, e.options(), e.at()) : event;
+                case RESULT -> event instanceof HistoryEvent.ActivityCompleted e ? new HistoryEvent.ActivityCompleted(e.step(), value, e.at()) : event;
+                case SIGNAL -> event instanceof HistoryEvent.SignalReceived e ? new HistoryEvent.SignalReceived(value, e.at()) : event;
+            };
+        }
+        return event;
     }
 
     /**

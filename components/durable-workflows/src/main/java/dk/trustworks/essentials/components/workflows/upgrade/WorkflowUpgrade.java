@@ -21,6 +21,10 @@ import dk.trustworks.essentials.components.workflows.WorkflowType;
 /**
  * Moves a running instance from one version to a newer one. Started by an operator, never automatically; refused
  * when the newer version would diverge from the mapped history.
+ * <p>
+ * Besides renaming and dropping step ids ({@link #stepIds()}), an upgrade may convert the values the history holds into
+ * the newer version's types ({@link #payloads()}). After the upgrade has been checked, the newer version receives
+ * {@code Fact.Upgraded}, where it can schedule a step that fetches data the older version never held.
  */
 public interface WorkflowUpgrade {
     WorkflowType from();
@@ -28,4 +32,15 @@ public interface WorkflowUpgrade {
     WorkflowType to();
 
     StepIdMap stepIds();
+
+    /**
+     * How the history's values are converted into the newer version's types (design *Versioning* point 3b). Run once,
+     * inside the upgrade transition, on the history read through {@link #stepIds()}; the values it changes are
+     * recorded in {@code WorkflowUpgraded}.
+     *
+     * @return {@link PayloadConversion#none()} by default
+     */
+    default PayloadConversion payloads() {
+        return PayloadConversion.none();
+    }
 }

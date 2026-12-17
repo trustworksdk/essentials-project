@@ -86,6 +86,12 @@ class HistoryJsonGoldenTest {
         records.put("WorkflowUpgraded", new HistoryEvent.WorkflowUpgraded(WorkflowType.of("OrderLifecycle", 1), WorkflowType.of("OrderLifecycle", 2),
                                                                           dk.trustworks.essentials.components.workflows.upgrade.StepIdMap.builder()
                                                                                   .rename("reserve-stock", "reserve").drop("fraud-check").build(), AT));
+        records.put("WorkflowUpgraded-converted", new HistoryEvent.WorkflowUpgraded(WorkflowType.of("OrderLifecycle", 1), WorkflowType.of("OrderLifecycle", 2),
+                                                                                    dk.trustworks.essentials.components.workflows.upgrade.StepIdMap.identity(), AT,
+                                                                                    List.of(new dk.trustworks.essentials.components.workflows.upgrade.ConvertedPayload(
+                                                                                            2, dk.trustworks.essentials.components.workflows.upgrade.ConvertedPayload.Field.RESULT,
+                                                                                            new GoldenPayloads.Reserved("r-1")))));
+        records.put("UpgradeAnnounced", new HistoryEvent.UpgradeAnnounced(WorkflowType.of("OrderLifecycle", 1), WorkflowType.of("OrderLifecycle", 2), AT));
         records.put("WorkflowResumed", new HistoryEvent.WorkflowResumed("resumed", AT));
         records.put("FactIgnored-Started", new FactIgnored(new Fact.Started(new GoldenPayloads.PlaceOrder("o-1", BigDecimal.ONE, 1)), "instance is COMPLETED", AT));
         records.put("FactIgnored-ActivityCompleted", new FactIgnored(new Fact.ActivityCompleted(STEP, new GoldenPayloads.Reserved("r-1")), "step 'reserve' has already completed or failed", AT));
@@ -93,6 +99,8 @@ class HistoryJsonGoldenTest {
         records.put("FactIgnored-TimerFired", new FactIgnored(new Fact.TimerFired(TIMER), "timer 'day-close' is not pending", AT));
         records.put("FactIgnored-SignalReceived", new FactIgnored(new Fact.SignalReceived(new GoldenPayloads.Fill("f-2", 1)), "instance is COMPLETED", AT));
         records.put("FactIgnored-CancelRequested", new FactIgnored(new Fact.CancelRequested("too late"), "instance is COMPLETED", AT));
+        records.put("FactIgnored-Upgraded", new FactIgnored(new Fact.Upgraded(WorkflowType.of("OrderLifecycle", 1), WorkflowType.of("OrderLifecycle", 2)),
+                                                            "instance is COMPLETED", AT));
         return records;
     }
 

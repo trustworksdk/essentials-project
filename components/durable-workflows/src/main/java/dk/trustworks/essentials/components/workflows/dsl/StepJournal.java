@@ -66,6 +66,9 @@ public final class StepJournal {
         switch (fact) {
             case Fact.Started ignored -> {
             }
+            case Fact.Upgraded ignored -> {
+                // the step code asks for what it asks for; an upgrade adds no journal entry of its own
+            }
             case Fact.ActivityCompleted completed -> closures.putIfAbsent(completed.step(), new Closure(seq, completed.result(), null));
             case Fact.ActivityFailed failed -> closures.putIfAbsent(failed.step(), new Closure(seq, null, failed.failure()));
             case Fact.TimerFired fired -> firedTimers.putIfAbsent(fired.timer(), seq);

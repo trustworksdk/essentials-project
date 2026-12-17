@@ -332,6 +332,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             case Fact.ActivityFailed f -> String.valueOf(f);
             case Fact.TimerFired f -> String.valueOf(f);
             case Fact.CancelRequested f -> String.valueOf(f);
+            case Fact.Upgraded f -> String.valueOf(f);
         };
     }
 
@@ -401,7 +402,9 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                                                       "attempt " + e.attempt() + " failed: " + e.failure().message() + (e.nextAttempt() == null ? "" : "; next attempt " + e.nextAttempt()), null);
                 case WorkflowTerminated e -> entry(i, e.at(), "ENGINE", name, null, null, "terminated: " + e.reason(), null);
                 case WorkflowDiverged e -> entry(i, e.at(), "ENGINE", name, null, null, "diverged: " + e.reason(), null);
-                case WorkflowUpgraded e -> entry(i, e.at(), "ENGINE", name, null, null, "upgraded from version " + e.from().version() + " to " + e.to().version(), null);
+                case WorkflowUpgraded e -> entry(i, e.at(), "ENGINE", name, null, null, "upgraded from version " + e.from().version() + " to " + e.to().version() +
+                                                                                     convertedSummary(e), e.payloads().isEmpty() ? null : e.payloads());
+                case UpgradeAnnounced e -> entry(i, e.at(), "FACT", name, null, null, summary, null);
                 case WorkflowResumed e -> entry(i, e.at(), "ENGINE", name, null, null, "resumed: " + e.reason(), null);
                 case FactIgnored e -> entry(i, e.at(), "ENGINE", name, null, null, "ignored " + e.fact() + ": " + e.reason(), null);
             };
@@ -486,5 +489,15 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             return;
         }
         throw new EssentialsSecurityException("Unauthorized access required role is missing, expected '" + role + "," + admin + "'");
+    }
+
+    /** The converted values of an upgrade, by position, payload and type only; the values go in the entry's payload */
+    private static String convertedSummary(WorkflowUpgraded upgraded) {
+        if (upgraded.payloads().isEmpty()) {
+            return "";
+        }
+        return "; converted " + upgraded.payloads().stream()
+                                         .map(p -> "#" + p.order() + " " + p.field().name().toLowerCase(java.util.Locale.ROOT) + " to " + p.value().getClass().getName())
+                                         .collect(java.util.stream.Collectors.joining(", "));
     }
 }

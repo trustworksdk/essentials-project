@@ -27,7 +27,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   types' running instances needs `setAllowMissingVersions(true)`), G70-G80. The history is never rewritten: read it
   through `engine.UpgradedHistory`; a view's events of a renamed step are new objects, so never look an entry up by
   identity alone (`Tx.eventIdOf` falls back to `UpgradedHistory.scheduledIndex`). A step's idempotency key uses its
-  original id (`UpgradedHistory.originalStep`, G78). ITs: `WorkflowUpgradeIT` on `UpgradeFlow`. Part C (done): the E1 gate on two
+  original id (`UpgradedHistory.originalStep`, G78). ITs: `WorkflowUpgradeIT` on `UpgradeFlow`. Upgrading data (G142-G150, design point 3b): `WorkflowUpgrade.payloads()` (`upgrade.PayloadConversion`) runs once in the upgrade transition and its changed values are recorded in `WorkflowUpgraded.payloads` (`upgrade.ConvertedPayload`, by stored position); `UpgradedHistory.map` reads them, so the view and every worker see converted values. After `WorkflowUpgraded` the transition appends `UpgradeAnnounced` (`Fact.Upgraded`) and the effects the newer version decides for it. `ShadowRun.upgrade(...)` previews an upgrade on an in-memory copy. Tests `WorkflowUpgradePayloadsTest`. Part C (done): the E1 gate on two
   instances with faults (`ReconciliationFaultGateIT`, `ReconciliationUpgradeGateIT`); the registry refuses one definition class registered for two versions (G87).
 - Phase 8 part A (done): history snapshots (`engine.HistorySnapshot`, `engine.SnapshottedHistory`,
   `persistence.WorkflowSnapshots`, table `wf_snapshots`) and `maxHistoryEvents` (`TransitionLimits.checkHistorySize`,
