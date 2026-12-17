@@ -841,6 +841,10 @@ Not published; listed because they are the reference for how to use the framewor
   `EventLogEventStore` through `DeciderAndAggregateTypeConfigurator` unchanged. It is the only example that uses
   `kotlin-eventsourcing`. Start it with `mvn spring-boot:run -pl :essentials-webshop-demo
   -Dspring-boot.run.profiles=compose` (Docker); `WebshopFlowIT` runs the whole flow against Testcontainers.
+- **The trading demo's `run-instance.sh` and `run-faults.sh` start on macOS again.** macOS ships bash 3.2, which treats
+  an empty array as unbound under `set -u`: `run-instance.sh` stopped with `COMPOSE_FLAGS[@]: unbound variable` whenever
+  neither `simulators` nor `observability` was among its profiles, and `run-faults.sh` would stop the same way with a
+  single instance. Both now expand those arrays in a form bash 3.2 accepts.
 
 ---
 

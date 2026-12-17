@@ -134,7 +134,7 @@ log "PostgreSQL at $PG_HOST:5432"
 start_instance() {
   local n=$1 heap=()
   if [[ $INSTANCES -gt 1 ]]; then heap=(-Xmx3g); fi
-  "$JAVA" "${heap[@]}" -Dserver.port=$((8079 + n)) -cp "target/classes:$(cat "$classpath_file")" \
+  "$JAVA" ${heap[@]+"${heap[@]}"} -Dserver.port=$((8079 + n)) -cp "target/classes:$(cat "$classpath_file")" \
     dk.trustworks.essentials.examples.trading.TradingDemoApplication \
     --spring.profiles.active=compose,simulators${EXTRA_PROFILES:+,$EXTRA_PROFILES} --spring.docker.compose.enabled=false \
     --spring.datasource.url="jdbc:postgresql://$PG_HOST:5432/$DB" \
@@ -183,7 +183,7 @@ done
 log "running the load with fault $FAULT"
 set +e
 ./run-load.sh --population=2000 --active-per-day=1000 --orders-per-second=100 --burst-orders-per-second=300 \
-  --business-days=10 --max-in-flight=2048 --base-urls="$BASE_URLS" --fault="$FAULT" --run-token="$RUN" "${DRIVER_ARGS[@]}" 2>&1 \
+  --business-days=10 --max-in-flight=2048 --base-urls="$BASE_URLS" --fault="$FAULT" --run-token="$RUN" ${DRIVER_ARGS[@]+"${DRIVER_ARGS[@]}"} 2>&1 \
   | act_on_fault_window | tee "$OUT/driver-$RUN.txt"
 status=${PIPESTATUS[0]}
 set -e
