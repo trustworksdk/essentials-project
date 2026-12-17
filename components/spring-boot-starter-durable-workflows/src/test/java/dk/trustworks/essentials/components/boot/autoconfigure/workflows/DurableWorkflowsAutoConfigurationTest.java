@@ -71,7 +71,7 @@ class DurableWorkflowsAutoConfigurationTest {
         @Bean
         EventLogDurableWorkflows engine() {
             var engine = mock(EventLogDurableWorkflows.class);
-            org.mockito.Mockito.when(engine.queries()).thenReturn(mock(DurableWorkflowsQueries.class));
+            when(engine.queries()).thenReturn(mock(DurableWorkflowsQueries.class));
             return engine;
         }
 
