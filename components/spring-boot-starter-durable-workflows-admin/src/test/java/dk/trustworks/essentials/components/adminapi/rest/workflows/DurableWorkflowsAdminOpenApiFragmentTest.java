@@ -225,9 +225,7 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             for (var parameter : method.getParameters()) {
                 var requestParam = parameter.getAnnotation(RequestParam.class);
                 if (requestParam != null) {
-                    var name = !requestParam.name().isEmpty() ? requestParam.name() : !requestParam.value().isEmpty() ? requestParam.value() : parameter.getName();
-                    assertThat(parameter.isNamePresent() || !requestParam.name().isEmpty() || !requestParam.value().isEmpty())
-                            .as(key + " parameter name compiled in (-parameters)").isTrue();
+                    var name = declaredName(parameter, requestParam.name(), requestParam.value());
                     var hasDefault = !ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue());
                     var required   = requestParam.required() && !hasDefault;
                     expectedQuery.put(name, "required=" + required + " default=" + (hasDefault ? requestParam.defaultValue() : null));
