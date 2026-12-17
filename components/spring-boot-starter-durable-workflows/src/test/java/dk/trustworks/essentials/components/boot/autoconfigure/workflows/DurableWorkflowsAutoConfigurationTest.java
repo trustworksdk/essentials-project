@@ -17,8 +17,10 @@ package dk.trustworks.essentials.components.boot.autoconfigure.workflows;
 
 import dk.trustworks.essentials.components.boot.autoconfigure.admin.workflows.DurableWorkflowsAdminAutoConfiguration;
 import dk.trustworks.essentials.components.eventlog.EventLog;
+import dk.trustworks.essentials.components.eventlog.PageTransactionSource;
 import dk.trustworks.essentials.components.eventlog.processor.EventLogEventStore;
 import dk.trustworks.essentials.components.foundation.messaging.queue.DurableQueues;
+import dk.trustworks.essentials.components.foundation.schema.SchemaMode;
 import dk.trustworks.essentials.shared.security.EssentialsSecurityProvider;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.activity.*;
@@ -457,6 +459,12 @@ class DurableWorkflowsAutoConfigurationTest {
             return mock(EventLogEventStore.class);
         }
 
+        /** What the event-log starter provides; durableWorkflows hands it to the builder */
+        @Bean
+        PageTransactionSource pageTransactions() {
+            return mock(PageTransactionSource.class);
+        }
+
         /** Applied by durableWorkflows after the property setters, so its value must win */
         @Bean
         DurableWorkflowsCustomizer parallelConsumersCustomizer() {
@@ -492,7 +500,9 @@ class DurableWorkflowsAutoConfigurationTest {
                                         "essentials.workflows.verify-determinism=GreetingFlow",
                                         "essentials.workflows.instances-view.enabled=false",
                                         "essentials.workflows.instances-gauge-refresh-interval=1m",
-                                        "essentials.workflows.worker-id=node-a")
+                                        "essentials.workflows.worker-id=node-a",
+                                        // Not the default mode, so a dropped setSchemaOwnership leaves the builder's own default and fails below
+                                        "essentials.schema.mode=validate")
                     .run(ctx -> {
                         assertThat(ctx).hasNotFailed();
                         assertThat(ctx.getBean(DurableWorkflows.class)).isSameAs(engine);
@@ -500,8 +510,10 @@ class DurableWorkflowsAutoConfigurationTest {
                         verify(builder).setEventStore(ctx.getBean(EventLogEventStore.class));
                         verify(builder).setEventLog(ctx.getBean(EventLog.class));
                         verify(builder).setDurableQueues(ctx.getBean(DurableQueues.class));
+                        verify(builder).setPageTransactions(ctx.getBean(PageTransactionSource.class));
                     });
         }
+        verify(builder).setSchemaOwnership(SchemaMode.VALIDATE.schemaOwnership());
         verify(builder).setMaxTransitionAttempts(5);
         verify(builder).setMaxConcurrentActivities(9);
         verify(builder).setBackpressureDelay(Duration.ofSeconds(2));
