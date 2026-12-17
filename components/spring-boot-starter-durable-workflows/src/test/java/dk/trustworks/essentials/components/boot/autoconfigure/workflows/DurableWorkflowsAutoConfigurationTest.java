@@ -248,6 +248,7 @@ class DurableWorkflowsAutoConfigurationTest {
                                 "essentials.workflows.activity-tokens.keys.k1=" + SECRET);
 
     static Throwable rootCause(Throwable failure) {
+        assertThat(failure).as("the context should have failed to start").isNotNull();
         var cause = failure;
         while (cause.getCause() != null) {
             cause = cause.getCause();
