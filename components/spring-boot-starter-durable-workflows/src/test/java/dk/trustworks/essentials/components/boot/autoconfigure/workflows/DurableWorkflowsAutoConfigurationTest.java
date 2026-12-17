@@ -571,22 +571,51 @@ class DurableWorkflowsAutoConfigurationTest {
 
     @Test
     void properties_to_string_shows_every_bound_setting() {
+        // Every setting gets a non-default value, so a field left out of toString() fails the assertion
         var properties = new EssentialsDurableWorkflowsProperties();
+        properties.setEnabled(true);
+        properties.setDefinitions(List.of("com.example.FlowA", "com.example.FlowB"));
+        properties.setParallelConsumers(9);
         properties.setMaxTransitionAttempts(7);
+        properties.setMaxConcurrentActivities(64);
         properties.setBackpressureDelay(Duration.ofMillis(123));
         properties.setShutdownGracePeriod(Duration.ofSeconds(45));
         properties.setMaxScheduledPerTransition(321);
         properties.setMaxPayloadBytes(4096);
+        properties.setMaxHistoryEvents(5000);
+        properties.setSnapshotEvery(25);
+        properties.setAllowMissingVersions(true);
+        properties.setVerifyDeterminism(List.of("GreetingFlow"));
         properties.setWorkerId("worker-a");
+        properties.getInstancesView().setEnabled(false);
         properties.setInstancesGaugeRefreshInterval(Duration.ofSeconds(17));
+        var tokens = properties.getActivityTokens();
+        tokens.setEnabled(false);
+        tokens.setCurrentKeyId("k2");
+        var keys = new LinkedHashMap<String, String>();
+        keys.put("k1", SECRET);
+        keys.put("k2", SECRET);
+        tokens.setKeys(keys);
+        tokens.setAcceptUnsigned(true);
 
-        assertThat(properties.toString()).contains("maxTransitionAttempts=7",
+        assertThat(properties.toString()).contains("enabled=true",
+                                                   "definitions=[com.example.FlowA, com.example.FlowB]",
+                                                   "parallelConsumers=9",
+                                                   "maxTransitionAttempts=7",
+                                                   "maxConcurrentActivities=64",
                                                    "backpressureDelay=PT0.123S",
                                                    "shutdownGracePeriod=PT45S",
                                                    "maxScheduledPerTransition=321",
                                                    "maxPayloadBytes=4096",
+                                                   "maxHistoryEvents=5000",
+                                                   "snapshotEvery=25",
+                                                   "allowMissingVersions=true",
+                                                   "verifyDeterminism=[GreetingFlow]",
                                                    "workerId=worker-a",
-                                                   "instancesGaugeRefreshInterval=PT17S");
+                                                   "instancesView=false",
+                                                   "instancesGaugeRefreshInterval=PT17S",
+                                                   "activityTokens=ActivityTokens{enabled=false, currentKeyId=k2, keyIds=[k1, k2], acceptUnsigned=true}")
+                                         .doesNotContain(SECRET);
     }
 
     @Test
