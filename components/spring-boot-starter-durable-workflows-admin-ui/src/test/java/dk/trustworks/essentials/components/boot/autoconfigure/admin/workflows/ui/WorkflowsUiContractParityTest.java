@@ -32,7 +32,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * fragment declares is called by the view. Paths are compared as templates: a segment holding a {@code ${...}}
  * expression stands for a path variable. The method is the {@code method: '...'} of the call's options object, GET when
  * there is none (as {@code fetch} does). Every query parameter name a call sends is an {@code in: query} parameter of
- * its operation, so a misspelt name fails here rather than in a browser.
+ * its operation, so a misspelt name fails here rather than in a browser; and every {@code required: true} query
+ * parameter of an operation the view calls is sent by that call, so a dropped one fails here rather than as a 400.
  * <p>
  * Also checks that the script reaches the console only through {@code window.EssentialsAdmin}: every name it takes
  * from it is one {@code admin.js} exports there, so a typo fails here rather than in a browser.
@@ -61,6 +62,8 @@ class WorkflowsUiContractParityTest {
     private static Set<String>              contractPaths;
     /** Each operation of the fragment ({@code METHOD path}) and the names of its {@code in: query} parameters. */
     private static Map<String, Set<String>> contractOperations;
+    /** Each operation of the fragment ({@code METHOD path}) and the names of its {@code required: true} {@code in: query} parameters. */
+    private static Map<String, Set<String>> contractRequiredQuery;
     private static String                   workflowsJs;
     private static String                   adminJs;
 
@@ -70,6 +73,7 @@ class WorkflowsUiContractParityTest {
             assertThat(fragment).as("the fragment must be on the classpath at %s", FRAGMENT).isNotNull();
             contractPaths = new TreeSet<>();
             contractOperations = new TreeMap<>();
+            contractRequiredQuery = new TreeMap<>();
             var paths = new ObjectMapper().readTree(fragment).get("paths");
             for (var path : paths.propertyNames()) {
                 contractPaths.add(path);
@@ -78,16 +82,22 @@ class WorkflowsUiContractParityTest {
                     if (!HTTP_METHODS.contains(method)) {
                         continue; // a path-level key such as parameters or summary
                     }
-                    var queryNames = new TreeSet<String>();
-                    var parameters = operations.get(method).get("parameters");
+                    var queryNames    = new TreeSet<String>();
+                    var requiredNames = new TreeSet<String>();
+                    var parameters    = operations.get(method).get("parameters");
                     if (parameters != null) {
                         parameters.forEach(parameter -> {
                             if ("query".equals(parameter.path("in").asString())) {
                                 queryNames.add(parameter.get("name").asString());
+                                if (parameter.path("required").asBoolean(false)) {
+                                    requiredNames.add(parameter.get("name").asString());
+                                }
                             }
                         });
                     }
-                    contractOperations.put(method.toUpperCase(Locale.ROOT) + " " + path, queryNames);
+                    var operation = method.toUpperCase(Locale.ROOT) + " " + path;
+                    contractOperations.put(operation, queryNames);
+                    contractRequiredQuery.put(operation, requiredNames);
                 }
             }
         }
@@ -140,7 +150,22 @@ class WorkflowsUiContractParityTest {
         });
     }
 
-    /** The gate sees what a path-only comparison missed: a POST sent without its method, and a misspelt query name. */
+    /**
+     * The other direction: every {@code required: true} {@code in: query} parameter of an operation is sent by the
+     * page's call to it, so a dropped required name fails here rather than as a 400 in a browser.
+     */
+    @Test
+    void every_required_query_parameter_is_sent_by_the_page() {
+        assertThat(contractRequiredQuery).as("operations with a required query parameter in the fragment")
+                                         .containsEntry("POST /workflows/instances/{type}/{workflowId}/upgrade", Set.of("toVersion"))
+                                         .containsEntry("POST /workflows/types/{type}/versions/{version}/upgrade", Set.of("toVersion"));
+        assertThat(unsentRequiredQueryNames(workflowsJs)).as("required query parameters workflows.js does not send, per operation").isEmpty();
+    }
+
+    /**
+     * The gate sees what a path-only comparison missed: a POST sent without its method, a misspelt query name, and a
+     * required query name the call no longer sends.
+     */
     @Test
     void a_missing_method_or_a_misspelt_query_name_fails_the_comparison() {
         var withoutMethod = workflowsJs.replace("/retry`, { method: 'POST' })", "/retry`)");
@@ -151,6 +176,29 @@ class WorkflowsUiContractParityTest {
         var misspelt = workflowsJs.replace("/upgrade?toVersion=", "/upgrade?to_version=");
         assertThat(misspelt).isNotEqualTo(workflowsJs);
         assertThat(calls(misspelt).get("POST /workflows/instances/{type}/{workflowId}/upgrade")).containsExactly("to_version");
+        assertThat(contractOperations.get("POST /workflows/instances/{type}/{workflowId}/upgrade")).contains("toVersion")
+                                                                                                 .doesNotContain("to_version");
+
+        var withoutRequired = workflowsJs.replace("?toVersion=${enc(field('wfAllToVersion'))}", "");
+        assertThat(withoutRequired).isNotEqualTo(workflowsJs);
+        assertThat(unsentRequiredQueryNames(withoutRequired))
+                .containsExactly(Map.entry("POST /workflows/types/{type}/versions/{version}/upgrade", Set.of("toVersion")));
+    }
+
+    /**
+     * Each operation {@code script} calls that the fragment declares, with the names of its required query parameters
+     * the call does not send; an operation that sends them all is left out.
+     */
+    private static SortedMap<String, Set<String>> unsentRequiredQueryNames(String script) {
+        var unsent = new TreeMap<String, Set<String>>();
+        calls(script).forEach((operation, queryNames) -> {
+            var missing = new TreeSet<>(contractRequiredQuery.getOrDefault(operation, Set.of()));
+            missing.removeAll(queryNames);
+            if (!missing.isEmpty()) {
+                unsent.put(operation, missing);
+            }
+        });
+        return unsent;
     }
 
     /**
