@@ -276,11 +276,42 @@ class WorkflowsUiContractParityTest {
 
     @Test
     void the_page_reaches_into_none_of_the_console_s_markup() {
-        // The console's own DOM ids and globals; a contributed view only gets its section through ctx.host
-        for (var internal : List.of("getElementById('nav')", "main.main", "views.", "titles.", "render('", "show('",
-                                    "#modal", "pageTitle", "data-section")) {
-            assertThat(workflowsJs).as("workflows.js uses the console internal %s", internal).doesNotContain(internal);
+        assertThat(consoleInternalsUsedBy(workflowsJs)).as("console internals workflows.js uses").isEmpty();
+    }
+
+    /**
+     * The identifier-shaped internals match only as whole names, so a view's own {@code previews.}, {@code subtitles.},
+     * {@code wfRender('} or {@code toggleShow('} does not trip the check, while the console's own names still do.
+     */
+    @Test
+    void console_internals_match_only_as_whole_names() {
+        assertThat(consoleInternalsUsedBy("previews.x; subtitles.y; wfRender('a'); toggleShow('b'); ctx.render('c'); s.pageTitles; wfpageTitle; domain.main"))
+                .isEmpty();
+        assertThat(consoleInternalsUsedBy("views.x; titles.y; render('a'); show('b'); pageTitle; main.main; getElementById('nav'); #modal; data-section"))
+                .containsExactlyInAnyOrder("views.", "titles.", "render('", "show('", "pageTitle", "main.main", "getElementById('nav')", "#modal",
+                                           "data-section");
+    }
+
+    /**
+     * The console's own DOM ids and globals that {@code script} names; a contributed view only gets its section through
+     * {@code ctx.host}. An identifier-shaped internal counts only when no identifier character, {@code $} or {@code .}
+     * precedes it, and, when it ends in an identifier character, no identifier character or {@code $} follows it; the
+     * others are matched literally.
+     */
+    private static List<String> consoleInternalsUsedBy(String script) {
+        var used = new ArrayList<String>();
+        for (var literal : List.of("getElementById('nav')", "#modal", "data-section")) {
+            if (script.contains(literal)) {
+                used.add(literal);
+            }
         }
+        for (var name : List.of("main.main", "views.", "titles.", "render('", "show('", "pageTitle")) {
+            var trailing = Character.isJavaIdentifierPart(name.charAt(name.length() - 1)) ? "(?![\\w$])" : "";
+            if (Pattern.compile("(?<![\\w$.])" + Pattern.quote(name) + trailing).matcher(script).find()) {
+                used.add(name);
+            }
+        }
+        return used;
     }
 
     /**
