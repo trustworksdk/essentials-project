@@ -45,7 +45,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * <p>
  * The list operation reaches the database-backed queries once the role check passes; for it, and for the shadow
  * operation's role checks, a request that the SPI rejects with {@code 400} right after the role check proves the role
- * was accepted. The payload redaction of a shadow is proven by a shadow from an input of {@link EchoFlow}, which runs
+ * was accepted. The running-per-version count takes no argument the SPI could reject, so it goes on to the queries,
+ * whose unit of work factory here throws: the {@code 500} that follows proves the role was accepted, as a refused role
+ * answers {@code 403} before the queries are reached. The payload redaction of a shadow is proven by a shadow from an input of {@link EchoFlow}, which runs
  * in memory and needs no engine.
  */
 class DurableWorkflowsRolesTest {
@@ -166,6 +168,14 @@ class DurableWorkflowsRolesTest {
                                                                                   .content("{\"input\":\"" + SECRET + "\",\"mode\":\"STRICT\"}"));
     }
 
+    private ResultActions runningPerVersion() throws Exception {
+        return mockMvc.perform(get(BASE + "/workflows/running-per-version"));
+    }
+
+    private ResultActions resume() throws Exception {
+        return mockMvc.perform(post(INSTANCE + "/resume"));
+    }
+
     private ResultActions cancel() throws Exception {
         return mockMvc.perform(post(INSTANCE + "/cancel").contentType(MediaType.APPLICATION_JSON).content("{\"reason\":\"test\"}"));
     }
@@ -189,6 +199,8 @@ class DurableWorkflowsRolesTest {
         getInstance().andExpect(status().isOk()).andExpect(jsonPath("$.instance.workflowId").value("w-1"));
         listWithNegativeOffset().andExpect(status().isBadRequest());
         shadowWithBadMode().andExpect(status().isBadRequest());
+        // Past the role check: the queries' unit of work factory throws, which the shared handler maps to 500
+        runningPerVersion().andExpect(status().isInternalServerError());
 
         cancel().andExpect(status().isForbidden()).andExpect(jsonPath("$.status").value(403));
         signal().andExpect(status().isForbidden());
@@ -196,7 +208,7 @@ class DurableWorkflowsRolesTest {
         upgradeAll().andExpect(status().isForbidden());
         mockMvc.perform(post(INSTANCE + "/terminate")).andExpect(status().isForbidden());
         mockMvc.perform(post(INSTANCE + "/retry")).andExpect(status().isForbidden());
-        mockMvc.perform(post(INSTANCE + "/resume")).andExpect(status().isForbidden());
+        resume().andExpect(status().isForbidden());
     }
 
     @Test
@@ -210,10 +222,13 @@ class DurableWorkflowsRolesTest {
         upgradeAll().andExpect(status().isOk()).andExpect(jsonPath("$.upgraded[0]").value("w-1"));
         // Past the role check: the payload type is not a declared signal type
         signal().andExpect(status().isBadRequest());
+        // Past the role check: w-1 is RUNNING, and only a DIVERGED instance is resumed
+        resume().andExpect(status().isBadRequest());
 
         getInstance().andExpect(status().isForbidden());
         listWithNegativeOffset().andExpect(status().isForbidden());
         shadowWithBadMode().andExpect(status().isForbidden());
+        runningPerVersion().andExpect(status().isForbidden());
     }
 
     @Test
@@ -233,6 +248,8 @@ class DurableWorkflowsRolesTest {
         shadowWithBadMode().andExpect(status().isBadRequest());
         cancel().andExpect(status().isOk());
         upgrade().andExpect(status().isOk());
+        runningPerVersion().andExpect(status().isInternalServerError());
+        resume().andExpect(status().isBadRequest());
     }
 
     @Test
@@ -301,6 +318,6 @@ class DurableWorkflowsRolesTest {
         listWithNegativeOffset().andExpect(status().isForbidden());
         shadowWithBadMode().andExpect(status().isForbidden());
         cancel().andExpect(status().isForbidden());
-        mockMvc.perform(get(BASE + "/workflows/running-per-version")).andExpect(status().isForbidden());
+        runningPerVersion().andExpect(status().isForbidden());
     }
 }
