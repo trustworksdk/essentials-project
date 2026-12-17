@@ -33,6 +33,9 @@
 #      shutdown: the exchange ignores SIGTERM (10 s, Docker's stop timeout), the gateway stops in a fraction of a second.
 #   5. stops the instance. The exit code is the driver's: 0 only if every check passed.
 #
+# EXTRA_PROFILES=event-log,workflows adds those Spring profiles (durable workflows' E2 on every order, phase 11) and,
+# after the driver, waits for the last settlements and logs stuck workflow instances and the workflow queues' dead letters.
+#
 # Needs PostgreSQL and the simulator images (compose `simulators` profile) and a compiled module
 # (`mvn -pl examples/essentials-trading-demo compile`). Logs and the driver's output land in target/faults/.
 set -euo pipefail
@@ -131,9 +134,9 @@ log "PostgreSQL at $PG_HOST:5432"
 start_instance() {
   local n=$1 heap=()
   if [[ $INSTANCES -gt 1 ]]; then heap=(-Xmx3g); fi
-  "$JAVA" "${heap[@]}" -Dserver.port=$((8079 + n)) -cp "target/classes:$(cat "$classpath_file")" \
+  "$JAVA" ${heap[@]+"${heap[@]}"} -Dserver.port=$((8079 + n)) -cp "target/classes:$(cat "$classpath_file")" \
     dk.trustworks.essentials.examples.trading.TradingDemoApplication \
-    --spring.profiles.active=compose,simulators --spring.docker.compose.enabled=false \
+    --spring.profiles.active=compose,simulators${EXTRA_PROFILES:+,$EXTRA_PROFILES} --spring.docker.compose.enabled=false \
     --spring.datasource.url="jdbc:postgresql://$PG_HOST:5432/$DB" \
     --essentials.shard-owned-queue.instance-id=demo-$n >> "$OUT/app-$RUN$(suffix "$n").log" 2>&1 &
   echo $! > "$OUT/app-$RUN$(suffix "$n").pid"
@@ -180,7 +183,7 @@ done
 log "running the load with fault $FAULT"
 set +e
 ./run-load.sh --population=2000 --active-per-day=1000 --orders-per-second=100 --burst-orders-per-second=300 \
-  --business-days=10 --max-in-flight=2048 --base-urls="$BASE_URLS" --fault="$FAULT" --run-token="$RUN" "${DRIVER_ARGS[@]}" 2>&1 \
+  --business-days=10 --max-in-flight=2048 --base-urls="$BASE_URLS" --fault="$FAULT" --run-token="$RUN" ${DRIVER_ARGS[@]+"${DRIVER_ARGS[@]}"} 2>&1 \
   | act_on_fault_window | tee "$OUT/driver-$RUN.txt"
 status=${PIPESTATUS[0]}
 set -e
@@ -192,5 +195,15 @@ for n in $(seq 2 "$INSTANCES"); do logs+=("$OUT/app-$RUN-$n.log"); done
 ordering=$(cat "${logs[@]}" | grep -c "is being delivered key_order" || true)
 ours=$(cat "${logs[@]}" | grep "is being delivered key_order" | grep -cvE "key '[0-9a-f]{8}-[0-9a-f]{4}-" || true)
 log "key-order warnings: $ordering, on our own keys: $ours"
+# Durable workflows (EXTRA_PROFILES=event-log,workflows, phase 11's fault row): once the last order's compressed
+# settlement is due (trading-demo.workflows.settlement-after, 2 minutes, plus slack), every order workflow must have ended
+# and nothing may be dead-lettered on the engine's queue or the baseline's
+if [[ ${EXTRA_PROFILES:-} == *workflows* ]]; then
+  log "workflows: waiting ${WORKFLOWS_SETTLE_WAIT:-200} s for the last settlements"
+  sleep "${WORKFLOWS_SETTLE_WAIT:-200}"
+  log "workflows: instances by status: $($PSQL -d $DB -c "select status || ' ' || count(*) from wf_instances group by status order by 1" | tr '\n' ';')"
+  log "workflows: stuck (not ended): $($PSQL -d $DB -c "select count(*) from wf_instances where status not in ('COMPLETED', 'FAILED', 'TERMINATED')")"
+  log "workflows: dead letters: $($PSQL -d $DB -c "select r.queue_name || ' ' || count(d.id) from shard_queue_registry r left join shard_queue_dead_letter d on d.queue_id = r.queue_id where r.queue_name in ('wf:OrderLifecycle', 'wfgate-baseline') group by r.queue_name" | tr '\n' ';')"
+fi
 log "driver exit $status; report target/load-driver/load-$RUN.json"
 exit "$status"

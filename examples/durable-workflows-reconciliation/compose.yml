@@ -1,0 +1,28 @@
+# PostgreSQL for running E1 on a laptop (run-instance.sh starts it). Every instance shares this one database.
+#
+# The project name is pinned so `docker compose down` finds it from anywhere.
+name: essentials-reconciliation
+
+services:
+  postgresql:
+    container_name: essentials-reconciliation-postgresql
+    # The same image the module's integration tests use (EssentialsTestContainers.POSTGRES_IMAGE)
+    image: postgres:18.4
+    restart: unless-stopped
+    # 5433 on the host, so it can run beside the trading demo's PostgreSQL on 5432
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    environment:
+      POSTGRES_USER: reconciliation
+      POSTGRES_PASSWORD: reconciliation
+      POSTGRES_DB: reconciliation
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reconciliation -d reconciliation"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  postgres-data:

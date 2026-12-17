@@ -58,7 +58,7 @@ public final class LoadDriver {
     /**
      * A business day's open burst, on the driver's clock: from the open to {@code burst-fraction} of a business day later.
      */
-    private record Burst(Instant open, Instant end) {
+    record Burst(Instant open, Instant end) {
     }
 
     private final LoadDriverSettings       settings;
@@ -718,8 +718,9 @@ public final class LoadDriver {
             log("stage %-18s p50 %8.0f ms  p99 %8.0f ms  max %8.0f ms", stage.getKey(), stage.getValue().path("p50Ms").asDouble(),
                 stage.getValue().path("p99Ms").asDouble(), stage.getValue().path("maxMs").asDouble());
         }
-        log("steady state: %d buckets outside bursts, %s over 10 s; burst recovery (s after its end) max %s, per burst %s",
-            steady.get("bucketsChecked"), steady.get("violations"), steady.get("maxRecoverySeconds"), steady.get("recoverySeconds"));
+        log("steady state: %d buckets outside bursts, %s over 10 s; burst recovery (s after its end) max %s, per burst %s; judged by %s, bursts left to the fault check %s",
+            steady.get("bucketsChecked"), steady.get("violations"), steady.get("maxRecoverySeconds"), steady.get("recoverySeconds"),
+            steady.get("judgedBy"), steady.get("excludedBursts"));
         logStoreGrowth();
         if (!queueSamples.isEmpty()) {
             @SuppressWarnings("unchecked")
@@ -746,7 +747,8 @@ public final class LoadDriver {
      * bucket before a burst's open to 30 s after its end - and, in a fault run, the fault window and 30 s after it, which
      * the fault's own recovery check covers. A burst's recovery is how long after its end the first bucket placed came in
      * under 10 s again. When no bucket lies outside the bursts - a short session at a fast clock - every burst must have
-     * recovered within 30 s instead.
+     * recovered within 30 s instead, except a burst whose window or 30 s recovery overlaps the fault window and 30 s after
+     * it: the fault's own recovery check judges that one, and the report lists it under {@code excludedBursts}.
      */
     private Map<String, Object> outsideBursts(JsonNode server) {
         var buckets = new ArrayList<Map.Entry<Instant, Double>>();
@@ -755,12 +757,20 @@ public final class LoadDriver {
                 buckets.add(Map.entry(Instant.parse(bucket.path("start").asString()), bucket.path("p99BookedMs").asDouble()));
             }
         }
+        return steadyState(buckets, List.copyOf(bursts), faultOpened, faultClosed);
+    }
+
+    /**
+     * {@link #outsideBursts(JsonNode)} on its inputs: the placement buckets with a booking (start, p99 booked in ms) in
+     * order, the bursts, and the fault window ({@code faultOpened} null without one, {@code faultClosed} null while open).
+     */
+    static Map<String, Object> steadyState(List<Map.Entry<Instant, Double>> buckets, List<Burst> bursts, Instant faultOpened, Instant faultClosed) {
         var violations = new ArrayList<String>();
         var checked    = 0;
         for (var bucket : buckets) {
             var start = bucket.getKey();
             var excluded = bursts.stream().anyMatch(b -> !start.isBefore(b.open().minusSeconds(10)) && start.isBefore(b.end().plusSeconds(30)))
-                    || (faultOpened != null && !start.isBefore(faultOpened.minusSeconds(10)) && (faultClosed == null || start.isBefore(faultClosed.plusSeconds(30))));
+                    || inFaultWindow(start, start, faultOpened, faultClosed);
             if (excluded) {
                 continue;
             }
@@ -769,26 +779,56 @@ public final class LoadDriver {
                 violations.add(String.format(Locale.ROOT, "%s %.0f ms", start, bucket.getValue()));
             }
         }
-        var recovery = new ArrayList<Long>();
+        var recovery        = new ArrayList<Long>();
+        var judged          = 0;
+        var judgedRecovered = 0;
+        var excludedBursts  = new ArrayList<String>();
         for (var burst : bursts) {
-            buckets.stream()
-                   .filter(b -> !b.getKey().isBefore(burst.end()) && b.getValue() < 10_000)
-                   .findFirst()
-                   .ifPresent(b -> recovery.add(Duration.between(burst.end(), b.getKey()).toSeconds()));
+            var seconds = buckets.stream()
+                                 .filter(b -> !b.getKey().isBefore(burst.end()) && b.getValue() < 10_000)
+                                 .findFirst()
+                                 .map(b -> Duration.between(burst.end(), b.getKey()).toSeconds());
+            seconds.ifPresent(recovery::add);
+            // A burst the fault hit - its window or the 30 s it has to recover overlaps the fault window and 30 s after
+            // it, as the bucket exclusion above - is the fault's recovery check's to judge, not this one's
+            if (inFaultWindow(burst.open().minusSeconds(10), burst.end().plusSeconds(30), faultOpened, faultClosed)) {
+                excludedBursts.add(burst.open() + " (fault window)");
+                continue;
+            }
+            judged++;
+            if (seconds.isPresent() && seconds.get() <= 30) {
+                judgedRecovered++;
+            }
         }
         // With trading sessions (D32) a short session can lie wholly inside its burst's exclusion - a 16 s session at
         // 1440x against a 6 s burst plus 30 s - and nothing is left outside to check. Then the target's other half
-        // decides: every burst recovered, within the 30 s allowed. A run that measured neither still fails
-        var everyBurstRecovered = !bursts.isEmpty() && recovery.size() == bursts.size() && recovery.stream().allMatch(seconds -> seconds <= 30);
+        // decides: every burst outside the fault window recovered, within the 30 s allowed. A run that measured neither -
+        // no bucket outside, and no burst outside the fault window - still fails: nothing here showed a steady state
+        var everyBurstRecovered = judged > 0 && judgedRecovered == judged;
         var evidence = new LinkedHashMap<String, Object>();
         evidence.put("passed", violations.isEmpty() && (checked > 0 || everyBurstRecovered));
-        evidence.put("judgedBy", checked > 0 ? "buckets outside bursts" : "burst recovery (no bucket outside the bursts)");
+        evidence.put("judgedBy", checked > 0 ? "buckets outside bursts"
+                                             : judged > 0 ? "burst recovery (no bucket outside the bursts)"
+                                                          : "nothing (no bucket outside the bursts, every burst in the fault window)");
         evidence.put("bucketsChecked", checked);
         evidence.put("violations", violations);
         evidence.put("bursts", bursts.size());
+        evidence.put("excludedBursts", excludedBursts);
         evidence.put("maxRecoverySeconds", recovery.stream().mapToLong(Long::longValue).max().orElse(-1));
         evidence.put("recoverySeconds", recovery);
         return evidence;
+    }
+
+    /**
+     * Whether {@code [from, to)} overlaps the fault window from 10 s before it opened to 30 s after it closed - open-ended
+     * while it has not closed. False without a fault.
+     */
+    private static boolean inFaultWindow(Instant from, Instant to, Instant faultOpened, Instant faultClosed) {
+        if (faultOpened == null) {
+            return false;
+        }
+        var windowStart = faultOpened.minusSeconds(10);
+        return !to.isBefore(windowStart) && (faultClosed == null || from.isBefore(faultClosed.plusSeconds(30)));
     }
 
     /**

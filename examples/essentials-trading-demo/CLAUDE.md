@@ -38,6 +38,9 @@ and the operator page `/ops` (phase 8, `simulators` profile only): play a tradin
 speed, skip to the open or close, advance business days through every close) and run background traffic. Log in as
 `operator@demo.local` / `operator-demo-password`. `_`-prefixed, excluded from slice enumeration. Has its own `CLAUDE.md`.
 
+`_durable_workflows/` is not a slice: durable workflows' E2 (one `OrderLifecycle` workflow per order, fed by the order
+flow) and its hand-written baseline, phase 11's performance gate. Profiles `event-log,workflows`. Own `CLAUDE.md`.
+
 `_customer_ui/` is not a slice either: the customer's browser UI (phase 7) at `/app` - Portfolio, Trade, Funding -
 Thymeleaf shells whose scripts call the customer JSON API. Log in as `alice@demo.local` / `alice-demo-password`: her account
 `ACC-ALICE-1` is opened and funded with 100,000 USD at startup (`_demo_harness/DemoAccountsSeeder`). Own `CLAUDE.md`.

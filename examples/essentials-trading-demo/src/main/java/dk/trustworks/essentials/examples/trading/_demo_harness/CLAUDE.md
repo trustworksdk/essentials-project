@@ -373,8 +373,12 @@ every check passed; the full report goes to `target/load-driver/load-<run>.json`
   placement bucket with a booking, except from one bucket before each open to 30 s after its burst (and a fault window
   plus 30 s), must book its p99 under 10 s. With trading sessions (D32) a 16 s session at 1440x lies wholly inside that
   exclusion, so nothing was checked and every default run FAILed; with no bucket outside, every burst must instead
-  have recovered within 30 s (`judgedBy` in the report). The report's `steadyState` also gives each burst's recovery: seconds from its
-  end to the first bucket back under 10 s.
+  have recovered within 30 s (`judgedBy` in the report) - except a burst whose window or 30 s recovery overlaps the
+  fault window plus 30 s, the same rule as the bucket exclusion: the fault's own recovery check judges that one, and
+  the report lists it under `excludedBursts` (before this, F-3's kill 9 s into an opening burst failed the steady
+  state on that burst's 44 s recovery while the fault check passed). With no bucket outside and every burst excluded
+  nothing was judged, and the check fails (`judgedBy` says so). The report's `steadyState` also gives each burst's
+  recovery, excluded ones included: seconds from its end to the first bucket back under 10 s.
 - **Design §5's stores** are sampled at the start, every `store-sample-every-days` closes (default 10; 0 = start and end
   only) and at the end, off the pacing loop; the report's `storeSizes` holds the series and the log ranks the top 15
   tables by growth per business day. "Grows without bound" is judged from the series, not a pass check.

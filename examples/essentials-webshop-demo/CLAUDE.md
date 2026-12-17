@@ -15,6 +15,8 @@ mvn verify -pl examples/essentials-webshop-demo -am -Dfailsafe.forkCount=1 \
   -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false   # unit + ITs (Docker), upstream built but its tests skipped
 mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose
 #   shop: /shop/index.html   admin: /essentials/admin
+mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose,workflow
+#   same shop, order flow run by the durable workflow instead of the event processors (see below)
 mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose,compose-fresh
 #   same, but throws the data away on stop (down -v) — before a talk, or when old state confuses a run
 ./run-demo.sh            # same as the plain run; Ctrl-C stops the containers and KEEPS the data
@@ -34,6 +36,42 @@ an empty database every run. `down -v` changes nothing for `mvn verify`; it is o
 which persists across runs on purpose.
 
 `docs/ui-flow.md` — which command each shop-page button sends, and which projection feeds each panel (Mermaid + table).
+
+## Two versions of the order flow (E3)
+
+The flow after placement (hold, capture, re-asking an unanswered capture) exists twice, switched by
+`webshop-demo.order-flow` (`config/OrderFlow.kt`):
+
+- `processors` (default): `HoldFundsOnOrderPlacedPolicy`, `CaptureFundsWhenPackagedPolicy`, `CaptureReconciler`,
+  each marked `@ProcessorOrderFlow`. Everything under Gotchas about the payment automations is about these.
+- `workflow` (profile `workflow`, `application-workflow.yml`): the durable workflow `fulfilment/workflow/OrderFulfilment`
+  (Kotlin on the Java step DSL), its activities, and `OrderFulfilmentSignals`, the inbox processor that starts an
+  instance on `OrderPlaced` and turns later events into signals. Beans marked `@WorkflowOrderFlow`.
+
+Both use the same deciders, commands, events, gateway and views, so they record the same events; `WebshopFlowIT` and
+`WebshopWorkflowFlowIT` run the same scenarios (`AbstractWebshopFlowIT`), each on its own container, and
+`OrderFulfilmentShadowTest` covers every path of the workflow without a database. Comparison and line counts:
+`docs/design/durable-workflows-e3-webshop-comparison.md`.
+
+- **Keep the two in step.** A change to the payment flow is made in both versions, or the ITs disagree. Add a
+  scenario to `AbstractWebshopFlowIT`, never to one subclass, unless it asserts one version's own bookkeeping.
+- **`OrderFulfilment` is a persisted contract.** Its history holds every message class in
+  `OrderFulfilmentMessages.kt` as JSON with its class name: never rename one, its package or a property while instances
+  run; change the flow as a new `WorkflowType` version. The definition stays pure: no services, no clock, value-type
+  fields only, so constants are top-level `private const val`s, not a `companion object`.
+- **No transaction during a gateway call, for free.** Every activity here is non-`transactional`: it runs with no unit
+  of work, and a command it sends commits on its own. Don't mark one `transactional = true` around a gateway call;
+  `RecordingPaymentGateway` would fail as it does for a `REQUIRED` capture handler.
+- **The payment terms come from the order summary view** (`LookUpPaymentTermsActivity`), retried until the view has
+  the placement; the answer is then fixed in the history. `OrderPlaced` still carries only the id.
+- **Never switch a database with orders in flight.** Neither version takes over the other's open orders. The
+  workflow's signal processor, like every inbox processor here, reads from the start of the event log, so switching an
+  existing database to `workflow` starts a workflow for every order ever placed and re-asks the gateway for holds
+  (the deciders keep the events correct; the gateway calls are real). Same caveat as "A new automation must not act on
+  history" below.
+- `essentials.workflows.activity-tokens.enabled: false` in the profile: no activity here completes from outside the
+  process. The admin console's *Workflows* view comes from the two `spring-boot-starter-durable-workflows-admin*`
+  starters and shows only with the engine on.
 
 ## Bounded contexts
 

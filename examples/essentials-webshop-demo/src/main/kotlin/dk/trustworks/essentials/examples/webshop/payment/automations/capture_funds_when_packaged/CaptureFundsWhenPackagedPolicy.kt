@@ -36,6 +36,7 @@ import dk.trustworks.essentials.examples.webshop.sales.types.OrderId
 import dk.trustworks.essentials.examples.webshop.shipping.config.ShippingAggregateTypes
 import dk.trustworks.essentials.examples.webshop.shipping.events.OrderPackagingRequested
 import dk.trustworks.essentials.reactive.command.CommandBus
+import dk.trustworks.essentials.examples.webshop.config.ProcessorOrderFlow
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 
@@ -84,6 +85,7 @@ import org.springframework.stereotype.Service
  *   simulated gateway's `capture-request-latency` is 800ms.
  */
 @Service
+@ProcessorOrderFlow
 class CaptureFundsWhenPackagedPolicy(
     dependencies: EventLogProcessorDependencies,
     inboxes: Inboxes,

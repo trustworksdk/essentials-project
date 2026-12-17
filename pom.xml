@@ -216,6 +216,10 @@
         <module>components/postgresql-event-log</module>
         <module>components/postgresql-event-log-processor</module>
         <module>components/postgresql-event-log-migration</module>
+        <module>components/durable-workflows</module>
+        <module>components/spring-boot-starter-durable-workflows</module>
+        <module>components/spring-boot-starter-durable-workflows-admin</module>
+        <module>components/spring-boot-starter-durable-workflows-admin-ui</module>
         <module>components/postgresql-queue-shard-owned-adapter</module>
         <module>components/spring-boot-starter-postgresql-queue-shard-owned</module>
         <module>components/spring-boot-starter-postgresql-event-log</module>
@@ -230,6 +234,7 @@
         <module>components/spring-boot-starter-admin-ui</module>
         <module>examples/essentials-performance-lab</module>
         <module>examples/essentials-spring-examples</module>
+        <module>examples/durable-workflows-reconciliation</module>
         <module>examples/essentials-webshop-demo</module>
     </modules>
 
@@ -913,6 +918,7 @@
                                 <artifact>postgresql-cqrs</artifact>
                                 <artifact>postgresql-inbox-outbox</artifact>
                                 <artifact>mongodb-inbox-outbox</artifact>
+                                <artifact>durable-workflows-reconciliation</artifact>
                                 <artifact>essentials-webshop-demo</artifact>
                             </excludeArtifacts>
                         </configuration>

@@ -1,0 +1,110 @@
+# durable-workflows
+
+Durable workflows on the event log. **Not released:** `skipPublishing` keeps it off Maven Central until the event log
+leaves preview (decision P4). Design: `docs/design/durable-workflows.md` (its "Settled in phase 0" section overrides
+earlier sections). Plan and phase status: `docs/plans/durable-workflows-implementation-plan.md`.
+
+- Package `dk.trustworks.essentials.components.workflows`: core API in the root (`WorkflowDefinition`, `Fact`, `Effect`,
+  `DurableWorkflows`, `WorkflowRegistry`), `activity`, `dsl` (step DSL), `upgrade`, `shadow`, `engine` (transition loop,
+  `HistoryStore`, history records), `persistence` (`EventLogDurableWorkflows`, `EventLogHistoryStore`, `WorkflowJson`,
+  `DurableWorkflowsSchemaContributor`, the queue messages).
+- State after phase 5 part A: the in-memory loop, shadow runner, registration checks, step DSL and determinism guards,
+  plus persistence: history on the event log, `wf:<name>` queues, transactional, external and asynchronous activities
+  (claim, lease rows in `wf_activity_leases`, heartbeats, `ActivityDeadline`, `completeActivity`/`failActivity` with an `ActivityToken`, G33-G45, G105),
+  timers, start/signal/cancel/terminate/status; compensation and cancel with compensation (status `CANCELLING`, G46-G47,
+  G51-G52), the limits `maxScheduledPerTransition`/`maxPayloadBytes` (`engine.TransitionLimits`,
+  `WorkflowLimitExceededException`, G49) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
+  Everything not built throws `UnsupportedOperationException` naming its phase. Phase 5 part B1 (the E1 module) is done; part B2 (E1 at scale, kills, background load) is next.
+- Phase 6 (done): the instances view `wf_instances` (`persistence.WorkflowInstancesView`, a `ViewProjection` per
+  `wf_<name>`, G59-G65), `DurableWorkflowsQueries` with the read-time `VERSION_MISSING` overlay (never stored, G67), the
+  business key (`StartOptions`, `WorkflowStarted.businessKey`, G66), `WorkflowId` refusing `~` (G68) and the meters
+  (`persistence.MicrometerWorkflowMeters` behind the package-private `WorkflowMetrics`, G69). `micrometer-core` is
+  `provided`: the engine must never touch a Micrometer class unless `setMeterRegistry` was called; keep Micrometer
+  types out of `EventLogDurableWorkflows` except the builder's field and that one construction. Transition and attempt
+  counts go through `Tx` and are recorded after commit (`MetersCallback`), never inside the savepoint that may retry.
+- Phase 7 parts A and B (done): versions side by side, `upgrade`/`upgradeAll` with `StepIdMap`, `Resume` of a diverged
+  instance, the missing-version startup check (also for orphaned types: an engine sharing a database with other
+  types' running instances needs `setAllowMissingVersions(true)`), G70-G80. The history is never rewritten: read it
+  through `engine.UpgradedHistory`; a view's events of a renamed step are new objects, so never look an entry up by
+  identity alone (`Tx.eventIdOf` falls back to `UpgradedHistory.scheduledIndex`). A step's idempotency key uses its
+  original id (`UpgradedHistory.originalStep`, G78). ITs: `WorkflowUpgradeIT` on `UpgradeFlow`. Upgrading data (G142-G150, design point 3b): `WorkflowUpgrade.payloads()` (`upgrade.PayloadConversion`) runs once in the upgrade transition and its changed values are recorded in `WorkflowUpgraded.payloads` (`upgrade.ConvertedPayload`, by stored position); `UpgradedHistory.map` reads them, so the view and every worker see converted values. After `WorkflowUpgraded` the transition appends `UpgradeAnnounced` (`Fact.Upgraded`) and the effects the newer version decides for it. `ShadowRun.upgrade(...)` previews an upgrade on an in-memory copy. Tests `WorkflowUpgradePayloadsTest`. Part C (done): the E1 gate on two
+  instances with faults (`ReconciliationFaultGateIT`, `ReconciliationUpgradeGateIT`); the registry refuses one definition class registered for two versions (G87).
+- Phase 8 part A (done): history snapshots (`engine.HistorySnapshot`, `engine.SnapshottedHistory`,
+  `persistence.WorkflowSnapshots`, table `wf_snapshots`) and `maxHistoryEvents` (`TransitionLimits.checkHistorySize`,
+  checked on every append but `terminate` and a continue). A snapshot is a cache: every path that reads an entry the snapshot covers
+  loads the full history through `SnapshottedHistory`, so new code may index the history freely, but the hot paths
+  (`HistoryView.of`, the loop's fold, `UpgradedHistory` id mapping) must stay on the snapshot. `Tx.entries` then holds
+  only the tail from `Tx.entriesOffset`. Only definitions with `snapshotState()` true are snapshotted (every
+  `StepWorkflow`). Equivalence: `ShadowRun.snapshotEvery(n)`; tests `HistorySnapshotsTest`, `HistorySnapshotsIT`.
+- Phase 8 part B (done): `continueAsNew` with stream generations (design G98-G104). A `TransitionLoop` and a
+  `HistoryStore` address one generation (`generation(int)`; generation n > 0 is stream `<workflowId>~<n>`,
+  `EventLogHistoryStore.streamId(id, n)`). In `EventLogDurableWorkflows.transition` every body must use `tx.loop` /
+  `tx.store` (bound to the head row's generation), never the generation 0 `loop` / `historyStore`. A transition whose
+  last appended entry is `WorkflowContinuedAsNew` goes through `continueAsNew(type, id, tx)` instead of the normal
+  tail (snapshot, leases, enqueue). `TransitionLoop.continueAsNew` starts the next generation and refuses a first
+  decide that continues again. Tests `ContinueAsNewIT`. Fixes after 8B: an async result is delivered with the
+  attempt's `activity.ActivityToken` (`ctx.token()`; type, id, generation, step, attempt; URL-safe `toString()` /
+  `parse`), so a late answer of a closed generation is recorded as `FactIgnored` in that generation's stream, never
+  taken by the next one, which reuses step ids and attempts (G105, `ActivityAttempts.staleGeneration`); `start` also
+  accepts the generation 0 input (G101); a continue is exempt from `maxHistoryEvents` (G104).
+  Phase 8 part C (done): `shadow(type, id)` from a live instance (G106-G110). `EventLogDurableWorkflows.liveShadow`
+  reads the head generation's history without a lock and hands it to `ShadowRun.fromHistory`; `DefaultShadowRun`
+  replays the mapped facts, checks each against the history with `UpgradeReplay.mismatch` (the upgrade's own check,
+  keep the two on one rule) and reports `ShadowOutcome.Diverged` instead of throwing, then continues from the open
+  steps. A live shadow must never write: `LiveShadowIT` fingerprints every table. Tests `LiveShadowRunTest`, `LiveShadowIT`.
+  Any existing instance can be shadowed (G110): one stopped by an engine record (terminate, diverged)
+  ends at its stop with `ShadowOutcome.Terminated`/`Diverged`, never continuing past it.
+- Signed activity tokens (G111-G113, optional): `activity.ActivityTokenKeys` (current + previous keys, key id, >= 32-byte
+  secret) and `activity.ActivityTokenSigner` (HMAC-SHA256, `MessageDigest.isEqual`). The engine holds one signer
+  (`none()` without keys) and hands it to both activity contexts, so `ctx.token()` is `wt2` when keys are set;
+  `completeActivity`/`failActivity` call `tokenSigner.verify` before anything else. Every refusal has the same message
+  (`ActivityTokenSigner.REFUSED`): never add the reason, the key id or any key material to it or to a log line.
+  `setAcceptUnsignedTokens` is the rollout's mixed mode. Phase 10's starter turns signing on by default from a property.
+  Tests `ActivityTokenSignerTest`, `ExternalActivityIT`.
+- A queued transition that breaks a limit is dead-lettered on its first delivery by both `PostgresqlDurableQueues` and
+  the shard-owned queues: since #85 the shard-owned adapter applies the same built-in permanent-error list
+  (`WorkflowLimitsOnShardOwnedQueuesIT`).
+- A rollback-only attempt holds a second pooled connection while it runs (its own unit of work on a virtual thread):
+  size test pools for two connections per parallel consumer.
+- External activities run with no unit of work: a heartbeat and the completion each take a connection only for their own
+  statement. Lease SQL lives only in `ActivityLeases`. `stop()` waits up to the shutdown grace period (G45); test
+  engines use 1 s (`AbstractWorkflowIT`), so a test must release every latch an activity waits on.
+- `StepJournal` is mutated in place by `evolve`; never share one between folds (the double run folds twice).
+- **The history is a JSON contract.** `engine.HistoryEvent` records, the `Fact` kinds and the `persistence` queue
+  messages each have a golden document in `src/test/resources/workflow-golden` (`HistoryJsonGoldenTest`). Never
+  regenerate or edit one (sole exception: `WorkflowStarted.json` gained `businessKey` in phase 6 while the module was unreleased, G66), never rename a record, component or nested type (the record class names are the persisted
+  event types). A new record gets a new document: run the test once with `-Dworkflow.golden.write=true`, which writes
+  only missing documents.
+- Never bare `mapper.valueToTree(payload)` on a history payload: the token buffer refuses a `NumberType`'s
+  `writeNumber(String)` (`Amount`) with `StreamWriteException`. Use `WorkflowJson.toTree` / `RequestEquality.toTree`
+  (`valueToTree` fast path, string round trip only on that exception); found by E3, test `RequestEqualityTest`.
+  Root cause in `types-jackson3`'s `NumberTypeJsonSerializer`, a separate fix.
+- `WorkflowJson.mapper()` serializes the history (class names for `Object` payloads, G28); the persistent engine compares
+  requests with `RequestEquality.json` (G4), and so does a live shadow (`fromHistory`, G114); only a shadow from an input
+  (`ShadowRun.of`) keeps `typeNameAndEquals()`.
+- Every persistent transition runs in a savepoint and locks its `wf_instance_heads` row first (G25). JDBI forgets a
+  savepoint once rolled back to it: never `release` after `rollbackToSavepoint`. Queue messages are plain `Message`s,
+  not `OrderedMessage`s (G26). The crash-point seams are `persistence.TransitionSeams` (package-private).
+- ITs (`*IT`, Docker): `TransitionCrashPointIT` is the phase-3 gate, `ExternalActivityIT` (on `ExternalFlow`) phase 4's;
+  phase 5's are `CompensationAndCancelIT`, `WorkflowLimits*IT` and `RollbackOnlyActivityIT` (on `PhaseFiveFlow`, one
+  step workflow whose input picks the scenario). E2 runs on both queue engines (`OrderLifecycleOn*IT`). The module has no Spring on its class path; the ITs prove `EventLogEventStore` works without
+  it (fixed upstream in #84).
+- E1 (reconciliation import) lives in `examples/durable-workflows-reconciliation` since phase 5 B1, with its shadow
+  test, activities and ITs; that module depends on this one, never the reverse. E2 (trading order lifecycle,
+  withdrawal) lives in `src/test/java/.../examples` as a specification; since phase 11 a copy of the order lifecycle runs in the trading demo
+  (`examples/essentials-trading-demo`, `_durable_workflows/e2`), kept in step by hand: change the spec here first.
+  The shadow tests of both run since phase 2; never delete them.
+- Definitions are pure: no clock, no services, value-type fields only. Business-calendar dates go in the input.
+- Never change `postgresql-event-log`, `postgresql-event-log-processor`, `foundation` or `eventsourced-aggregates` as
+  part of a workflow phase: a gap there is its own additive change.
+- Phase 9A (done): the admin SPI in package `api` (`DurableWorkflowsApi`, `DefaultDurableWorkflowsApi`, `Api*` DTOs,
+  `DurableWorkflowsRoles`, `WorkflowPayloadTypes`), G115-G122. Unreleased like the rest of the module (QP-0ce9f12906):
+  the published admin modules do not know it; the REST side is `spring-boot-starter-durable-workflows-admin`. Payload
+  type names from callers go through `WorkflowPayloadTypes` only, never `Class.forName`. Engine additions:
+  `DurableWorkflows.resume`/`history`, `WorkflowDefinition.signalTypes()`, `WorkflowFailed.byEngine`.
+  Roles (`DurableWorkflowsRoles`): `essentials_workflow_reader` for reads and shadow runs, `essentials_workflow_writer`
+  for changes, and `essentials_workflow_payload_reader` (G124), which gates no operation but decides whether
+  `getInstance`'s timeline payloads and `shadow`'s result and trace payloads come back (as the queues'
+  `QUEUE_PAYLOAD_READER` does); without it they are null or `<redacted TypeName>`, the type names kept.
+  `essentials_admin` has all three. A shadow stub may name `exceptionType` (G125): `shadow.StubFailure` writes it into
+  `Failure.exceptionType` without loading a class.

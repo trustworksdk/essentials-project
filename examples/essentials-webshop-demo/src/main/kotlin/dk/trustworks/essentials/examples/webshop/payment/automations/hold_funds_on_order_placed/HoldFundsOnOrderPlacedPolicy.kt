@@ -35,6 +35,7 @@ import dk.trustworks.essentials.examples.webshop.sales.events.OrderPlaced
 import dk.trustworks.essentials.examples.webshop.sales.events.PaymentDetailsAdded
 import dk.trustworks.essentials.examples.webshop.sales.types.OrderId
 import dk.trustworks.essentials.reactive.command.CommandBus
+import dk.trustworks.essentials.examples.webshop.config.ProcessorOrderFlow
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 
@@ -61,6 +62,7 @@ import org.springframework.stereotype.Service
  * decider's own idempotency check. Neither alone would be enough - this row is a projection and could be rebuilt.
  */
 @Service
+@ProcessorOrderFlow
 class HoldFundsOnOrderPlacedPolicy(
     dependencies: EventLogProcessorDependencies,
     inboxes: Inboxes,

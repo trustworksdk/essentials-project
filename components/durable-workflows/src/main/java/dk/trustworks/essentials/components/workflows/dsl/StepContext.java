@@ -1,0 +1,131 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package dk.trustworks.essentials.components.workflows.dsl;
+
+import dk.trustworks.essentials.components.workflows.*;
+
+import java.time.*;
+import java.util.*;
+import java.util.function.*;
+
+/**
+ * The step DSL's view of the engine. Every method that waits takes a step id written by the author, unique within the
+ * instance and computed from the input and earlier results only. Using one id twice in a run fails the transition.
+ * <p>
+ * A method that waits either returns what the history already holds, or records what to schedule and suspends the run
+ * by throwing the engine's {@link StepSuspension} (an {@link Error}). Never catch it: see
+ * {@link SuspensionSwallowedException}.
+ * <p>
+ * The run sees the history as it was when each line first ran: a waiting call that returns moves the run's position to
+ * the fact that let it return, and {@link #now()} and {@link StepHandle#isDone()} answer for that position, not for
+ * the newest fact. That keeps them the same on every re-run.
+ */
+public interface StepContext {
+    WorkflowId workflowId();
+
+    /**
+     * Runs a step and returns its result, or suspends the run until the result is there.
+     *
+     * @throws StepFailedException when the step's retries are exhausted
+     */
+    <R> R step(String id, Object request, Class<R> resultType);
+
+    <R> R step(String id, Object request, Class<R> resultType, ActivityOptions options);
+
+    /**
+     * As {@link #step(String, Object, Class)}, and registers a compensation request for the step once it completed.
+     */
+    <R> R step(String id, Object request, Class<R> resultType, Function<? super R, Object> compensation);
+
+    <R> R step(String id, Object request, Class<R> resultType, ActivityOptions options,
+               Function<? super R, Object> compensation);
+
+    /**
+     * Schedules a step without suspending, with {@link ActivityOptions#defaults()}.
+     */
+    <R> StepHandle<R> async(String id, Object request, Class<R> resultType);
+
+    /**
+     * Suspends until every handle is done.
+     *
+     * @throws StepFailedException for the first failed handle in argument order, once all are done
+     */
+    void all(StepHandle<?>... handles);
+
+    /**
+     * Suspends until at least one handle is done. When some are already done at the run's position, returns the first
+     * of those in argument order; otherwise the one whose result arrived first in the history. Its
+     * {@link StepHandle#result()} throws {@link StepFailedException} when the step failed.
+     */
+    StepHandle<?> any(StepHandle<?>... handles);
+
+    /**
+     * Waits for a signal of the given type, at most {@code timeout}. The step id names the wait and its timer. The wait
+     * takes the oldest signal of the type that no earlier wait in the run took, including one that arrived before the
+     * wait was reached; a signal that arrives after the timer fired is left for a later wait.
+     *
+     * @return empty when the timer fired first
+     */
+    <S> Optional<S> awaitSignal(String id, Class<S> signalType, Duration timeout);
+
+    <S> S awaitSignal(String id, Class<S> signalType);
+
+    /**
+     * Waits for the timer {@code id} to fire.
+     */
+    void sleep(String id, Duration duration);
+
+    /**
+     * One step per chunk: chunk {@code n} gets step id {@code <id>#chunk-<nnnn>}. At most {@code maxParallel} chunks
+     * are in flight; the next are scheduled as earlier ones complete. Returns the results in chunk order.
+     *
+     * @param requestForChunk the request for chunk {@code n}, numbered from 0
+     * @throws StepFailedException for the first chunk that failed, in history order
+     */
+    <R> List<R> forEachChunk(String id, long totalItems, int chunkSize, int maxParallel,
+                             LongFunction<Object> requestForChunk, Class<R> resultType);
+
+    /**
+     * The timestamp of the fact at the run's position: the current fact's timestamp the first time a line runs, and
+     * the same on every re-run (the start's timestamp before the first wait returns).
+     */
+    Instant now();
+
+    /**
+     * Seeded by the workflow id, the step count and the number of earlier {@code random()} and {@code uuid()} calls,
+     * so the same line gets the same numbers on every re-run.
+     */
+    Random random();
+
+    /**
+     * A version 4 UUID from the same seed as {@link #random()}.
+     */
+    UUID uuid();
+
+    /**
+     * Runs the registered compensations one at a time, in reverse completion order, as {@code <step>#compensate} steps, then fails
+     * the workflow once every one has completed or failed. Use as
+     * {@code throw ctx.failAndCompensate("...")}.
+     */
+    WorkflowFailedException failAndCompensate(String reason);
+
+    /**
+     * Completes this generation and starts a fresh one with the given input. Use as
+     * {@code throw ctx.continueAsNew(input)}.
+     */
+    WorkflowFailedException continueAsNew(Object input);
+}

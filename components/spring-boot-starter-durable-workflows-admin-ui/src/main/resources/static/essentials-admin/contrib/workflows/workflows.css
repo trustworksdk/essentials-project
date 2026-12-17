@@ -1,0 +1,77 @@
+/*
+ * Copyright 2021-2026 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * Workflows view additions to the console's admin.css, linked after it by the console for viewers of the view. Every
+ * rule is scoped to a wf-* class the view's own markup carries, and uses only the console's design tokens (CSS custom
+ * properties), so it follows the light and dark themes. The one literal colour is the pressed chip's white text on the
+ * --accent fill, as admin.css writes text on a filled colour (.btn-solid-danger); the console has no on-accent token.
+ * Folded into admin.css with the view.
+ */
+.wf-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.wf-chip { font: inherit; font-size: 12px; cursor: pointer; background: var(--surface-1); color: var(--ink-secondary); }
+.wf-chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* The workflow id button in a truncated cell: it carries the cell's ellipsis itself. */
+.wf-select { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.wf-actions { margin-bottom: 12px; }
+tr.wf-current td { background: color-mix(in oklab, var(--accent) 8%, transparent); }
+tr.wf-attempt td { padding-left: 28px; color: var(--ink-secondary); font-size: 12px; }
+.wf-error { color: var(--status-critical); white-space: pre-wrap; word-break: break-word; }
+
+.wf-kind-fact { border-color: var(--accent); color: var(--accent); }
+.wf-kind-effect { border-color: var(--status-serious); }
+.wf-kind-engine { color: var(--ink-muted); }
+
+.wf-payload { margin-top: 4px; font-size: 12px; }
+.wf-payload summary { cursor: pointer; color: var(--ink-secondary); }
+.wf-pre { margin: 6px 0 0; max-height: 320px; overflow: auto; }
+
+.wf-form { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: flex-end; margin-bottom: 12px; }
+.wf-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-secondary); }
+.wf-form .wf-wide { flex-basis: 100%; }
+.wf-textarea {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px;
+    width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--surface-1); color: var(--ink-primary);
+}
+
+/* The Flow card: one column per transition, scrolled sideways when the path is long. State is written in text in
+   every box as well as in its edge colour. */
+.wf-flow-scroll { overflow-x: auto; padding-bottom: 4px; }
+.wf-flow { list-style: none; margin: 0; padding: 4px 0 4px 4px; display: flex; gap: 28px; align-items: flex-start; }
+.wf-flow-col { position: relative; flex: 0 0 auto; width: 190px; display: flex; flex-direction: column; gap: 6px; }
+.wf-flow-col + .wf-flow-col::before { content: "→"; position: absolute; left: -21px; top: 8px; color: var(--ink-muted); }
+.wf-flow-head, .wf-flow-box {
+    display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+    border: 1px solid var(--border); background: var(--surface-1); color: var(--ink-primary); overflow-wrap: anywhere;
+}
+.wf-flow-head { border-color: var(--accent); }
+.wf-flow-marker { border-style: dashed; border-color: var(--ink-muted); }
+.wf-flow-diverged, .wf-flow-failed { border-color: var(--status-critical); }
+.wf-flow-terminated { border-color: var(--status-serious); }
+.wf-flow-items { display: flex; flex-direction: column; gap: 6px; margin-left: 8px; padding-left: 8px; border-left: 2px solid var(--border); }
+.wf-flow-sub { font-size: 11px; color: var(--ink-secondary); }
+.wf-flow-state-open { border-left: 4px solid var(--accent); }
+.wf-flow-state-completed { border-left: 4px solid var(--status-good); }
+.wf-flow-state-failed { border-left: 4px solid var(--status-critical); }
+.wf-flow-state-dropped { border-left: 4px dashed var(--ink-muted); color: var(--ink-muted); }
+.wf-flow-current { background: color-mix(in oklab, var(--accent) 10%, var(--surface-1)); }
+.wf-flow-timer { border-style: dotted; }
+.wf-flow-cancelled { color: var(--ink-muted); text-decoration: line-through; }
+.wf-flow-none, .wf-flow-note { font-size: 12px; }
+.wf-flow-note { margin-bottom: 8px; }
