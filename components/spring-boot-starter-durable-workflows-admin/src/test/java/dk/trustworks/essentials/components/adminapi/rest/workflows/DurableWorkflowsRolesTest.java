@@ -310,6 +310,10 @@ class DurableWorkflowsRolesTest {
         roles.add(ADMIN);
 
         getInstance().andExpect(status().isOk()).andExpect(jsonPath("$.timeline[0].payload").value(SECRET));
+        shadowOfSecret().andExpect(status().isOk())
+                        .andExpect(jsonPath("$.result").value(SECRET))
+                        .andExpect(jsonPath("$.trace[0].fact").value(org.hamcrest.Matchers.containsString(SECRET)))
+                        .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("<redacted"))));
     }
 
     @Test
