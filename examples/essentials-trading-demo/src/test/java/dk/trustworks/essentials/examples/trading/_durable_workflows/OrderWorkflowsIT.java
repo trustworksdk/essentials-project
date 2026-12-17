@@ -17,6 +17,7 @@
 package dk.trustworks.essentials.examples.trading._durable_workflows;
 
 import dk.trustworks.essentials.examples.trading._demo_harness.OrderFlowLoadGenerator;
+import dk.trustworks.essentials.examples.trading._durable_workflows.e2.TradingMessages;
 import dk.trustworks.essentials.examples.trading._durable_workflows.e2.TradingMessages.Side;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -109,6 +110,11 @@ class OrderWorkflowsIT {
             assertThat(count("SELECT count(*) FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' AND status <> 'COMPLETED'")).isZero();
         });
         assertThat(count("SELECT count(*) FROM wf_instances WHERE status = 'FAILED'")).isZero();
+
+        // A resting order keeps filling after its process settled on the compressed clock: that fill is dropped, not
+        // refused (a refusal dead-letters the feed's message and blocks the order's key)
+        var ended = jdbc.queryForObject("SELECT workflow_id FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' LIMIT 1", String.class);
+        modes.side(StepJournal.Mode.E2).fill(ended, new TradingMessages.Fill("late-fill", 1, new BigDecimal("100.00")));
 
         // The console's Workflows page and the admin API behind it list the instances
         var operator = restTemplate.withBasicAuth("operator@demo.local", "operator-demo-password");

@@ -21,6 +21,8 @@ import dk.trustworks.essentials.examples.trading._durable_workflows.*;
 import dk.trustworks.essentials.examples.trading._durable_workflows.e2.TradingMessages.*;
 import org.springframework.stereotype.Component;
 
+import java.util.*;
+
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
@@ -48,9 +50,20 @@ public class E2OrderProcesses implements OrderProcesses {
     }
 
     @Override
+    /**
+     * A fill for an order whose process has ended is dropped: the process's business day is the compressed clock's
+     * ({@code day-close-after}), so the real order flow keeps filling a resting order after its process settled or
+     * expired. A signal to an ended instance is refused, and the feed would dead-letter it and block the order's key.
+     */
     public void fill(String orderId, Fill fill) {
-        workflows.signal(OrderLifecycle.class, WorkflowId.of(orderId), fill);
+        var id = WorkflowId.of(orderId);
+        if (workflows.status(NAME, id).map(s -> ENDED.contains(s.status())).orElse(false)) {
+            return;
+        }
+        workflows.signal(OrderLifecycle.class, id, fill);
     }
+
+    private static final Set<WorkflowInstanceStatus> ENDED = EnumSet.of(WorkflowInstanceStatus.COMPLETED, WorkflowInstanceStatus.FAILED, WorkflowInstanceStatus.TERMINATED);
 
     @Override
     public boolean owns(String orderId) {
