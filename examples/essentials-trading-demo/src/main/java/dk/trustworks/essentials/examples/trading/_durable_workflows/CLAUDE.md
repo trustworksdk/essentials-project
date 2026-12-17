@@ -4,6 +4,8 @@ Phase 11 of `docs/plans/durable-workflows-implementation-plan.md` (the performan
 durable workflows engine, beside a hand-written reactor-plus-queue baseline doing the same steps. `_`-prefixed, outside
 slice enumeration like `_demo_harness/`. Every bean carries `@WorkflowGate`: built only with `trading-demo.engine=event-log`
 and `essentials.workflows.enabled=true`, i.e. profiles `event-log,workflows` (`application-workflows.yml`).
+Console page *Workflows* (`/essentials/admin`, operator) from the `-durable-workflows-admin(-ui)` starters: inert
+without those profiles (API conditional on `EventLogDurableWorkflows` bean). `OrderWorkflowsIT` asserts API + nav entry.
 
 | Class | What |
 |---|---|

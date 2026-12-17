@@ -20,7 +20,10 @@ import dk.trustworks.essentials.examples.trading._demo_harness.OrderFlowLoadGene
 import dk.trustworks.essentials.examples.trading._durable_workflows.e2.TradingMessages.Side;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.*;
@@ -45,7 +48,8 @@ import static org.awaitility.Awaitility.await;
         "trading-demo.workflows.settlement-after=PT8S",
         // The default pool (10) is exhausted once the engine and the baseline consume beside the demo's processors
         "spring.datasource.hikari.maximum-pool-size=40"
-})
+}, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureTestRestTemplate
 @ActiveProfiles({"event-log", "workflows"})
 @DirtiesContext // close while this class's container is still up; a cached context outlives it and stalls the next context switch
 class OrderWorkflowsIT {
@@ -69,6 +73,8 @@ class OrderWorkflowsIT {
     private JdbcTemplate           jdbc;
     @Autowired
     private OrderFlowLoadGenerator orderFlow;
+    @Autowired
+    private TestRestTemplate       restTemplate;
 
     @Test
     void both_sides_settle_a_self_filled_order_with_the_same_steps() {
@@ -103,6 +109,14 @@ class OrderWorkflowsIT {
             assertThat(count("SELECT count(*) FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' AND status <> 'COMPLETED'")).isZero();
         });
         assertThat(count("SELECT count(*) FROM wf_instances WHERE status = 'FAILED'")).isZero();
+
+        // The console's Workflows page and the admin API behind it list the instances
+        var operator = restTemplate.withBasicAuth("operator@demo.local", "operator-demo-password");
+        var instances = operator.getForEntity("/api/essentials/admin/v1/workflows/instances", String.class);
+        assertThat(instances.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(instances.getBody()).contains("OrderLifecycle");
+        assertThat(operator.getForObject("/essentials/admin", String.class)).contains("data-view=\"workflows\"")
+                                                                            .contains("/essentials-admin/contrib/workflows/workflows.js");
     }
 
     private long count(String sql) {
