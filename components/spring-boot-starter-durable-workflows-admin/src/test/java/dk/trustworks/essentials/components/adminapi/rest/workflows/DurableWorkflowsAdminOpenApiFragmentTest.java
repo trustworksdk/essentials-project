@@ -124,6 +124,9 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             }
             var get  = method.getAnnotation(GetMapping.class);
             var post = method.getAnnotation(PostMapping.class);
+            if (get == null && post == null) {
+                continue;
+            }
             payloadOperations.add(get != null ? "GET " + get.value()[0] : "POST " + post.value()[0]);
         }
         assertThat(payloadOperations).hasSize(PAYLOAD_RESPONSES.size());
