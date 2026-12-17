@@ -50,7 +50,11 @@ class WorkflowsUiContractParityTest {
     private static final Pattern QUERY_PART   = Pattern.compile("\\$\\{(\\w+)}");
     private static final Set<String> HTTP_METHODS = Set.of("get", "put", "post", "delete", "patch", "head", "options");
     private static final Pattern IMPORTED     = Pattern.compile("const \\{([^}]+)} = window\\.EssentialsAdmin;");
-    private static final Pattern EXPORTED     = Pattern.compile("window\\.EssentialsAdmin = Object\\.freeze\\(\\{(.*?)}\\);", Pattern.DOTALL);
+    /** The opening of the object literal {@code admin.js} exports; its entries are read by {@link #exportedNames}. */
+    private static final Pattern EXPORTED     = Pattern.compile("window\\.EssentialsAdmin = Object\\.freeze\\(\\{");
+    private static final Pattern IDENTIFIER   = Pattern.compile("[A-Za-z_$][\\w$]*");
+    /** The name an object-literal entry starts with: shorthand {@code name}, {@code name: value} or method {@code name(...) {...}}. */
+    private static final Pattern ENTRY_NAME   = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*(?::|\\(|$)", Pattern.DOTALL);
     /** An element's tag and a data-wf-* attribute in its opening tag (no '<' or '>' in between). */
     private static final Pattern CLICK_HOOK   = Pattern.compile("<(\\w+)\\b[^<>]*?\\bdata-wf-([\\w-]+)");
 
@@ -174,13 +178,100 @@ class WorkflowsUiContractParityTest {
     void the_page_uses_only_names_the_console_exports_on_window_EssentialsAdmin() {
         var imported = IMPORTED.matcher(workflowsJs);
         assertThat(imported.find()).as("workflows.js destructures its helpers from window.EssentialsAdmin").isTrue();
-        var exported = EXPORTED.matcher(adminJs);
-        assertThat(exported.find()).as("admin.js exports window.EssentialsAdmin").isTrue();
-
-        var exportedNames = names(exported.group(1).replaceAll("/\\*\\*?.*?\\*/", "").replaceAll(":[^,]+", ""));
+        var exportedNames = exportedNames(adminJs);
         var importedNames = names(imported.group(1));
-        assertThat(importedNames).contains("registerView", "api", "esc");
+        assertThat(importedNames).as("names workflows.js destructures from window.EssentialsAdmin")
+                                 .allMatch(name -> IDENTIFIER.matcher(name).matches())
+                                 .contains("registerView", "api", "esc");
+        assertThat(exportedNames).contains("apiVersion", "registerView", "apiBasePath", "openDialog", "closeDialog");
         assertThat(exportedNames).as("names workflows.js takes from window.EssentialsAdmin").containsAll(importedNames);
+    }
+
+    /**
+     * The export names are read per top-level entry of the object literal, so an entry whose value holds a comma or a
+     * nested brace ({@code name: (a, b) => ...}, {@code name: fn({ x: 1 })}) neither adds a fragment nor ends the
+     * object early.
+     */
+    @Test
+    void export_names_are_read_from_each_top_level_entry() {
+        var script = """
+                window.EssentialsAdmin = Object.freeze({
+                    /** A doc comment, with a comma: and a colon. */
+                    apiVersion: 1,
+                    pair: (a, b) => ({ a, b }),
+                    call: fn(x, { y: 1 }),
+                    text: 'a, b: c',
+                    method(a, b) { return a; },
+                    api, esc, // trailing comment, with a comma
+                    last
+                });
+                window.Other = Object.freeze({ notExported });
+                """;
+        assertThat(exportedNames(script)).containsExactlyInAnyOrder("apiVersion", "pair", "call", "text", "method", "api", "esc", "last");
+    }
+
+    @Test
+    void an_export_entry_that_does_not_start_with_a_name_fails_loudly() {
+        var script = "window.EssentialsAdmin = Object.freeze({ api, ...rest });";
+        Assertions.assertThrows(AssertionError.class, () -> exportedNames(script));
+    }
+
+    /**
+     * The names of the {@code window.EssentialsAdmin = Object.freeze({...})} object literal in {@code script}: the leading
+     * identifier of each top-level entry ({@code name}, {@code name: value} or {@code name(...) {...}}). Commas and
+     * braces inside a value, a string or a comment do not split or end the literal; an entry that does not start with an
+     * identifier fails the test rather than being skipped.
+     */
+    private static Set<String> exportedNames(String script) {
+        var start = EXPORTED.matcher(script);
+        assertThat(start.find()).as("admin.js exports window.EssentialsAdmin").isTrue();
+        var names   = new TreeSet<String>();
+        var entry   = new StringBuilder();
+        var depth   = 0;
+        var i       = start.end();
+        for (; i < script.length(); i++) {
+            char c = script.charAt(i);
+            if (c == '/' && i + 1 < script.length() && (script.charAt(i + 1) == '*' || script.charAt(i + 1) == '/')) {
+                var end = script.charAt(i + 1) == '*' ? script.indexOf("*/", i + 2) + 1 : script.indexOf('\n', i);
+                assertThat(end).as("comment in window.EssentialsAdmin is closed").isPositive();
+                i = end;
+                entry.append(' ');
+                continue;
+            }
+            if (c == '\'' || c == '"' || c == '`') {
+                var end = i + 1;
+                while (end < script.length() && script.charAt(end) != c) {
+                    end += script.charAt(end) == '\\' ? 2 : 1;
+                }
+                entry.append(script, i, Math.min(end + 1, script.length()));
+                i = end;
+                continue;
+            }
+            if (depth == 0 && (c == ',' || c == '}')) {
+                addEntryName(names, entry.toString());
+                entry.setLength(0);
+                if (c == '}') {
+                    return names;
+                }
+                continue;
+            }
+            if (c == '(' || c == '[' || c == '{') {
+                depth++;
+            } else if (c == ')' || c == ']' || c == '}') {
+                depth--;
+            }
+            entry.append(c);
+        }
+        throw new AssertionError("the window.EssentialsAdmin object literal is not closed");
+    }
+
+    private static void addEntryName(Set<String> names, String entry) {
+        if (entry.isBlank()) {
+            return; // a trailing comma
+        }
+        var name = ENTRY_NAME.matcher(entry.strip());
+        assertThat(name.lookingAt()).as("window.EssentialsAdmin entry starts with a name: %s", entry.strip()).isTrue();
+        names.add(name.group(1));
     }
 
     @Test
