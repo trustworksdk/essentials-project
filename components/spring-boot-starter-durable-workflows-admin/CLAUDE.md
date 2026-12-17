@@ -54,7 +54,13 @@ schema of the same shape. `DurableWorkflowsAdminOpenApiFragmentTest` (Jackson 3 
 operation lists the reader or writer role plus `essentials_admin`, exactly the operations returning
 `ApiWorkflowInstanceDetail` or `ApiShadowResult` list `x-payload-roles`, path parameters are declared, query parameters
 and request bodies match the handler's `@RequestParam`s (name, required, default) and `@RequestBody`, `$ref`s resolve and
-each DTO schema has exactly its record's components. Change the controller, an `Api*` record and the fragment together.
+each DTO schema has exactly its record's components. Every schema also has the type of the Java type it describes: each
+DTO property its record component's (`int` as `integer`/`int32`, `long` as `int64`, `Instant` as `string`/`date-time`,
+a `List` as an `array` of its element's schema, a record as a `$ref`, `JsonNode` as no type), with a primitive component
+in `required`, a boxed one (`Integer`) nullable and not required, and no required property nullable; each operation's
+`200` response its handler's return type, its `requestBody` the `@RequestBody` parameter's, and each query and path
+parameter its `@RequestParam`'s or `@PathVariable`'s. Value constraints (`minimum`, `enum` apart from the status
+enums) are not derived from the controller. Change the controller, an `Api*` record and the fragment together.
 
 Tests: `DurableWorkflowsControllerTest` (mocked SPI: binding, JSON shapes, 400/401/404/409),
 `DurableWorkflowsRolesTest` (real `DefaultDurableWorkflowsApi` over a proxy engine: reader, writer, admin, no role,

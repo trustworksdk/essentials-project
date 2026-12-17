@@ -21,7 +21,10 @@ import org.junit.jupiter.api.*;
 import org.springframework.web.bind.annotation.*;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.*;
 
+import java.lang.reflect.*;
+import java.time.*;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -33,7 +36,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  * under {@code x-required-roles} (the extension the generated admin API contract uses), exactly the operations whose
  * response carries application payloads list the payload roles under {@code x-payload-roles}, every path parameter is
  * declared, every query parameter and request body matches the handler's {@code @RequestParam}s and {@code @RequestBody}
- * (name, required flag, default) and every schema reference resolves. Parsed with Jackson 3 only: swagger-core (Jackson 2) is banned here.
+ * (name, required flag, default) and every schema reference resolves. Every schema has the type of the Java type it
+ * describes: each DTO property its record component's (type, format, {@code $ref}, array items; a primitive component
+ * is required, a boxed one nullable and not required, a required one not nullable), each operation's {@code 200}
+ * response its handler's return type, its {@code requestBody} the {@code @RequestBody} parameter's, and each query and
+ * path parameter its {@code @RequestParam}'s or {@code @PathVariable}'s. Parsed with Jackson 3 only: swagger-core (Jackson 2) is banned here.
  */
 class DurableWorkflowsAdminOpenApiFragmentTest {
     private static final String  FRAGMENT       = "/META-INF/essentials/durable-workflows-admin-openapi.json";
@@ -44,6 +51,10 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
     /** The responses that carry application payloads, redacted without {@link #PAYLOADS} */
     private static final Set<Class<?>> PAYLOAD_RESPONSES = Set.of(ApiWorkflowInstanceDetail.class, ApiShadowResult.class);
     private static final String  ADMIN          = EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName();
+    /** Schema keywords about a value rather than its type, left out when a schema is compared with its Java type */
+    private static final Set<String> VALUE_KEYWORDS = Set.of("description", "nullable", "enum", "minimum", "maximum", "default", "required");
+    /** Wrapper types: a record component of one of these exists to be null, so its property is nullable and not required */
+    private static final Set<Class<?>> BOXED = Set.of(Integer.class, Long.class, Boolean.class, Short.class, Byte.class, Double.class, Float.class, Character.class);
 
     private static JsonNode fragment;
 
@@ -253,10 +264,152 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             var type = name.startsWith("Api") ? Class.forName(DurableWorkflowsRoles.class.getPackageName() + "." + name) : Class.forName(getClass().getPackageName() + "." + name);
             assertThat(type.isRecord()).as(name).isTrue();
             var components = Arrays.stream(type.getRecordComponents()).map(java.lang.reflect.RecordComponent::getName).toList();
+            var schema = schemas.get(name);
+            assertThat(schema.has("properties")).as(name + " has properties").isTrue();
             var properties = new ArrayList<String>();
-            schemas.get(name).get("properties").propertyNames().forEach(properties::add);
+            schema.get("properties").propertyNames().forEach(properties::add);
             assertThat(properties).as(name).containsExactlyInAnyOrderElementsOf(components);
+
+            var required = new TreeSet<String>();
+            schema.path("required").forEach(r -> required.add(r.asString()));
+            assertThat(required).as(name + " required lists only its properties").isSubsetOf(components);
+            for (var component : type.getRecordComponents()) {
+                var where    = name + "." + component.getName();
+                var property = schema.get("properties").get(component.getName());
+                assertThat(typeOf(property)).as(where + " schema").isEqualTo(expectedSchema(component.getGenericType(), where));
+                var nullable = property.path("nullable").asBoolean(false);
+                if (component.getType().isPrimitive()) {
+                    assertThat(required).as(where + " is primitive, so required").contains(component.getName());
+                }
+                if (BOXED.contains(component.getType())) {
+                    assertThat(required).as(where + " is boxed, so not required").doesNotContain(component.getName());
+                    assertThat(nullable).as(where + " is boxed, so nullable").isTrue();
+                }
+                if (required.contains(component.getName())) {
+                    assertThat(nullable).as(where + " is required, so not nullable").isFalse();
+                }
+            }
         }
+    }
+
+    /**
+     * Every handler's {@code 200} response schema is its return type's schema, its {@code requestBody} schema is its
+     * {@code @RequestBody} parameter's, and every {@code @RequestParam} and {@code @PathVariable} has the schema of its
+     * Java type (the same mapping as the DTO properties: {@code int} to {@code integer}/{@code int32}, a {@code List}
+     * of records to an array of {@code $ref}s and so on).
+     */
+    @Test
+    void every_operation_schema_matches_the_controller_signature() {
+        var fragmentOperations = fragmentOperations();
+        for (var method : DurableWorkflowsController.class.getDeclaredMethods()) {
+            var get  = method.getAnnotation(GetMapping.class);
+            var post = method.getAnnotation(PostMapping.class);
+            if (get == null && post == null) {
+                continue;
+            }
+            var key       = get != null ? "GET " + get.value()[0] : "POST " + post.value()[0];
+            var operation = fragmentOperations.get(key);
+            assertThat(operation).as(key).isNotNull();
+
+            assertThat(typeOf(operation.path("responses").path("200").path("content").path("application/json").path("schema")))
+                    .as(key + " 200 schema").isEqualTo(expectedSchema(method.getGenericReturnType(), key + " return type"));
+            for (var parameter : method.getParameters()) {
+                var expected     = expectedSchema(parameter.getParameterizedType(), key + " parameter " + parameter.getName());
+                var requestParam = parameter.getAnnotation(RequestParam.class);
+                var pathVariable = parameter.getAnnotation(PathVariable.class);
+                if (parameter.getAnnotation(RequestBody.class) != null) {
+                    assertThat(typeOf(operation.path("requestBody").path("content").path("application/json").path("schema")))
+                            .as(key + " requestBody schema").isEqualTo(expected);
+                } else if (requestParam != null) {
+                    var name = declaredName(parameter, requestParam.name(), requestParam.value());
+                    assertThat(typeOf(fragmentParameter(operation, "query", name, key))).as(key + " query parameter " + name).isEqualTo(expected);
+                } else if (pathVariable != null) {
+                    var name = declaredName(parameter, pathVariable.name(), pathVariable.value());
+                    assertThat(typeOf(fragmentParameter(operation, "path", name, key))).as(key + " path parameter " + name).isEqualTo(expected);
+                }
+            }
+        }
+    }
+
+    /** A Spring binding annotation's {@code name}, else its {@code value}, else the compiled-in parameter name. */
+    private static String declaredName(java.lang.reflect.Parameter parameter, String name, String value) {
+        if (!name.isEmpty()) {
+            return name;
+        }
+        if (!value.isEmpty()) {
+            return value;
+        }
+        assertThat(parameter.isNamePresent()).as(parameter + " name compiled in (-parameters)").isTrue();
+        return parameter.getName();
+    }
+
+    /** The schema of the operation's parameter {@code name} declared {@code in} query or path. */
+    private static JsonNode fragmentParameter(JsonNode operation, String in, String name, String key) {
+        var found = new ArrayList<JsonNode>();
+        operation.path("parameters").forEach(p -> {
+            if (in.equals(p.path("in").asString(null)) && name.equals(p.path("name").asString(null))) {
+                found.add(p.get("schema"));
+            }
+        });
+        assertThat(found).as(key + " " + in + " parameter " + name).hasSize(1);
+        return found.getFirst();
+    }
+
+    /**
+     * The schema a value of the Java {@code type} is written as by the admin API's mapper, keywords that describe
+     * its values rather than its type ({@link #VALUE_KEYWORDS}) left out: {@code int}/{@code Integer} as
+     * {@code integer}/{@code int32}, {@code long}/{@code Long} as {@code integer}/{@code int64}, {@code boolean} as
+     * {@code boolean}, {@code String}, an enum and a {@code Duration} (ISO-8601) as {@code string}, an {@code Instant}
+     * as {@code string}/{@code date-time}, a collection as an {@code array} of its element's schema, a {@code Map} as
+     * an {@code object} whose {@code additionalProperties} is its value's schema, a record as a {@code $ref} to the
+     * schema of its simple name, and a {@code JsonNode} (any JSON value) as an empty schema.
+     */
+    private static ObjectNode expectedSchema(Type type, String where) {
+        var schema = JsonNodeFactory.instance.objectNode();
+        if (type instanceof ParameterizedType parameterized && parameterized.getRawType() instanceof Class<?> raw) {
+            if (Collection.class.isAssignableFrom(raw)) {
+                schema.put("type", "array");
+                schema.set("items", expectedSchema(parameterized.getActualTypeArguments()[0], where));
+                return schema;
+            }
+            if (Map.class.isAssignableFrom(raw)) {
+                schema.put("type", "object");
+                schema.set("additionalProperties", expectedSchema(parameterized.getActualTypeArguments()[1], where));
+                return schema;
+            }
+        }
+        assertThat(type).as(where + ": no schema mapping for " + type).isInstanceOf(Class.class);
+        var c = (Class<?>) type;
+        if (c == int.class || c == Integer.class) {
+            schema.put("type", "integer");
+            schema.put("format", "int32");
+        } else if (c == long.class || c == Long.class) {
+            schema.put("type", "integer");
+            schema.put("format", "int64");
+        } else if (c == boolean.class || c == Boolean.class) {
+            schema.put("type", "boolean");
+        } else if (c == String.class || c.isEnum() || c == Duration.class) {
+            schema.put("type", "string");
+        } else if (c == Instant.class) {
+            schema.put("type", "string");
+            schema.put("format", "date-time");
+        } else if (c.isRecord()) {
+            schema.put("$ref", "#/components/schemas/" + c.getSimpleName());
+        } else {
+            assertThat(JsonNode.class.isAssignableFrom(c)).as(where + ": no schema mapping for " + c.getName()).isTrue();
+        }
+        return schema;
+    }
+
+    /** {@code schema} without its {@link #VALUE_KEYWORDS}, at every level, for comparing with {@link #expectedSchema}. */
+    private static ObjectNode typeOf(JsonNode schema) {
+        var type = JsonNodeFactory.instance.objectNode();
+        schema.properties().forEach(e -> {
+            if (!VALUE_KEYWORDS.contains(e.getKey())) {
+                type.set(e.getKey(), e.getValue().isObject() ? typeOf(e.getValue()) : e.getValue());
+            }
+        });
+        return type;
     }
 
     @Test
