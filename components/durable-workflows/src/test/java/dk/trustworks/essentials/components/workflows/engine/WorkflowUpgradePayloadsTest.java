@@ -188,7 +188,7 @@ class WorkflowUpgradePayloadsTest {
         var result = loop.upgrade(VERSION_2, upgrade(VERSION_1, VERSION_2, CONVERSION), ID, T0.plusSeconds(2), stored);
 
         var upgraded = (WorkflowUpgraded) result.appended().getFirst();
-        assertThat(upgraded.payloads()).containsExactly(new ConvertedPayload(1, ConvertedPayload.Field.REQUEST, new ReserveV2("sku-1", 1)),
+        assertThat(upgraded.payloads()).containsExactly(new ConvertedPayload(1, ConvertedPayload.Field.REQUEST, new ReserveV2("sku-1", 1), ReserveV2.class.getName()),
                                                         new ConvertedPayload(2, ConvertedPayload.Field.RESULT, new ReservedV2("r-1", null)));
         // the stored records are never rewritten
         assertThat(history().subList(0, stored.size())).isEqualTo(stored);
@@ -196,6 +196,9 @@ class WorkflowUpgradePayloadsTest {
         // ...but read through the recorded values
         var mapped = UpgradedHistory.map(history());
         assertThat(((ActivityScheduled) mapped.get(1)).request()).isEqualTo(new ReserveV2("sku-1", 1));
+        // a worker runs the step with the activity that handles the converted request, not the one it was scheduled with
+        assertThat(((ActivityScheduled) history().get(1)).activityType()).isEqualTo(ReserveV1.class.getName());
+        assertThat(((ActivityScheduled) mapped.get(1)).activityType()).isEqualTo(ReserveV2.class.getName());
         assertThat(((HistoryEvent.ActivityCompleted) mapped.get(2)).result()).isEqualTo(new ReservedV2("r-1", null));
         assertThat(HistoryView.of(history()).scheduled(RESERVE)).hasValueSatisfying(s -> assertThat(s.request()).isEqualTo(new ReserveV2("sku-1", 1)));
     }

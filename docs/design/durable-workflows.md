@@ -697,6 +697,9 @@ public final class OrderFulfilmentV1ToV2 implements WorkflowUpgrade {
   An exception in a conversion refuses the upgrade, naming the step and the type, and nothing is appended.
 - **A pending step runs with its converted request.** A step scheduled but not started when the upgrade runs is
   carried over, and its worker executes the converted request, not the stored one. Retries of that step do the same.
+  A converted request may belong to another activity, so the upgrade resolves the activity type of every converted
+  request, as scheduling does, and records it next to the value (`ConvertedPayload.activityType`); the worker runs
+  that activity. A converted request that no registered activity handles refuses the upgrade.
   Queue messages carry ids only (`RunActivity`, `FireTimer`), so in-flight messages need no conversion.
 - **Size.** Each converted value is checked against `maxPayloadBytes`. A value above it refuses the upgrade in the
   first cut; recording it by reference is left for later.
@@ -1145,7 +1148,7 @@ Design in *Versioning* point 3b.
 | G143 | Converted on every read, or once? | Once, inside the upgrade transition. The converted values are recorded in `WorkflowUpgraded`, and the history is read through them, as it is read through the recorded step id map. Converting on every read was rejected: the upgrade class would have to stay registered for as long as any history that crossed it exists, completed instances included, and editing the conversion would silently change how old histories read |
 | G144 | What may a conversion do? | Nothing but compute: no I/O, the same output for the same input. It runs before the replay check, which checks the new version against the converted history. An exception refuses the upgrade and appends nothing |
 | G145 | Fetching data the old version never held | A step of the new version (an activity), never part of the conversion. It is placed either at the next fact after the upgrade, which needs no engine change, or right after the upgrade through the new `Fact.Upgraded(from, to)`, which the upgrade transition delivers once the history has been checked. Its effects are appended in the same transition |
-| G146 | A step that is pending at the upgrade | Carried over as today. Its worker executes the converted request, and so do its retries. Queue messages carry ids only, so they need no conversion |
+| G146 | A step that is pending at the upgrade | Carried over as today. Its worker executes the converted request, and so do its retries, with the activity that handles the converted request: its type is resolved at the upgrade and recorded in `ConvertedPayload.activityType`. Queue messages carry ids only, so they need no conversion |
 | G147 | A converted value above `maxPayloadBytes` | Refuses the upgrade in the first cut. Recording it by reference is left for later |
 | G148 | Can the old version's payload classes be deleted? | Not by this work. The original records are still deserialised, so the classes stay on the class path. Only the upgrade class itself can be deleted once it has run |
 

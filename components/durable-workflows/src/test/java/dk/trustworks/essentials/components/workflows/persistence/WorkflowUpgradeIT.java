@@ -321,6 +321,62 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
 
     // ------------------------------------------------------------------------------------------------ helpers
 
+    // ------------------------------------------------------------------- upgrading data (design point 3b, G142-G150)
+
+    @Test
+    void a_converted_result_is_persisted_and_the_newer_version_fetches_the_missing_data_on_fact_upgraded() {
+        var name = ConvertingUpgradeFlow.NAME;
+        var workflows = startWorkflows(ConvertingUpgradeFlow.registry());
+        var id = newId();
+        workflows.start(ConvertingUpgradeFlow.V1.type(), id, new ConvertingUpgradeFlow.Order(id.toString()));
+        Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> history(name, id).stream().anyMatch(ActivityCompleted.class::isInstance));
+
+        assertThat(workflows.upgrade(name, id, 2)).isEqualTo(ConvertingUpgradeFlow.V2.type());
+
+        // the lookup version 2 scheduled on Fact.Upgraded is queued after the upgrade and runs under its own id
+        Awaitility.await().atMost(Duration.ofSeconds(20))
+                  .until(() -> history(name, id).stream().anyMatch(e -> e instanceof ActivityCompleted c && c.step().is("lookup-warehouse")));
+        workflows.signal(name, id, new ConvertingUpgradeFlow.Go("test"));
+        awaitStatus(name, id, WorkflowInstanceStatus.COMPLETED);
+
+        assertThat(HistoryView.of(history(name, id)).result()).contains("shipped:wh-looked-up");
+        assertThat(effects(id)).containsExactly("lookup-warehouse", "reserve", "ship");
+        assertThat(effectDetail(id, "reserve")).isEqualTo("v1");
+        assertThat(effectDetail(id, "lookup-warehouse")).isEqualTo("r:" + id);
+        assertThat(deadLetters(name)).isZero();
+        // read back from the event log: the stored result is version 1's, the recorded conversion version 2's
+        var stored = history(name, id);
+        assertThat(stored).filteredOn(e -> e instanceof ActivityCompleted c && c.step().is("reserve")).singleElement()
+                          .satisfies(e -> assertThat(((ActivityCompleted) e).result()).isEqualTo(new ConvertingUpgradeFlow.ReservedV1("r:" + id)));
+        assertThat(stored).filteredOn(WorkflowUpgraded.class::isInstance).singleElement()
+                          .satisfies(e -> assertThat(((WorkflowUpgraded) e).payloads())
+                                  .extracting(p -> p.value())
+                                  .containsExactly(new ConvertingUpgradeFlow.ReserveV2(id.toString(), 1), new ConvertingUpgradeFlow.ReservedV2("r:" + id, null)));
+        assertThat(indexOf(stored, UpgradeAnnounced.class)).isEqualTo(indexOf(stored, WorkflowUpgraded.class) + 1);
+    }
+
+    @Test
+    void a_step_pending_at_the_upgrade_runs_its_converted_request_with_the_activity_that_handles_it() {
+        var name = ConvertingUpgradeFlow.NAME;
+        var workflows = startWorkflows(ConvertingUpgradeFlow.registry());
+        var id = newId();
+        // the RunActivity of the reserve step is queued before the upgrade, while it still asks for a ReserveV1
+        unitOfWorkFactory.usingUnitOfWork(uow -> {
+            workflows.start(ConvertingUpgradeFlow.V1.type(), id, new ConvertingUpgradeFlow.Order(id.toString()));
+            workflows.upgrade(name, id, 2);
+        });
+
+        Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> history(name, id).stream().anyMatch(ActivityCompleted.class::isInstance));
+        workflows.signal(name, id, new ConvertingUpgradeFlow.Go("test"));
+        awaitStatus(name, id, WorkflowInstanceStatus.COMPLETED);
+
+        // run by version 2's activity with the converted request; nothing to look up, the reservation came from version 2
+        assertThat(effectDetail(id, "reserve")).isEqualTo("v2:1");
+        assertThat(effects(id)).containsExactly("reserve", "ship");
+        assertThat(HistoryView.of(history(name, id)).result()).contains("shipped:wh-reserved");
+        assertThat(deadLetters(name)).isZero();
+    }
+
     private void awaitHistory(WorkflowId id, Class<? extends HistoryEvent> type) {
         Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> history(NAME, id).stream().anyMatch(type::isInstance));
     }

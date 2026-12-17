@@ -460,7 +460,14 @@ public final class TransitionLoop {
         } catch (WorkflowLimitExceededException e) {
             throw new WorkflowUpgradeRefusedException(where + e.getMessage(), false);
         }
-        converted.add(new ConvertedPayload(order, field, result));
+        String activityType = null;
+        if (field == ConvertedPayload.Field.REQUEST) {
+            // a worker runs the step with the activity of the converted request, resolved as scheduling resolves it
+            activityType = activityTypes.activityTypeFor(result.getClass())
+                                        .orElseThrow(() -> new WorkflowUpgradeRefusedException(where + "the converted " + what + " is a " + result.getClass().getName() +
+                                                                                                ", which no registered activity handles", false));
+        }
+        converted.add(new ConvertedPayload(order, field, result, activityType));
     }
 
     /**

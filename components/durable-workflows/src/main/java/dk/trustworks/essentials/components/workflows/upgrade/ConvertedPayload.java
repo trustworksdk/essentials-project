@@ -16,7 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.upgrade;
 
-import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.*;
 
 import static dk.trustworks.essentials.shared.FailFast.*;
 
@@ -28,16 +28,30 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * Persisted inside {@code WorkflowUpgraded} (stable name {@code wf.WorkflowUpgraded}); {@code value} is wrapped in its
  * class name, as every application object in the history is (G28).
  *
- * @param order the position in the stored history of the entry whose payload is replaced
- * @param field which payload of that entry is replaced
- * @param value the converted value
+ * @param order        the position in the stored history of the entry whose payload is replaced
+ * @param field        which payload of that entry is replaced
+ * @param value        the converted value
+ * @param activityType for a {@link Field#REQUEST} only: the activity type that handles the converted request, which a
+ *                     worker runs the step with; it replaces the type the step was scheduled with, as a converted
+ *                     request may belong to another activity. Null, and not written, for every other field
  */
 public record ConvertedPayload(int order, Field field,
-                               @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object value) {
+                               @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object value,
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String activityType) {
     public ConvertedPayload {
         requireTrue(order >= 0, "order must be at least 0");
         requireNonNull(field, "No field provided");
         requireNonNull(value, "No value provided");
+        if (field == Field.REQUEST) {
+            requireNonNull(activityType, "A converted request needs the activity type that handles it");
+        } else {
+            requireTrue(activityType == null, "Only a converted request has an activity type");
+        }
+    }
+
+    /** A converted input, result or signal, which has no activity type */
+    public ConvertedPayload(int order, Field field, Object value) {
+        this(order, field, value, null);
     }
 
     /**
