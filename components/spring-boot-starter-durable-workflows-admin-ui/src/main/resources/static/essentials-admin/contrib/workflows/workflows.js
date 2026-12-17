@@ -165,7 +165,7 @@
             detail = await api(`/workflows/instances/${enc(type)}/${enc(workflowId)}`);
         } catch (err) {
             /* card() escapes its title */
-            return card(`Instance ${workflowId}`, `${close}${flash}${errorState(err, READER)}`);
+            return DETAIL_ANCHOR + card(`Instance ${workflowId}`, `${close}${flash}${errorState(err, READER)}`);
         }
         const i = detail.instance;
         const ended = ENDED.has(i.status);
@@ -212,7 +212,7 @@
             <td class="num">${e.attempt == null ? nil() : num(e.attempt)}</td>
             <td>${e.summary ? esc(e.summary) : nil()}${payload(e)}</td></tr>`);
 
-        return card(`Instance ${i.workflowId}`, `${close}${flash}${actions}${summary}`, 'GET /workflows/instances/{type}/{workflowId}')
+        return DETAIL_ANCHOR + card(`Instance ${i.workflowId}`, `${close}${flash}${actions}${summary}`, 'GET /workflows/instances/{type}/{workflowId}')
             + flowCard(detail)
             + card('Steps and attempts',
                    table([{ label: 'Step' }, { label: 'Activity' }, { label: 'State' }, { label: 'Scheduled' }, { label: 'Attempts', num: true }],
@@ -511,6 +511,9 @@
         wf.offset = 0;
     }
 
+    /* Where the instance detail starts, so opening an instance can scroll to it */
+    const DETAIL_ANCHOR = '<div class="wf-detail-anchor" aria-hidden="true"></div>';
+
     const bound = new WeakSet();
 
     function bind(host) {
@@ -549,8 +552,12 @@
                 wf.selected = same ? null : picked;
                 wf.flash = null;
                 /* The re-render replaces the button: give focus back to this instance's, so the keyboard keeps its place. */
-                return Promise.resolve(refresh()).then(() => [...host.querySelectorAll('[data-wf-select]')]
-                    .find((b) => b.dataset.type === picked.type && b.dataset.id === picked.workflowId)?.focus());
+                return Promise.resolve(refresh()).then(() => {
+                    [...host.querySelectorAll('[data-wf-select]')]
+                        .find((b) => b.dataset.type === picked.type && b.dataset.id === picked.workflowId)?.focus({ preventScroll: true });
+                    /* The detail renders below the list, out of sight under a full page: bring it into view on opening. */
+                    if (!same) host.querySelector('.wf-detail-anchor')?.scrollIntoView({ block: 'start' });
+                });
             }
             const action = e.target.closest('[data-wf-action]');
             if (action && !action.disabled && canWrite()) {
