@@ -190,9 +190,10 @@
              <span class="mono">${esc(i.lastError)}</span></div></div>` : ''}`;
 
         const stepRows = detail.steps.flatMap((s) => {
-            const current = s.step === i.currentStep;
+            const current = s.step === i.currentStep && s.state !== 'DROPPED';
             const head = `<tr class="${current ? 'wf-current' : ''}">
-                <td class="mono">${esc(s.step)}${current ? ' <span class="chip">current</span>' : ''}</td>
+                <td class="mono">${esc(s.step)}${current ? ' <span class="chip">current</span>' : ''}${s.scheduledAs
+                    ? `<br><span class="wf-flow-sub">scheduled as ${esc(s.scheduledAs)}</span>` : ''}</td>
                 <td class="mono">${s.activityType ? esc(s.activityType) : nil()}</td><td>${esc(s.state)}</td>
                 <td>${ts(s.scheduledAt)}</td><td class="num">${num(s.attempts.length)}</td></tr>`;
             const attempts = s.attempts.map((a) => `<tr class="wf-attempt">
@@ -212,12 +213,124 @@
             <td>${e.summary ? esc(e.summary) : nil()}${payload(e)}</td></tr>`);
 
         return card(`Instance ${i.workflowId}`, `${close}${flash}${actions}${summary}`, 'GET /workflows/instances/{type}/{workflowId}')
+            + flowCard(detail)
             + card('Steps and attempts',
                    table([{ label: 'Step' }, { label: 'Activity' }, { label: 'State' }, { label: 'Scheduled' }, { label: 'Attempts', num: true }],
                          stepRows, { empty: 'No steps scheduled' }), null, true)
             + card('Timeline · facts, effects and engine records',
                    table([{ label: '#', num: true }, { label: 'At' }, { label: 'Kind' }, { label: 'Record' }, { label: 'Step' },
                           { label: 'Attempt', num: true }, { label: 'Summary' }], timelineRows, { empty: 'No history' }), null, true);
+    }
+
+    /* ── Flow ─────────────────────────────────────────────────────────────────────────────────
+       The instance's path, drawn from its history (the timeline and steps the detail call already returned): one
+       column per transition, left to right. A column's head is the fact that triggered it; below it is what that
+       transition decided (steps with their state now, timers, the end). An engine record that changes the course of
+       the instance (an upgrade, a divergence, a resume, a termination, an engine failure) gets a column of its own.
+       Attempts and ignored facts stay in the tables below. A definition is code, so this is the path taken, never
+       the branches not taken. */
+    const FLOW_MARKERS = { WorkflowUpgraded: 'upgraded', WorkflowDiverged: 'diverged', WorkflowResumed: 'resumed',
+                           WorkflowTerminated: 'terminated', WorkflowFailed: 'failed' };
+    const FLOW_MAX_COLUMNS = 60;
+
+    function flowColumns(timeline) {
+        const columns = [];
+        let column = null;
+        for (const e of timeline) {
+            if (e.kind === 'FACT') {
+                column = { head: e, marker: null, items: [] };
+                columns.push(column);
+            } else if (e.kind === 'EFFECT') {
+                if (!column) {
+                    column = { head: null, marker: null, items: [] };
+                    columns.push(column);
+                }
+                column.items.push(e);
+            } else if (FLOW_MARKERS[e.event]) {
+                /* effects after it (a diverged instance's re-decided ones) belong to it */
+                column = { head: e, marker: FLOW_MARKERS[e.event], items: [] };
+                columns.push(column);
+            }
+        }
+        return columns;
+    }
+
+    const shortType = (name) => (name ? String(name).replace(/^.*[.$]/, '') : '');
+
+    function flowHead(column) {
+        const e = column.head;
+        if (!e) {
+            return { label: 'Before the first fact', sub: '' };
+        }
+        if (column.marker) {
+            return { label: column.marker.charAt(0).toUpperCase() + column.marker.slice(1), sub: e.summary ?? '' };
+        }
+        switch (e.event) {
+            case 'WorkflowStarted': return { label: 'Started', sub: shortType(e.payloadType) };
+            case 'ActivityCompleted': return { label: `✓ ${e.step}`, sub: 'step completed' };
+            case 'ActivityFailed': return { label: `✗ ${e.step}`, sub: 'step failed' };
+            case 'TimerFired': return { label: `Timer ${e.step}`, sub: 'timer fired' };
+            case 'SignalReceived': return { label: '✉ Signal', sub: shortType(e.payloadType) };
+            case 'CancelRequested': return { label: 'Cancel requested', sub: e.summary ?? '' };
+            case 'UpgradeAnnounced': return { label: 'Fact.Upgraded', sub: e.summary ?? '' };
+            default: return { label: e.event, sub: e.summary ?? '' };
+        }
+    }
+
+    function flowItem(e, steps, currentStep) {
+        switch (e.event) {
+            case 'ActivityScheduled': {
+                const step = steps(e);
+                const state = step?.state ?? 'OPEN';
+                const attempts = step?.attempts.length ?? 0;
+                const current = !!step && step.step === currentStep && state !== 'DROPPED';
+                return `<div class="wf-flow-box wf-flow-state-${esc(state.toLowerCase())}${current ? ' wf-flow-current' : ''}">
+                    <span class="mono">${esc(step?.step ?? e.step)}${current ? ' <span class="chip">current</span>' : ''}</span>
+                    ${step?.scheduledAs ? `<span class="wf-flow-sub">scheduled as <span class="mono">${esc(step.scheduledAs)}</span></span>` : ''}
+                    ${step?.activityType ? `<span class="wf-flow-sub mono">${esc(step.activityType)}</span>` : ''}
+                    <span class="wf-flow-sub">${esc(state)} · ${num(attempts)} attempt${attempts === 1 ? '' : 's'}</span></div>`;
+            }
+            case 'TimerStarted':
+            case 'TimerCancelled':
+                return `<div class="wf-flow-box wf-flow-timer${e.event === 'TimerCancelled' ? ' wf-flow-cancelled' : ''}">
+                    <span>timer <span class="mono">${esc(e.step ?? '')}</span></span><span class="wf-flow-sub">${esc(e.summary ?? '')}</span></div>`;
+            case 'WorkflowCompleted':
+                return `<div class="wf-flow-box wf-flow-end wf-flow-state-completed"><strong>Completed</strong></div>`;
+            case 'WorkflowFailed':
+                return `<div class="wf-flow-box wf-flow-end wf-flow-state-failed"><strong>Failed</strong><span class="wf-flow-sub">${esc(e.summary ?? '')}</span></div>`;
+            default:
+                return `<div class="wf-flow-box wf-flow-end"><strong>${esc(e.event)}</strong><span class="wf-flow-sub">${esc(e.summary ?? '')}</span></div>`;
+        }
+    }
+
+    /* The step a scheduling entry belongs to. The timeline keeps records as stored, so the entry carries the id the
+       step was scheduled under (scheduledAs after an upgrade renamed it); the time tells a dropped step from a later
+       step that reuses its id. */
+    const stepFinder = (all) => (e) => {
+        const as = (s) => s.scheduledAs ?? s.step;
+        return all.find((s) => as(s) === e.step && s.scheduledAt === e.at) ?? all.find((s) => as(s) === e.step);
+    };
+
+    function flowCard(detail) {
+        const steps = stepFinder(detail.steps);
+        const all = flowColumns(detail.timeline);
+        const columns = all.slice(-FLOW_MAX_COLUMNS);
+        const hidden = all.length - columns.length;
+        const cols = columns.map((column) => {
+            const head = flowHead(column);
+            const items = column.items.length
+                ? column.items.map((e) => flowItem(e, steps, detail.instance.currentStep)).join('')
+                : '<div class="wf-flow-none nil">nothing new</div>';
+            return `<li class="wf-flow-col">
+                <div class="wf-flow-head${column.marker ? ` wf-flow-marker wf-flow-${esc(column.marker)}` : ''}">
+                  <strong>${esc(head.label)}</strong>
+                  ${head.sub ? `<span class="wf-flow-sub">${esc(head.sub)}</span>` : ''}
+                  <span class="wf-flow-sub">${column.head ? ts(column.head.at) : ''}</span></div>
+                <div class="wf-flow-items">${items}</div></li>`;
+        }).join('');
+        const note = hidden > 0 ? `<div class="nil wf-flow-note">${num(hidden)} earlier transition${hidden === 1 ? '' : 's'} not drawn; the timeline below has every one</div>` : '';
+        return card('Flow · the path this instance took',
+                    `${note}<div class="wf-flow-scroll"><ol class="wf-flow" aria-label="Transitions of the instance, oldest first">${cols}</ol></div>`);
     }
 
     /* A payload shows only when the API returned one: null means none, or one withheld from this caller. */

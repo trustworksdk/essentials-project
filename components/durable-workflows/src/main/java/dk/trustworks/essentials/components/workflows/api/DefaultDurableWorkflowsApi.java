@@ -420,15 +420,40 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                                     payload == null ? null : WorkflowJson.toTree(payload));
     }
 
+    /**
+     * The steps of a history as stored. A {@code WorkflowUpgraded} moves each step to the id its step id map gives it,
+     * so the attempts and the result recorded under the new id find it, and marks a step the map drops as
+     * {@code DROPPED} (kept, under its old id, after the steps still in play).
+     */
     static List<ApiWorkflowStep> steps(List<HistoryEvent> history) {
-        record Step(String step, String activityType, String requestType, java.time.Instant scheduledAt, List<ApiStepAttempt> attempts, String[] state) {
+        record Step(String step, String scheduledAs, String activityType, String requestType, java.time.Instant scheduledAt, List<ApiStepAttempt> attempts,
+                    String[] state) {
         }
         var steps = new LinkedHashMap<String, Step>();
+        var dropped = new ArrayList<Step>();
         for (var event : history) {
             switch (event) {
-                case ActivityScheduled e -> steps.put(e.step().toString(), new Step(e.step().toString(), e.activityType(),
+                case ActivityScheduled e -> steps.put(e.step().toString(), new Step(e.step().toString(), null, e.activityType(),
                                                                                     e.request() == null ? null : e.request().getClass().getName(), e.at(),
                                                                                     new ArrayList<>(), new String[]{"OPEN"}));
+                case WorkflowUpgraded e -> {
+                    var moved = new LinkedHashMap<String, Step>();
+                    for (var s : steps.values()) {
+                        var mapped = e.stepIds().map(StepId.of(s.step()));
+                        if (mapped.isEmpty()) {
+                            if ("OPEN".equals(s.state()[0])) {
+                                s.state()[0] = "DROPPED";
+                            }
+                            dropped.add(s);
+                        } else {
+                            var id = mapped.get().toString();
+                            moved.put(id, id.equals(s.step()) ? s
+                                                              : new Step(id, s.scheduledAs() != null ? s.scheduledAs() : s.step(), s.activityType(), s.requestType(),
+                                                                         s.scheduledAt(), s.attempts(), s.state()));
+                        }
+                    }
+                    steps = moved;
+                }
                 case ActivityStarted e -> Optional.ofNullable(steps.get(e.step().toString()))
                                                   .ifPresent(s -> attempt(s.attempts(), e.attempt(), new ApiStepAttempt(e.attempt(), e.at(), e.worker(), null, null, null)));
                 case ActivityAttemptFailed e -> Optional.ofNullable(steps.get(e.step().toString())).ifPresent(s -> {
@@ -442,7 +467,10 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                 }
             }
         }
-        return steps.values().stream().map(s -> new ApiWorkflowStep(s.step(), s.activityType(), s.requestType(), s.state()[0], s.scheduledAt(), List.copyOf(s.attempts()))).toList();
+        return java.util.stream.Stream.concat(steps.values().stream(), dropped.stream())
+                                      .map(s -> new ApiWorkflowStep(s.step(), s.activityType(), s.requestType(), s.state()[0], s.scheduledAt(), List.copyOf(s.attempts()),
+                                                                    s.scheduledAs()))
+                                      .toList();
     }
 
     private static ApiStepAttempt find(List<ApiStepAttempt> attempts, int attempt) {

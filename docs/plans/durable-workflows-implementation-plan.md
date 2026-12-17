@@ -42,6 +42,7 @@ then the engine, the performance gate last) and fixes the ordering problems foun
 | 10 | Spring Boot starter, `LLM/` docs, traps, plugin support | yes | E1 runs under the starter |
 | 11 | Performance gate | yes | **E2 meets the performance gate** |
 | - | E3 (webshop) | yes | The webshop order flow as a workflow beside the event processors, switched by `webshop-demo.order-flow`; both pass the same ITs; comparison: `docs/design/durable-workflows-e3-webshop-comparison.md` (decision P1) |
+| - | Review feedback (2026-12-17): upgrading data, the instance Flow diagram | yes | Done; see *Review feedback* below |
 
 Phases 1 and 2 are pure Java and can be reviewed together. From phase 3 on, each phase depends on the one before.
 
@@ -630,6 +631,23 @@ fold the admin modules into the published ones (the steps under phase 9), write 
 ESS trap entries, the plugin's references and version, and the release notes, and remove `skipPublishing` (phase 10,
 "Deferred to the release"). The branches `design/durable-workflows` and `feature/phase11-round-trips` are not pushed;
 the maintainer pushes them. After the push the worktree `.claude/worktrees/phase11-round-trips` can be removed.
+
+## Review feedback (2026-12-17)
+
+Two points from a review, each built on the branch with its tests. Design: `docs/design/durable-workflows.md`,
+*Versioning* point 3b (G142-G150) and *Settled for a visual representation* (G151).
+
+- **Upgrading data.** `WorkflowUpgrade.payloads()` converts the input, requests, results and signals once, inside the
+  upgrade transition, and records the changed values (and a converted request's activity type) in `WorkflowUpgraded`.
+  Every upgrade appends `UpgradeAnnounced` (`Fact.Upgraded`), where the newer version schedules a step that fetches
+  data the older one never held. `ShadowRun.upgrade(...)` previews an upgrade. Fixed on the way: the queue position of
+  messages queued after `WorkflowUpgraded` (G150). Tests: `WorkflowUpgradePayloadsTest`; `WorkflowUpgradeIT` on
+  `ConvertingUpgradeFlow`.
+- **A visual representation.** A definition is code (D5), so it cannot be read as JSON; the admin page draws an
+  instance's own path from its history (the *Flow* card, no API change). Fixed on the way: the instance detail's steps
+  now follow an upgrade's step id map (`ApiWorkflowStep.scheduledAs`, state `DROPPED`); a renamed step used to lose its
+  later attempts and stay `OPEN`. Tests: `DefaultDurableWorkflowsApiStepsTest`.
+- **Next, not started:** the observed flow per version (design *Later*).
 
 ## Decisions (2026-12-11)
 

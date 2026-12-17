@@ -130,7 +130,7 @@ class DurableWorkflowsControllerTest {
         var detail = new ApiWorkflowInstanceDetail(instance(),
                                                    List.of(new ApiTimelineEntry(0, STARTED, "fact", "WorkflowStarted", null, null, "started", "com.acme.OrderInput", payload)),
                                                    List.of(new ApiWorkflowStep("reserve", "reserve-stock", "com.acme.Reserve", "COMPLETED", STARTED,
-                                                                               List.of(new ApiStepAttempt(1, STARTED, "node-1", "COMPLETED", null, null)))));
+                                                                               List.of(new ApiStepAttempt(1, STARTED, "node-1", "COMPLETED", null, null)), "reserve-stock")));
         when(api.getInstance("test-principal", WorkflowName.of("orders"), WorkflowId.of("w-1"))).thenReturn(Optional.of(detail));
 
         mockMvc.perform(get(INSTANCE))
@@ -142,6 +142,7 @@ class DurableWorkflowsControllerTest {
                .andExpect(jsonPath("$.timeline[0].step").value(nullValue()))
                .andExpect(jsonPath("$.steps[0].step").value("reserve"))
                .andExpect(jsonPath("$.steps[0].state").value("COMPLETED"))
+               .andExpect(jsonPath("$.steps[0].scheduledAs").value("reserve-stock"))
                .andExpect(jsonPath("$.steps[0].attempts[0].attempt").value(1))
                .andExpect(jsonPath("$.steps[0].attempts[0].worker").value("node-1"));
     }

@@ -1365,7 +1365,8 @@
             "nullable": true
           },
           "state": {
-            "type": "string"
+            "type": "string",
+            "description": "OPEN, COMPLETED, FAILED, or DROPPED for a step an upgrade's step id map dropped before it finished."
           },
           "scheduledAt": {
             "type": "string",
@@ -1377,6 +1378,11 @@
             "items": {
               "$ref": "#/components/schemas/ApiStepAttempt"
             }
+          },
+          "scheduledAs": {
+            "type": "string",
+            "nullable": true,
+            "description": "The id the step was scheduled under, when an upgrade has since renamed it; absent otherwise. The timeline keeps the records as stored, so its scheduling entry carries this id."
           }
         },
         "description": "One step of a workflow instance and its attempts."

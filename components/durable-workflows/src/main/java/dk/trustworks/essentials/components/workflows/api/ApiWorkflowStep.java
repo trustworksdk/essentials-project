@@ -19,6 +19,15 @@ package dk.trustworks.essentials.components.workflows.api;
 import java.time.Instant;
 import java.util.List;
 
-/** A step the instance scheduled, its state ({@code OPEN}, {@code COMPLETED}, {@code FAILED}) and its attempts */
-public record ApiWorkflowStep(String step, String activityType, String requestType, String state, Instant scheduledAt, List<ApiStepAttempt> attempts) {
+/**
+ * A step the instance scheduled, its state and its attempts.
+ *
+ * @param step        the step's id as the instance's current version names it
+ * @param state       {@code OPEN}, {@code COMPLETED}, {@code FAILED}, or {@code DROPPED} for a step an upgrade's step id
+ *                    map dropped before it finished
+ * @param scheduledAs the id the step was scheduled under, when an upgrade has since renamed it; null otherwise. The
+ *                    timeline keeps the records as stored, so its scheduling entry carries this id
+ */
+public record ApiWorkflowStep(String step, String activityType, String requestType, String state, Instant scheduledAt, List<ApiStepAttempt> attempts,
+                              String scheduledAs) {
 }

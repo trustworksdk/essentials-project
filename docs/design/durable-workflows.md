@@ -813,7 +813,7 @@ What a shadow run is:
 
   Reads need a new `WORKFLOW_READER` role, changes `WORKFLOW_WRITER`; `ESSENTIALS_ADMIN` does both.
 - **Admin UI.** A *Workflows* page: the instance list, and per instance a timeline of facts and effects with each
-  activity's attempts.
+  activity's attempts, and a *Flow* diagram of the path the instance took (G151).
 - **Meters.** `essentials.workflow.transitions` (outcome), `essentials.workflow.activity.attempts` (outcome),
   `essentials.workflow.instances` (gauge by status and version, from the view), and
   `essentials.workflow.transition.retries` (optimistic conflicts).
@@ -1155,6 +1155,15 @@ Design in *Versioning* point 3b.
 | G149 | Is `Fact.Upgraded` delivered on every upgrade? | Yes, recorded as `UpgradeAnnounced` (stable name `wf.UpgradeAnnounced`) after every `WorkflowUpgraded`; a version with nothing to fetch returns no effects. The alternative, an opt-in per version, was rejected: it would make the history's shape depend on a flag of the definition. `Fact` is sealed, so an exhaustive `switch` over it needs a case for `Upgraded`; the module is unreleased, so that is allowed. The step DSL records it as nothing: step code that needs missing data asks for it where it needs it |
 | G150 | The queue position of a message the upgrade transition queues | The messages of effects appended after `WorkflowUpgraded` carry the position after it (`historyOrder`), so they are not mapped through that upgrade's step id map again on arrival. Before, every message of a transition carried the position before the append, and a step the newer version scheduled under an id the map drops would have been acknowledged as ignored |
 
+
+## Settled for a visual representation (2026-12-17)
+
+From review feedback: a visual representation of a workflow, ideally read as JSON at runtime and shown in the admin UI.
+
+| # | Question | Settled |
+|---|---|---|
+| G151 | Can a definition be read as JSON and drawn? | No. A definition is code: a Decider's `decide`, or the step DSL's plain Java that is replayed on every transition (D5), so its graph exists only as it runs. What is drawn is an instance's own path, from its history: the admin page's *Flow* card shows one column per transition, headed by the fact that triggered it, with what it decided below (steps with their state and attempts, timers, the end), and a column for an upgrade, divergence, resume, termination or engine failure. It needs no API change: it uses the timeline and steps `getInstance` returns, drawn with HTML and the console's CSS tokens, no library. It draws the latest 60 transitions; the timeline keeps every one. Rejected for now: a hand-written outline on the definition (nothing keeps it in step with the code) and a declarative builder (reverses D5). Next: the observed flow per version (*Later*) |
+
 ## Later
 
 Built on the same machinery, out of scope now:
@@ -1162,6 +1171,9 @@ Built on the same machinery, out of scope now:
 - **Replay check** (the dry-run kind not chosen in D2): run a new definition against every running instance's
   history and report divergences, as a test helper and a CI gate before deploy.
 - **Plan preview**: a static view of which steps a definition can reach, for the Decider form only.
+- **Observed flow per version**: the step-to-step paths of every instance of a version, combined into one graph with
+  counts on its edges, read from the histories (a projection, or a bounded scan). It shows the paths taken, never a
+  branch no instance has reached yet; the follow-up to the per-instance Flow diagram (G151).
 - **Child workflows**: a `StartChild` effect, with the child's completion delivered as a fact to the parent.
 - **Declarative flow builder**: a second DSL over the same core (rejected for now under D5).
 

@@ -49,3 +49,29 @@ tr.wf-attempt td { padding-left: 28px; color: var(--ink-secondary); font-size: 1
     width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px;
     border: 1px solid var(--border); background: var(--surface-1); color: var(--ink-primary);
 }
+
+/* The Flow card: one column per transition, scrolled sideways when the path is long. State is written in text in
+   every box as well as in its edge colour. */
+.wf-flow-scroll { overflow-x: auto; padding-bottom: 4px; }
+.wf-flow { list-style: none; margin: 0; padding: 4px 0 4px 4px; display: flex; gap: 28px; align-items: flex-start; }
+.wf-flow-col { position: relative; flex: 0 0 auto; width: 190px; display: flex; flex-direction: column; gap: 6px; }
+.wf-flow-col + .wf-flow-col::before { content: "→"; position: absolute; left: -21px; top: 8px; color: var(--ink-muted); }
+.wf-flow-head, .wf-flow-box {
+    display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+    border: 1px solid var(--border); background: var(--surface-1); color: var(--ink-primary); overflow-wrap: anywhere;
+}
+.wf-flow-head { border-color: var(--accent); }
+.wf-flow-marker { border-style: dashed; border-color: var(--ink-muted); }
+.wf-flow-diverged, .wf-flow-failed { border-color: var(--status-critical); }
+.wf-flow-terminated { border-color: var(--status-serious); }
+.wf-flow-items { display: flex; flex-direction: column; gap: 6px; margin-left: 8px; padding-left: 8px; border-left: 2px solid var(--border); }
+.wf-flow-sub { font-size: 11px; color: var(--ink-secondary); }
+.wf-flow-state-open { border-left: 4px solid var(--accent); }
+.wf-flow-state-completed { border-left: 4px solid var(--status-good); }
+.wf-flow-state-failed { border-left: 4px solid var(--status-critical); }
+.wf-flow-state-dropped { border-left: 4px dashed var(--ink-muted); color: var(--ink-muted); }
+.wf-flow-current { background: color-mix(in oklab, var(--accent) 10%, var(--surface-1)); }
+.wf-flow-timer { border-style: dotted; }
+.wf-flow-cancelled { color: var(--ink-muted); text-decoration: line-through; }
+.wf-flow-none, .wf-flow-note { font-size: 12px; }
+.wf-flow-note { margin-bottom: 8px; }
