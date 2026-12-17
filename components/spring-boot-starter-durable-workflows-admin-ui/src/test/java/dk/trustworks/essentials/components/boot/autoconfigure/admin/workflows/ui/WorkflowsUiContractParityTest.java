@@ -59,6 +59,11 @@ class WorkflowsUiContractParityTest {
     /** An element's tag and a data-wf-* attribute in its opening tag (no '<' or '>' in between). */
     private static final Pattern CLICK_HOOK   = Pattern.compile("<(\\w+)\\b[^<>]*?\\bdata-wf-([\\w-]+)");
 
+    /** {@code if (s.startingAt && !s.workflowId) {}, operands in either order; the match ends at the block's {@code {}. */
+    private static final Pattern SHADOW_GUARD = Pattern.compile(
+            "if\\s*\\(\\s*(?:s\\.startingAt\\s*&&\\s*!\\s*s\\.workflowId|!\\s*s\\.workflowId\\s*&&\\s*s\\.startingAt)\\s*\\)\\s*\\{");
+    private static final String  SHADOW_CALL  = "api(`/workflows/${enc(s.type)}/shadow`";
+
     private static Set<String>              contractPaths;
     /** Each operation of the fragment ({@code METHOD path}) and the names of its {@code in: query} parameters. */
     private static Map<String, Set<String>> contractOperations;
@@ -203,17 +208,81 @@ class WorkflowsUiContractParityTest {
 
     /**
      * {@code DefaultDurableWorkflowsApi.shadow} refuses {@code startingAt} without a {@code workflowId}: the contract says
-     * so, the shadow form labels its field that way and refuses the combination before it calls the API.
+     * so, the shadow form labels its field that way, and {@code runShadow} has a guard for the combination whose block
+     * throws or returns, placed before its call to the shadow endpoint.
      */
     @Test
     void the_shadow_form_and_the_contract_state_that_starting_at_needs_a_workflow_id() throws Exception {
         try (InputStream fragment = WorkflowsUiContractParityTest.class.getResourceAsStream(FRAGMENT)) {
             var startingAt = new ObjectMapper().readTree(fragment).at("/components/schemas/ApiShadowRequest/properties/startingAt/description");
             assertThat(startingAt.isMissingNode()).as("ApiShadowRequest.startingAt has a description").isFalse();
-            assertThat(startingAt.asString()).contains("workflowId").contains("Refused (400) without workflowId");
+            assertThat(startingAt.asString()).contains("Refused (400) without workflowId");
         }
-        assertThat(workflowsJs).contains("Starting at (live instance only)")
-                               .contains("if (s.startingAt && !s.workflowId)");
+        assertThat(workflowsJs).contains("Starting at (live instance only)");
+        assertThat(startingAtGuardProblem(workflowsJs)).as("runShadow's startingAt-without-workflowId guard").isNull();
+    }
+
+    /**
+     * The gate catches a guard moved after the call or one that no longer leaves the function, and accepts the
+     * operands in either order.
+     */
+    @Test
+    void a_moved_or_non_exiting_starting_at_guard_fails_the_check() {
+        var guard = SHADOW_GUARD.matcher(workflowsJs);
+        assertThat(guard.find()).as("the guard is found").isTrue();
+        var block = workflowsJs.substring(guard.end() - 1, blockEnd(workflowsJs, guard.end() - 1) + 1);
+
+        var swapped = workflowsJs.replace("if (s.startingAt && !s.workflowId)", "if (!s.workflowId && s.startingAt)");
+        assertThat(swapped).isNotEqualTo(workflowsJs);
+        assertThat(startingAtGuardProblem(swapped)).isNull();
+
+        var nonExiting = workflowsJs.replace(block, "{ console.warn('startingAt without workflowId'); }");
+        assertThat(nonExiting).isNotEqualTo(workflowsJs);
+        assertThat(startingAtGuardProblem(nonExiting)).contains("neither throws nor returns");
+
+        var withoutGuard = workflowsJs.substring(0, guard.start()) + workflowsJs.substring(guard.end() - 1 + block.length());
+        var call = withoutGuard.indexOf(SHADOW_CALL);
+        assertThat(call).isPositive();
+        var moved = withoutGuard.substring(0, call) + withoutGuard.substring(call, withoutGuard.indexOf(';', call) + 1)
+                    + "\n            " + workflowsJs.substring(guard.start(), guard.end() - 1) + block
+                    + withoutGuard.substring(withoutGuard.indexOf(';', call) + 1);
+        assertThat(startingAtGuardProblem(moved)).contains("not before");
+    }
+
+    /**
+     * Checks that {@code runShadow} has a guard for {@code startingAt} without {@code workflowId}, that the guard's
+     * block throws or returns, and that it comes before the call to the shadow endpoint in the same function.
+     *
+     * @return a description of what is wrong, or {@code null} when the guard is in place
+     */
+    private static String startingAtGuardProblem(String script) {
+        var start = script.indexOf("async function runShadow()");
+        if (start < 0) return "no runShadow function";
+        var bodyStart = script.indexOf('{', start);
+        var body = script.substring(bodyStart, blockEnd(script, bodyStart) + 1);
+        var guard = SHADOW_GUARD.matcher(body);
+        if (!guard.find()) return "no guard for startingAt without workflowId in runShadow";
+        var call = body.indexOf(SHADOW_CALL);
+        if (call < 0) return "no call to the shadow endpoint in runShadow";
+        var guardBlock = body.substring(guard.end() - 1, blockEnd(body, guard.end() - 1) + 1);
+        if (!guardBlock.matches("(?s).*\\b(?:throw|return)\\b.*")) return "guard block neither throws nor returns";
+        if (guard.start() > call) return "guard is not before the shadow call";
+        return null;
+    }
+
+    /** The index of the {@code }} that closes the block opened by the {@code {} at {@code open}. */
+    private static int blockEnd(String script, int open) {
+        var depth = 0;
+        for (var i = open; i < script.length(); i++) {
+            var c = script.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        throw new IllegalStateException("unclosed block at " + open);
     }
 
     @Test
