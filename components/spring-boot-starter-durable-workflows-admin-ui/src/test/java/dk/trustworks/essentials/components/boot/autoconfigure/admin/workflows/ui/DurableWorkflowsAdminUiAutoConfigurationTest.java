@@ -102,6 +102,8 @@ class DurableWorkflowsAdminUiAutoConfigurationTest {
     @Test
     void the_view_s_assets_are_packaged_where_its_urls_point() {
         var view = new WorkflowsAdminView();
+        assertThat(view.scriptUrls()).containsExactly("/essentials-admin/contrib/workflows/workflows.js");
+        assertThat(view.stylesheetUrls()).containsExactly("/essentials-admin/contrib/workflows/workflows.css");
         for (var url : concat(view.scriptUrls(), view.stylesheetUrls())) {
             assertThat(getClass().getResource("/static" + url)).as("packaged asset for %s", url).isNotNull();
         }
