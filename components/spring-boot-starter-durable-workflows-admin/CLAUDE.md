@@ -56,10 +56,13 @@ operation lists the reader or writer role plus `essentials_admin`, exactly the o
 and request bodies match the handler's `@RequestParam`s (name, required, default) and `@RequestBody`, `$ref`s resolve and
 each DTO schema has exactly its record's components. Every schema also has the type of the Java type it describes: each
 DTO property its record component's (`int` as `integer`/`int32`, `long` as `int64`, `Instant` as `string`/`date-time`,
-a `List` as an `array` of its element's schema, a record as a `$ref`, `JsonNode` as no type), with a primitive component
-in `required`, a boxed one (`Integer`) nullable and not required, and no required property nullable; each operation's
-`200` response its handler's return type, its `requestBody` the `@RequestBody` parameter's, and each query and path
-parameter its `@RequestParam`'s or `@PathVariable`'s. Value constraints (`minimum`, `enum` apart from the status
+a `List` as an `array` of its element's schema, a record as a `$ref`, `JsonNode` as no type). Each DTO schema's
+`required` is exactly its primitive components plus the reference-typed components the test's `NON_NULL_REFERENCES`
+map lists for it (the ones the SPI always sets, or a request must carry), none of them nullable; every other
+reference-typed component (a boxed one such as `Integer` included) is nullable and not required. That map is kept by
+hand and must have an entry for every DTO schema, so a new DTO or record component needs a decision there. Each operation's
+`200` response has the type of its handler's return type, its `requestBody` that of the `@RequestBody` parameter, and
+each query and path parameter that of its `@RequestParam` or `@PathVariable`. Value constraints (`minimum`, `enum` apart from the status
 enums) are not derived from the controller. Change the controller, an `Api*` record and the fragment together.
 
 Tests: `DurableWorkflowsControllerTest` (mocked SPI: binding, JSON shapes, 400/401/404/409),

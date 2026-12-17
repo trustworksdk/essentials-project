@@ -37,10 +37,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * response carries application payloads list the payload roles under {@code x-payload-roles}, every path parameter is
  * declared, every query parameter and request body matches the handler's {@code @RequestParam}s and {@code @RequestBody}
  * (name, required flag, default) and every schema reference resolves. Every schema has the type of the Java type it
- * describes: each DTO property its record component's (type, format, {@code $ref}, array items; a primitive component
- * is required, a boxed one nullable and not required, a required one not nullable), each operation's {@code 200}
- * response its handler's return type, its {@code requestBody} the {@code @RequestBody} parameter's, and each query and
- * path parameter its {@code @RequestParam}'s or {@code @PathVariable}'s. Parsed with Jackson 3 only: swagger-core (Jackson 2) is banned here.
+ * describes: each DTO property its record component's (type, format, {@code $ref}, array items), and each DTO schema's
+ * {@code required}/{@code nullable} follow from its components: a primitive component and a reference-typed one listed in
+ * {@link #NON_NULL_REFERENCES} are required and not nullable, every other reference-typed component (a boxed one
+ * included) is nullable and not required. Which reference-typed components are never null is not derived from the
+ * code: it is decided by hand in {@link #NON_NULL_REFERENCES}, which must name every DTO schema. Each operation's {@code 200}
+ * response has the type of its handler's return type, its {@code requestBody} that of the {@code @RequestBody} parameter,
+ * and each query and path parameter that of its {@code @RequestParam} or {@code @PathVariable}. Parsed with Jackson 3 only: swagger-core (Jackson 2) is banned here.
  */
 class DurableWorkflowsAdminOpenApiFragmentTest {
     private static final String  FRAGMENT       = "/META-INF/essentials/durable-workflows-admin-openapi.json";
@@ -53,8 +56,32 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
     private static final String  ADMIN          = EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName();
     /** Schema keywords about a value rather than its type, left out when a schema is compared with its Java type */
     private static final Set<String> VALUE_KEYWORDS = Set.of("description", "nullable", "enum", "minimum", "maximum", "default", "required");
-    /** Wrapper types: a record component of one of these exists to be null, so its property is nullable and not required */
+    /** Wrapper types: a record component of one of these exists to be null, so it is never listed in {@link #NON_NULL_REFERENCES} */
     private static final Set<Class<?>> BOXED = Set.of(Integer.class, Long.class, Boolean.class, Short.class, Byte.class, Double.class, Float.class, Character.class);
+    /**
+     * Per DTO schema, the reference-typed (non-primitive) record components that are never null: the ones the SPI always
+     * sets in a response, and the ones a request must carry (the SPI answers 400 without them). Each is required and not
+     * nullable; every other reference-typed component is nullable and not required. Every DTO schema has an entry, so a
+     * new schema or record component forces a decision here.
+     */
+    private static final Map<String, Set<String>> NON_NULL_REFERENCES = Map.ofEntries(
+            Map.entry("ApiWorkflowInstance", Set.of("type", "workflowId", "status")),
+            Map.entry("ApiWorkflowInstancesPage", Set.of("instances")),
+            Map.entry("ApiTimelineEntry", Set.of("kind", "event")),
+            Map.entry("ApiStepAttempt", Set.of()),
+            Map.entry("ApiWorkflowStep", Set.of("step", "state", "attempts")),
+            Map.entry("ApiWorkflowInstanceDetail", Set.of("instance", "timeline", "steps")),
+            Map.entry("ApiSignalRequest", Set.of("payloadType", "payload")),
+            Map.entry("ApiReasonRequest", Set.of()),
+            Map.entry("DurableWorkflowsActionResult", Set.of()),
+            Map.entry("ApiUpgradeResult", Set.of("type")),
+            Map.entry("ApiUpgradeAllResult", Set.of("type", "upgraded", "refused", "retryLater")),
+            Map.entry("ApiRunningVersionCount", Set.of("type")),
+            Map.entry("ApiShadowStub", Set.of("requestType")),
+            Map.entry("ApiShadowSignal", Set.of("after", "payloadType", "payload")),
+            Map.entry("ApiShadowRequest", Set.of()),
+            Map.entry("ApiShadowTraceEntry", Set.of("fact", "effects")),
+            Map.entry("ApiShadowResult", Set.of("outcome", "trace", "unstubbed")));
 
     private static JsonNode fragment;
 
@@ -260,6 +287,8 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
         var schemas = fragment.get("components").get("schemas");
         var names = new ArrayList<String>();
         schemas.propertyNames().forEach(names::add);
+        assertThat(NON_NULL_REFERENCES.keySet()).as("every DTO schema, and only those, has a NON_NULL_REFERENCES entry")
+                                                .containsExactlyInAnyOrderElementsOf(names.stream().filter(n -> !"Error".equals(n)).toList());
         for (var name : names) {
             if ("Error".equals(name)) {
                 continue;
@@ -276,22 +305,26 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             var required = new TreeSet<String>();
             schema.path("required").forEach(r -> required.add(r.asString()));
             assertThat(required).as(name + " required lists only its properties").isSubsetOf(components);
+            var nonNull = NON_NULL_REFERENCES.get(name);
+            assertThat(nonNull).as(name + " NON_NULL_REFERENCES names only its record components").isSubsetOf(components);
+            var expectedRequired = new TreeSet<>(nonNull);
             for (var component : type.getRecordComponents()) {
                 var where    = name + "." + component.getName();
                 var property = schema.get("properties").get(component.getName());
                 assertThat(typeOf(property)).as(where + " schema").isEqualTo(expectedSchema(component.getGenericType(), where));
                 var nullable = property.path("nullable").asBoolean(false);
                 if (component.getType().isPrimitive()) {
-                    assertThat(required).as(where + " is primitive, so required").contains(component.getName());
-                }
-                if (BOXED.contains(component.getType())) {
-                    assertThat(required).as(where + " is boxed, so not required").doesNotContain(component.getName());
-                    assertThat(nullable).as(where + " is boxed, so nullable").isTrue();
-                }
-                if (required.contains(component.getName())) {
-                    assertThat(nullable).as(where + " is required, so not nullable").isFalse();
+                    assertThat(nonNull).as(where + " is primitive, so not listed in NON_NULL_REFERENCES").doesNotContain(component.getName());
+                    expectedRequired.add(component.getName());
+                    assertThat(nullable).as(where + " is primitive, so not nullable").isFalse();
+                } else if (nonNull.contains(component.getName())) {
+                    assertThat(BOXED).as(where + " is boxed, so it exists to be null and is not in NON_NULL_REFERENCES").doesNotContain(component.getType());
+                    assertThat(nullable).as(where + " is never null (NON_NULL_REFERENCES), so not nullable").isFalse();
+                } else {
+                    assertThat(nullable).as(where + " may be null (not in NON_NULL_REFERENCES), so nullable").isTrue();
                 }
             }
+            assertThat(required).as(name + " required = its primitive components plus its NON_NULL_REFERENCES").isEqualTo(expectedRequired);
         }
     }
 

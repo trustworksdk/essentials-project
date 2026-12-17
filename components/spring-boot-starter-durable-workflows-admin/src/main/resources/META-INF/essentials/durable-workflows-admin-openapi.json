@@ -1409,7 +1409,8 @@
       },
       "ApiSignalRequest": {
         "required": [
-          "payloadType"
+          "payloadType",
+          "payload"
         ],
         "type": "object",
         "properties": {
@@ -1418,7 +1419,7 @@
             "description": "Fully qualified class name of a signal type the workflow type declares."
           },
           "payload": {
-            "description": "Any JSON value."
+            "description": "The signal as JSON, read as payloadType. A missing or null payload is answered with 400."
           }
         },
         "description": "A signal to deliver."
@@ -1562,7 +1563,8 @@
       "ApiShadowSignal": {
         "required": [
           "after",
-          "payloadType"
+          "payloadType",
+          "payload"
         ],
         "type": "object",
         "properties": {
@@ -1574,7 +1576,7 @@
             "type": "string"
           },
           "payload": {
-            "description": "Any JSON value."
+            "description": "The signal as JSON, read as payloadType. A missing or null payload is answered with 400."
           }
         },
         "description": "A signal delivered during a shadow run."
