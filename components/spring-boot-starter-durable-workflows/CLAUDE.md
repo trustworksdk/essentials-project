@@ -57,4 +57,6 @@ its engine and registry beans.
 
 - `DurableWorkflowsAutoConfigurationTest`: `ApplicationContextRunner`, mocked infrastructure and engine.
 - `DurableWorkflowsStarterIT`: Testcontainers PostgreSQL, the event-log starter plus this one, a workflow with a
-  transactional activity run to completion; `validate` mode against an existing schema.
+  transactional activity run to completion (its `JdbcTemplate` row committed); a rollback-only activity's `JdbcTemplate`
+  row rolled back with its unit of work, which proves the write joined the Spring transaction instead of autocommitting;
+  `validate` mode against an existing schema.

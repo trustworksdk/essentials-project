@@ -35,7 +35,10 @@ import static org.awaitility.Awaitility.await;
 
 /**
  * A small Spring Boot application on PostgreSQL with the event-log starter and the durable workflows starter: a
- * workflow with a transactional activity runs to completion, and the activity's write commits with it.
+ * workflow with a transactional activity runs to completion, and the activity's write commits with it; a workflow with a
+ * rollback-only activity runs to completion, and the activity's write is rolled back with its unit of work. Together the
+ * two show that a {@code JdbcTemplate} write in an activity joins the Spring transaction of the engine's unit of work
+ * instead of autocommitting on a connection of its own.
  */
 @Testcontainers(disabledWithoutDocker = true)
 class DurableWorkflowsStarterIT {
@@ -59,6 +62,11 @@ class DurableWorkflowsStarterIT {
         }
 
         @Bean
+        GreetingFlow.DryRunActivity dryRunActivity(JdbcTemplate jdbc) {
+            return new GreetingFlow.DryRunActivity(jdbc);
+        }
+
+        @Bean
         DurableWorkflowsCustomizer redelivery() {
             return builder -> {
                 builder.setRedeliveryPolicy(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(100), 5));
@@ -77,7 +85,7 @@ class DurableWorkflowsStarterIT {
                                     "spring.datasource.password=" + postgres.getPassword(),
                                     "essentials.event-log.enabled=true",
                                     "essentials.workflows.enabled=true",
-                                    "essentials.workflows.definitions=" + GreetingFlow.class.getName(),
+                                    "essentials.workflows.definitions=" + GreetingFlow.class.getName() + "," + GreetingFlow.DryRunFlow.class.getName(),
                                     "essentials.workflows.activity-tokens.keys.k1=" + DurableWorkflowsAutoConfigurationTest.SECRET);
     }
 
@@ -103,6 +111,26 @@ class DurableWorkflowsStarterIT {
             await().atMost(Duration.ofSeconds(30))
                    .untilAsserted(() -> assertThat(jdbc.queryForList("SELECT status FROM wf_instances WHERE workflow_id = ?", String.class, id.toString()))
                            .containsExactly(WorkflowInstanceStatus.COMPLETED.name()));
+        });
+    }
+
+    @Test
+    void a_rollback_only_activitys_write_is_rolled_back_with_its_unit_of_work() {
+        runner().run(ctx -> {
+            assertThat(ctx).hasNotFailed();
+            var workflows = ctx.getBean(DurableWorkflows.class);
+            await().atMost(Duration.ofSeconds(10)).until(() -> ((EventLogDurableWorkflows) workflows).isStarted());
+
+            var id = WorkflowId.of("dry-run-1");
+            workflows.start(GreetingFlow.DryRunFlow.class, id, new GreetingFlow.Input("ada"));
+
+            await().atMost(Duration.ofSeconds(30))
+                   .untilAsserted(() -> assertThat(workflows.status(GreetingFlow.DryRunFlow.class, id)).hasValueSatisfying(
+                           status -> assertThat(status.status()).isEqualTo(WorkflowInstanceStatus.COMPLETED)));
+            // The JdbcTemplate write only disappears when it joined the Spring transaction of the activity's unit of work;
+            // written on an autocommitted connection of its own, the row would remain
+            var jdbc = ctx.getBean(JdbcTemplate.class);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM greetings WHERE workflow_id = ?", Integer.class, id.toString())).isZero();
         });
     }
 

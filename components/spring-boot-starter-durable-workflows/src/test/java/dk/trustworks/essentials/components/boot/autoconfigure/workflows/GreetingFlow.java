@@ -78,6 +78,52 @@ public final class GreetingFlow implements WorkflowDefinition<GreetingFlow.Input
         }
     }
 
+    public record DryRun(String name) {}
+
+    /** One rollback-only step, then complete with its result */
+    public static final class DryRunFlow implements WorkflowDefinition<Input, Input> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("GreetingDryRunFlow", 1);
+        }
+
+        @Override
+        public Input initialState(Input input) {
+            return input;
+        }
+
+        @Override
+        public Input evolve(Input state, Fact fact, Instant at) {
+            return state;
+        }
+
+        @Override
+        public List<Effect> decide(Input input, Fact fact, Instant at) {
+            return switch (fact) {
+                case Started _ -> List.of(schedule("dry-run", new DryRun(input.name())));
+                case ActivityCompleted(_, var result) -> List.of(complete(result));
+                case ActivityFailed(_, var failure) -> List.of(fail(failure.message()));
+                default -> List.of();
+            };
+        }
+    }
+
+    /** Rollback-only: writes the same greetings row as {@link GreetActivity}, in a unit of work that is always rolled back */
+    @WorkflowActivity(value = "Greeting.DryRun", transactional = true, rollbackOnly = true)
+    public static class DryRunActivity implements Activity<DryRun, String> {
+        private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+        public DryRunActivity(org.springframework.jdbc.core.JdbcTemplate jdbc) {
+            this.jdbc = jdbc;
+        }
+
+        @Override
+        public String execute(DryRun request, ActivityContext ctx) {
+            jdbc.update("INSERT INTO greetings (workflow_id, greeting) VALUES (?, ?)", ctx.workflowId().toString(), "dry run " + request.name());
+            return "dry run " + request.name();
+        }
+    }
+
     /** Transactional: its work commits with the transition that records its result */
     @WorkflowActivity(value = "Greeting.Greet", transactional = true)
     public static class GreetActivity implements Activity<Greet, String> {
