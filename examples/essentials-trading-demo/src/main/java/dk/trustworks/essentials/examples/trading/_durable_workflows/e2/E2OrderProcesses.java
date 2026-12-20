@@ -19,14 +19,21 @@ package dk.trustworks.essentials.examples.trading._durable_workflows.e2;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.examples.trading._durable_workflows.*;
 import dk.trustworks.essentials.examples.trading._durable_workflows.e2.TradingMessages.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
 
-import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+import static dk.trustworks.essentials.shared.FailFast.*;
 
 /**
  * E2's side of the gate: one {@link OrderLifecycle} workflow per order, the order id as the workflow id.
+ * <p>
+ * <b>Start version.</b> Both {@link OrderLifecycle} (version 1) and {@link OrderLifecycleV2} are registered, and a start
+ * by definition class would start on the highest registered version. A new order instead starts on
+ * {@code trading-demo.workflows.start-version} (default 1), so running orders stay on version 1 until an operator
+ * upgrades them from the admin console's Workflows page (shadow with version 2, Check upgrade, Upgrade all). Set it to 2
+ * to start new orders on version 2, as a deployment would once its running instances are upgraded.
  */
 @WorkflowGate
 @Component
@@ -34,9 +41,18 @@ public class E2OrderProcesses implements OrderProcesses {
     public static final WorkflowName NAME = WorkflowName.of("OrderLifecycle");
 
     private final DurableWorkflows workflows;
+    private final WorkflowType     startType;
 
-    public E2OrderProcesses(DurableWorkflows workflows) {
+    public E2OrderProcesses(DurableWorkflows workflows,
+                            @Value("${trading-demo.workflows.start-version:1}") int startVersion) {
         this.workflows = requireNonNull(workflows, "No workflows provided");
+        requireTrue(startVersion >= 1, "trading-demo.workflows.start-version must be 1 or higher, was " + startVersion);
+        this.startType = new WorkflowType(NAME, startVersion);
+    }
+
+    /** @return the version a new order's workflow starts on ({@code trading-demo.workflows.start-version}) */
+    public WorkflowType startType() {
+        return startType;
     }
 
     @Override
@@ -46,7 +62,7 @@ public class E2OrderProcesses implements OrderProcesses {
 
     @Override
     public void start(PlaceOrder order) {
-        workflows.start(OrderLifecycle.class, WorkflowId.of(order.orderId()), order);
+        workflows.start(startType, WorkflowId.of(order.orderId()), order);
     }
 
     @Override

@@ -31,11 +31,18 @@ import static dk.trustworks.essentials.examples.trading._durable_workflows.e2.Tr
  * business-day close, settlement at T+2. Late fills after the close are rejected under a step id derived from the
  * fill id, so the id is deterministic.
  * <p>
+ * This class is version 1. {@link OrderLifecycleV2} is version 2, which behaves the same under clearer names for the
+ * submit step and the close timer ({@link OrderLifecycleV1ToV2} renames them); each version is its own class, as
+ * the registry refuses one class registered for two versions (G87).
+ * <p>
  * A copy of the durable-workflows module's E2 specification (its test sources, package
  * {@code dk.trustworks.essentials.components.workflows.examples.trading}), run here by phase 11's performance gate. The
  * module must not depend on the demo, so the two are kept in step by hand: change the specification first.
  */
-public final class OrderLifecycle implements WorkflowDefinition<PlaceOrder, OrderLifecycle.State> {
+public class OrderLifecycle implements WorkflowDefinition<PlaceOrder, OrderLifecycle.State> {
+    private final int    version;
+    private final String submitStep;
+    private final String dayCloseTimer;
 
     public record State(PlaceOrder order, String reservationId, long filled, BigDecimal notional, boolean closed) {
         State withFill(Fill fill) {
@@ -48,9 +55,25 @@ public final class OrderLifecycle implements WorkflowDefinition<PlaceOrder, Orde
         }
     }
 
+    /** Version 1: step {@code submit}, timer {@code day-close} */
+    public OrderLifecycle() {
+        this(1, "submit", "day-close");
+    }
+
+    /**
+     * @param version       the version this class is
+     * @param submitStep    the id of the step that submits the order to the exchange
+     * @param dayCloseTimer the id of the timer that fires at the business-day close
+     */
+    OrderLifecycle(int version, String submitStep, String dayCloseTimer) {
+        this.version = version;
+        this.submitStep = submitStep;
+        this.dayCloseTimer = dayCloseTimer;
+    }
+
     @Override
     public WorkflowType type() {
-        return WorkflowType.of("OrderLifecycle", 1);
+        return WorkflowType.of("OrderLifecycle", version);
     }
 
     @Override
@@ -63,7 +86,7 @@ public final class OrderLifecycle implements WorkflowDefinition<PlaceOrder, Orde
         return switch (fact) {
             case ActivityCompleted(var step, Reserved r) -> new State(s.order(), r.reservationId(), s.filled(), s.notional(), s.closed());
             case SignalReceived(Fill f) when !s.closed() -> s.withFill(f);
-            case TimerFired(var timer) when timer.is("day-close") ->
+            case TimerFired(var timer) when timer.is(dayCloseTimer) ->
                     new State(s.order(), s.reservationId(), s.filled(), s.notional(), true);
             default -> s;
         };
@@ -77,13 +100,13 @@ public final class OrderLifecycle implements WorkflowDefinition<PlaceOrder, Orde
                                       ? schedule("reserve", new ReserveShares(order.accountId(), order.instrument(), order.quantity()))
                                       : schedule("reserve", new HoldFunds(order.accountId(), order.limitPrice().multiply(BigDecimal.valueOf(order.quantity())))));
             case ActivityCompleted(var step, Reserved _) -> List.of(
-                    schedule("submit", new SubmitToExchange(order.orderId(), order.instrument(), order.side(), order.quantity(), order.limitPrice())),
-                    startTimer("day-close", Duration.between(at, order.closesAt())));
+                    schedule(submitStep, new SubmitToExchange(order.orderId(), order.instrument(), order.side(), order.quantity(), order.limitPrice())),
+                    startTimer(dayCloseTimer, Duration.between(at, order.closesAt())));
             case SignalReceived(Fill f) when s.closed() -> List.of(schedule("reject-late-fill#" + f.fillId(), new RejectLateFill(f.fillId())));
             case SignalReceived(Fill _) when s.fullyFilled() -> List.of(
-                    cancelTimer("day-close"),
+                    cancelTimer(dayCloseTimer),
                     startTimer("settlement", Duration.between(at, order.settlesAt())));
-            case TimerFired(var timer) when timer.is("day-close") -> s.filled() == 0
+            case TimerFired(var timer) when timer.is(dayCloseTimer) -> s.filled() == 0
                     ? List.of(schedule("release", new ReleaseReservation(s.reservationId(), order.quantity())))
                     : List.of(schedule("release", new ReleaseReservation(s.reservationId(), order.quantity() - s.filled())),
                               startTimer("settlement", Duration.between(at, order.settlesAt())));

@@ -39,7 +39,8 @@ speed, skip to the open or close, advance business days through every close) and
 `operator@demo.local` / `operator-demo-password`. `_`-prefixed, excluded from slice enumeration. Has its own `CLAUDE.md`.
 
 `_durable_workflows/` is not a slice: durable workflows' E2 (one `OrderLifecycle` workflow per order, fed by the order
-flow) and its hand-written baseline, phase 11's performance gate. Profiles `event-log,workflows`. Own `CLAUDE.md`.
+flow) and its hand-written baseline, phase 11's performance gate. Profiles `event-log,workflows`. Own `CLAUDE.md`,
+which also walks through a version upgrade from the console ("Try an upgrade": `OrderLifecycle` v1 to v2).
 
 `_customer_ui/` is not a slice either: the customer's browser UI (phase 7) at `/app` - Portfolio, Trade, Funding -
 Thymeleaf shells whose scripts call the customer JSON API. Log in as `alice@demo.local` / `alice-demo-password`: her account

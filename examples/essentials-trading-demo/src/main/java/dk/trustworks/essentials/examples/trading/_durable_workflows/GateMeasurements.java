@@ -85,12 +85,13 @@ public class GateMeasurements {
         var wallMs = jdbc.queryForObject("SELECT extract(epoch FROM (SELECT max(at) FROM " + StepJournal.TABLE + " WHERE mode = ? AND step = 'settle' AND order_id LIKE ?)" +
                                          " - (SELECT min(started_at) FROM " + started + " s WHERE s.id LIKE ?))*1000",
                                          Double.class, mode.name(), prefix + "%", prefix + "%").longValue();
+        // 'submit-to-exchange' is OrderLifecycleV2's name for the submit step, journalled when orders start on version 2
         var gaps = percentiles("SELECT ms FROM (" +
                                " SELECT extract(epoch FROM r.at - s.started_at)*1000 AS ms FROM " + StepJournal.TABLE + " r JOIN " + started + " s ON s.id = r.order_id" +
                                "  WHERE r.mode = ? AND r.step = 'reserve' AND r.order_id LIKE ?" +
                                " UNION ALL" +
                                " SELECT extract(epoch FROM b.at - r.at)*1000 FROM " + StepJournal.TABLE + " r JOIN " + StepJournal.TABLE + " b ON b.order_id = r.order_id AND b.mode = r.mode" +
-                               "  WHERE r.mode = ? AND r.step = 'reserve' AND b.step = 'submit' AND r.order_id LIKE ?) g",
+                               "  WHERE r.mode = ? AND r.step = 'reserve' AND b.step IN ('submit', 'submit-to-exchange') AND r.order_id LIKE ?) g",
                                mode.name(), prefix + "%", mode.name(), prefix + "%");
         var seconds = wallMs / 1000.0;
         var result  = new BurstResult(mode, orders, wallMs, orders / seconds, STEPS_PER_ORDER * orders / seconds, gaps);

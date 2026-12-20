@@ -9,12 +9,18 @@ trading-demo:
     # real minute, as the simulators' clock runs)
     day-close-after: PT1M
     settlement-after: PT2M
+    # The OrderLifecycle version a new order's workflow starts on. Version 2 (OrderLifecycleV2) is registered beside
+    # version 1 with the upgrade OrderLifecycleV1ToV2, so orders started on 1 can be upgraded from the admin console's
+    # Workflows page (shadow with version 2, Check upgrade, Upgrade all); 2 starts new orders on version 2
+    start-version: 1
 
 essentials:
   workflows:
     enabled: true
     definitions:
       - dk.trustworks.essentials.examples.trading._durable_workflows.e2.OrderLifecycle
+      # Version 2: the submit step and the close timer renamed; the upgrade from 1 is the OrderLifecycleV1ToV2 bean
+      - dk.trustworks.essentials.examples.trading._durable_workflows.e2.OrderLifecycleV2
     # Every activity is transactional: no activity token leaves the process, so there is nothing to sign
     activity-tokens:
       enabled: false
