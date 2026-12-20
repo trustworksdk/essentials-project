@@ -29,13 +29,20 @@ neither.
 
 ## The page
 
-List (type, version, status chips, paging of 25; running counts per version with *Upgrade all*), detail of the clicked
+List (type, version, status chips, paging of 25; running counts per version with *Check upgrade* and *Upgrade all*, every registered version listed even at 0; the Type fields are dropdowns fed by those rows), detail of the clicked
 instance (summary tiles, last error, actions, steps with their attempts and the current step marked, the timeline of
 facts, effects and engine records), and a shadow form (type, version, optional workflow id for a live shadow, input,
-stubs and signals as JSON, mode, starting time) showing outcome, replayed, unstubbed, the result (or its type when
-redacted) and the trace. Every write is confirmed in the console dialog; terminate and upgrade-all require typing the
+stubs and signals as JSON, mode, clock start as a local date-time picker sent as an instant) showing outcome, replayed, unstubbed, the result (or its type when
+redacted) and the trace, plus "Previewed the upgrade from version N" when `upgradeFromVersion` is set. An instance's detail has *Shadow run…*, which fills that form for the instance
+(newest registered version above its own, `LENIENT`) without running it. *Check upgrade*
+is the read-only dry run of *Upgrade all* (`GET …/upgrade-check`, reader role only, so not gated on `write`): asks for
+the target version, then lists would upgrade / would be refused (with reasons) / retry later (each a collapsed, scrolling list with its count, so hundreds of ids keep the buttons on screen) and says
+nothing changed; for a writer, with something to upgrade, its button is *Upgrade all…*, which opens the real (confirmed)
+upgrade to the same version. "?" buttons (`HELP` in `workflows.js`) open plain-language explanations of Check upgrade, Upgrade all, the shadow run
+and its clock start. Every write is confirmed in the console dialog; terminate and upgrade-all require typing the
 id or `type@version`. Writer buttons are disabled, with the role in the tooltip, without the `write` capability. A
 timeline payload shows only when the API returns one. Every API value goes through `esc` (or a helper that escapes).
+The *Upgrades to* column of the per-version counts comes from `GET /workflows/upgrades`, fetched alongside the counts (its failure only drops the column, kept in `wf.upgrades`); each `data-wf-upgrade-info` button opens a read-only popup of the registered `WorkflowUpgrade` (renames, drops, payload conversions), and the Check upgrade / Upgrade all dialogs name the upgrade(s) registered from the version.
 
 ## Tests
 
@@ -43,7 +50,7 @@ No Docker.
 
 | Test | Gates |
 |---|---|
-| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (11 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable) |
+| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (12 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable) |
 | `WorkflowsAdminViewRenderTest` | The console's real `index.html` renders the nav entry, section, stylesheet and script for a reader (and `data-granted="write"` for a writer or admin), and none of it for a viewer with only the writer or payload role, or none |
 | `DurableWorkflowsAdminUiAutoConfigurationTest` | The view bean exists only with the workflows API and the console; `ContributedAdminViews` accepts it; the console's controller is not replaced; both switches; assets packaged; registration |
 

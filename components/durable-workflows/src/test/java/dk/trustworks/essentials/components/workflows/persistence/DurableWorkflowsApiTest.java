@@ -25,7 +25,8 @@ import dk.trustworks.essentials.shared.security.*;
 import org.junit.jupiter.api.*;
 import tools.jackson.databind.node.JsonNodeFactory;
 
-import dk.trustworks.essentials.components.workflows.shadow.StubFailure;
+import dk.trustworks.essentials.components.workflows.shadow.*;
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 
 import java.lang.reflect.Proxy;
 import java.time.*;
@@ -78,6 +79,11 @@ class DurableWorkflowsApiTest {
                 case "history" -> history();
                 case "resume" -> true;
                 case "upgrade" -> WorkflowType.of(NAME.toString(), (Integer) args[2]);
+                case "shadowUpgrade" -> ShadowRun.fromHistory(UpgradeFlow.V2, KNOWN, 0, history()).upgrade(UpgradeFlow.V1_TO_V2);
+                case "shadow" -> args.length == 3 && args[2] instanceof Integer ? ShadowRun.fromHistory(UpgradeFlow.V2, KNOWN, 0, history())
+                                                                                 : ShadowRun.fromHistory(UpgradeFlow.V1, KNOWN, 0, history());
+                case "checkUpgradeAll" -> new UpgradeCheck((WorkflowType) args[0], WorkflowType.of(NAME.toString(), (Integer) args[1]), List.of(KNOWN),
+                                                           Map.of(WorkflowId.of("legacy"), "replay diverged"), Set.of(WorkflowId.of("busy")));
                 case "signal", "cancel", "terminate" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
@@ -186,6 +192,99 @@ class DurableWorkflowsApiTest {
         assertThatThrownBy(() -> types.signalType(WorkflowName.of("Other"), UpgradeFlow.Go.class.getName())).isInstanceOf(IllegalArgumentException.class);
         assertThat(new WorkflowPayloadTypes(UpgradeFlow.registry(UpgradeFlow.V1), Set.of(Integer.class)).signalType(WorkflowName.of("Other"), Integer.class.getName()))
                 .isEqualTo(Integer.class);
+    }
+
+    // ------------------------------------------------------------------------------------------------ upgrade previews
+
+    @Test
+    void a_live_shadow_under_a_version_with_a_registered_upgrade_previews_that_upgrade() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        var preview = api.shadow("p", NAME, new ApiShadowRequest(KNOWN.toString(), 2, null, null, null, null, "LENIENT", null));
+        assertThat(calls).contains("shadowUpgrade").doesNotContain("shadow");
+        assertThat(preview.upgradeFromVersion()).isEqualTo(1);
+        assertThat(preview.outcome()).as(preview.toString()).isNotEqualTo("DIVERGED");
+
+        calls.clear();
+        var byClass = api.shadow("p", NAME, new ApiShadowRequest(KNOWN.toString(), null, UpgradeFlow.V2.getClass().getName(), null, null, null, "LENIENT", null));
+        assertThat(calls).contains("shadowUpgrade");
+        assertThat(byClass.upgradeFromVersion()).isEqualTo(1);
+    }
+
+    @Test
+    void a_live_shadow_under_its_own_version_previews_no_upgrade() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        var same = api.shadow("p", NAME, new ApiShadowRequest(KNOWN.toString(), 1, null, null, null, null, "LENIENT", null));
+        assertThat(calls).doesNotContain("shadowUpgrade");
+        assertThat(same.upgradeFromVersion()).isNull();
+        var current = api.shadow("p", NAME, new ApiShadowRequest(KNOWN.toString(), null, null, null, null, null, "LENIENT", null));
+        assertThat(calls).doesNotContain("shadowUpgrade");
+        assertThat(current.upgradeFromVersion()).isNull();
+    }
+
+    @Test
+    void a_reader_checks_an_upgrade_of_every_running_instance() {
+        assertThatThrownBy(() -> api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2)).isInstanceOf(EssentialsSecurityException.class);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        var check = api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2);
+        assertThat(check).isEqualTo(new ApiUpgradeCheckResult(NAME.toString(), 1, 2, List.of("known"), Map.of("legacy", "replay diverged"), List.of("busy")));
+        assertThat(calls).containsExactly("checkUpgradeAll");
+    }
+
+    @Test
+    void a_reader_lists_the_registered_upgrades_with_their_step_renames_drops_and_payload_conversions() {
+        var registry = UpgradeFlow.registry(UpgradeFlow.V1, UpgradeFlow.V2, UpgradeFlow.V3_NO_STOCK);
+        var v2ToV3 = new WorkflowUpgrade() {
+            @Override
+            public WorkflowType from() {
+                return UpgradeFlow.V2.type();
+            }
+
+            @Override
+            public WorkflowType to() {
+                return UpgradeFlow.V3_NO_STOCK.type();
+            }
+
+            @Override
+            public StepIdMap stepIds() {
+                return StepIdMap.builder().drop("reserve").drop("deadline-v2").build();
+            }
+
+            @Override
+            public PayloadConversion payloads() {
+                return PayloadConversion.builder()
+                                        .input(UpgradeFlow.Input.class, in -> in)
+                                        .result("ship", String.class, r -> r)
+                                        .request(UpgradeFlow.Reserve.class, r -> r)
+                                        .build();
+            }
+        };
+        registry.registerUpgrade(v2ToV3);
+        var upgrades = new DefaultDurableWorkflowsApi(security, engine, new DurableWorkflowsQueries(noDatabase, registry), registry);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+
+        var all = upgrades.getUpgrades("p", Optional.empty());
+
+        assertThat(all).extracting(ApiWorkflowUpgrade::fromVersion, ApiWorkflowUpgrade::toVersion).containsExactly(tuple(1, 2), tuple(1, 3), tuple(2, 3));
+        assertThat(all.get(0)).isEqualTo(new ApiWorkflowUpgrade(NAME.toString(), 1, 2, UpgradeFlow.V1_TO_V2.getClass().getName(),
+                                                                Map.of("deadline", "deadline-v2", "reserve-stock", "reserve"), List.of(), List.of()));
+        assertThat(all.get(0).renamed().keySet()).containsExactly("deadline", "reserve-stock");
+        assertThat(all.get(1).dropped()).containsExactly("reserve-stock");
+        assertThat(all.get(2).upgradeClass()).isEqualTo(v2ToV3.getClass().getName());
+        assertThat(all.get(2).dropped()).containsExactly("deadline-v2", "reserve");
+        assertThat(all.get(2).payloadConversions()).containsExactly("input: " + UpgradeFlow.Input.class.getName(),
+                                                                    "result of step ship: java.lang.String",
+                                                                    "request of every step: " + UpgradeFlow.Reserve.class.getName());
+        assertThat(upgrades.getUpgrades("p", Optional.of(NAME))).isEqualTo(all);
+        assertThat(upgrades.getUpgrades("p", Optional.of(WorkflowName.of("Other")))).isEmpty();
+        assertThat(calls).isEmpty();
+    }
+
+    @Test
+    void listing_the_upgrades_needs_the_reader_role() {
+        assertThatThrownBy(() -> api.getUpgrades("p", Optional.empty())).isInstanceOf(EssentialsSecurityException.class);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_WRITER);
+        assertThatThrownBy(() -> api.getUpgrades("p", Optional.empty())).isInstanceOf(EssentialsSecurityException.class)
+                                                                         .hasMessageContaining(DurableWorkflowsRoles.WORKFLOW_READER);
     }
 
     // ------------------------------------------------------------------------------------------------ shadow mapping

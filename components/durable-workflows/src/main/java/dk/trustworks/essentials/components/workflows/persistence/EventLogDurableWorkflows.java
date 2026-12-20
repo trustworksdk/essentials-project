@@ -32,7 +32,7 @@ import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
-import dk.trustworks.essentials.components.workflows.shadow.ShadowRun;
+import dk.trustworks.essentials.components.workflows.shadow.*;
 import org.slf4j.*;
 
 import dk.trustworks.essentials.components.workflows.upgrade.*;
@@ -425,15 +425,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         registry.upgrade(from, toVersion)
                 .orElseThrow(() -> new IllegalArgumentException("No upgrade of " + from.name() + " from version " + from.version() + " to " + toVersion + " is registered"));
         // the ids first: each upgrade moves its row, which would shift a page read between upgrades
-        var ids = new ArrayList<WorkflowId>();
-        var filter = WorkflowInstanceFilter.all().withType(from).withStatuses(DurableWorkflowsQueries.NOT_STOPPED);
-        for (long offset = 0; ; offset += WorkflowInstanceFilter.DEFAULT_LIMIT) {
-            var page = queries.list(filter.page(offset, WorkflowInstanceFilter.DEFAULT_LIMIT));
-            page.forEach(status -> ids.add(status.id()));
-            if (page.size() < WorkflowInstanceFilter.DEFAULT_LIMIT) {
-                break;
-            }
-        }
+        var ids = notStoppedIds(from);
         var upgraded = new ArrayList<WorkflowId>();
         var refused = new LinkedHashMap<WorkflowId, String>();
         var retryLater = new HashSet<WorkflowId>();
@@ -452,6 +444,52 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
         log.info("Upgraded {} instance(s) of {} from version {} to {}; {} refused, {} to retry later", upgraded.size(), from.name(), from.version(), toVersion, refused.size(), retryLater.size());
         return new UpgradeSummary(from, target, upgraded, refused, retryLater);
+    }
+
+    @Override
+    public UpgradeCheck checkUpgradeAll(WorkflowType from, int toVersion) {
+        requireNonNull(from, "No from provided");
+        var target = new WorkflowType(from.name(), toVersion);
+        var to = registry.definition(target)
+                         .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + from.name() + "' version " + toVersion + " is not registered"));
+        var upgrade = registry.upgrade(from, toVersion)
+                              .orElseThrow(() -> new IllegalArgumentException("No upgrade of " + from.name() + " from version " + from.version() + " to " + toVersion + " is registered"));
+        var wouldUpgrade = new ArrayList<WorkflowId>();
+        var wouldRefuse = new LinkedHashMap<WorkflowId, String>();
+        var retryLater = new HashSet<WorkflowId>();
+        for (var id : notStoppedIds(from)) {
+            var loaded = loadForShadow(from.name(), id);
+            if (loaded.isEmpty() || loaded.get().history().isEmpty()) {
+                wouldRefuse.put(id, "Workflow " + from.name() + "/" + id + " no longer exists or has no history");
+                continue;
+            }
+            // the preview refuses an instance that has moved to another version since the view listed it, as upgrade does
+            var outcome = UpgradePreview.apply(to, upgrade, id, loaded.get().generation(), loaded.get().history());
+            if (outcome.refusal().isEmpty()) {
+                wouldUpgrade.add(id);
+            } else if (outcome.refusal().get().retryLater()) {
+                retryLater.add(id);
+            } else {
+                wouldRefuse.put(id, outcome.refusal().get().getMessage());
+            }
+        }
+        log.debug("Checked the upgrade of {} instance(s) of {} from version {} to {}: {} would upgrade, {} would be refused, {} to retry later",
+                  wouldUpgrade.size() + wouldRefuse.size() + retryLater.size(), from.name(), from.version(), toVersion, wouldUpgrade.size(), wouldRefuse.size(), retryLater.size());
+        return new UpgradeCheck(from, target, wouldUpgrade, wouldRefuse, retryLater);
+    }
+
+    /** The ids of every instance of {@code type} the instances view lists as not stopped, read before anything changes */
+    private List<WorkflowId> notStoppedIds(WorkflowType type) {
+        var ids = new ArrayList<WorkflowId>();
+        var filter = WorkflowInstanceFilter.all().withType(type).withStatuses(DurableWorkflowsQueries.NOT_STOPPED);
+        for (long offset = 0; ; offset += WorkflowInstanceFilter.DEFAULT_LIMIT) {
+            var page = queries.list(filter.page(offset, WorkflowInstanceFilter.DEFAULT_LIMIT));
+            page.forEach(status -> ids.add(status.id()));
+            if (page.size() < WorkflowInstanceFilter.DEFAULT_LIMIT) {
+                break;
+            }
+        }
+        return ids;
     }
 
     @Override
@@ -628,18 +666,32 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         return liveShadow(type.name(), id, recorded -> definition);
     }
 
-    /**
-     * Phase 8: reads the current generation's history in a read-only unit of work (the caller's, or a new one that
-     * writes nothing): no head-row lock, nothing appended, enqueued or snapshotted. A continue that commits between
-     * reading the head row and reading the stream leaves the read generation ending in {@code WorkflowContinuedAsNew};
-     * the read is then repeated for the next generation.
-     */
-    private ShadowRun liveShadow(WorkflowName type, WorkflowId id, java.util.function.Function<WorkflowType, WorkflowDefinition<?, ?>> choose) {
+    @Override
+    public ShadowRun shadowUpgrade(WorkflowName type, WorkflowId id, int toVersion) {
         requireNonNull(type, "No type provided");
-        requireNonNull(id, "No id provided");
-        record Loaded(int generation, List<HistoryEvent> history) {
-        }
-        var loaded = inUnitOfWork(() -> {
+        var target = new WorkflowType(type, toVersion);
+        var to = registry.definition(target)
+                         .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + type + "' version " + toVersion + " is not registered"));
+        var upgrade = new WorkflowUpgrade[1];
+        var run = liveShadow(type, id, recorded -> {
+            upgrade[0] = registry.upgrade(recorded, toVersion)
+                                 .orElseThrow(() -> new IllegalArgumentException("Workflow " + type + "/" + id + " runs version " + recorded.version() +
+                                                                                 "; no upgrade from it to version " + toVersion + " is registered"));
+            return to;
+        });
+        return run.upgrade(upgrade[0]);
+    }
+
+    /** A generation's history as stored, read for a shadow run or an upgrade check */
+    private record Loaded(int generation, List<HistoryEvent> history) {
+    }
+
+    /**
+     * The head generation's history, read without a lock in a read-only unit of work; empty when the instance does not
+     * exist. A continue that commits between reading the head row and the stream is followed to the next generation.
+     */
+    private Optional<Loaded> loadForShadow(WorkflowName type, WorkflowId id) {
+        return inUnitOfWork(() -> {
             for (int read = 0; read < 3; read++) {
                 var generation = readGeneration(type, id, false);
                 if (generation.isEmpty()) {
@@ -651,7 +703,20 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 }
             }
             throw new IllegalStateException("Workflow " + type + "/" + id + " kept continuing as new while its history was read for a shadow run; try again");
-        }).orElseThrow(() -> new IllegalArgumentException("Workflow " + type + "/" + id + " does not exist; there is nothing to shadow"));
+        });
+    }
+
+    /**
+     * Phase 8: reads the current generation's history in a read-only unit of work (the caller's, or a new one that
+     * writes nothing): no head-row lock, nothing appended, enqueued or snapshotted. A continue that commits between
+     * reading the head row and reading the stream leaves the read generation ending in {@code WorkflowContinuedAsNew};
+     * the read is then repeated for the next generation.
+     */
+    private ShadowRun liveShadow(WorkflowName type, WorkflowId id, java.util.function.Function<WorkflowType, WorkflowDefinition<?, ?>> choose) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        var loaded = loadForShadow(type, id)
+                .orElseThrow(() -> new IllegalArgumentException("Workflow " + type + "/" + id + " does not exist; there is nothing to shadow"));
         var where = "Workflow " + type + "/" + id + " (generation " + loaded.generation() + ")";
         if (loaded.history().isEmpty()) {
             throw new IllegalArgumentException(where + " has no history; there is nothing to shadow");

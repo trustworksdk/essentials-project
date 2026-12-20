@@ -22,6 +22,7 @@ import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.engine.UpgradeReplay;
 import dk.trustworks.essentials.components.workflows.persistence.*;
 import dk.trustworks.essentials.components.workflows.shadow.*;
+import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgrade;
 import dk.trustworks.essentials.shared.security.*;
 import tools.jackson.databind.JsonNode;
 
@@ -189,13 +190,52 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     }
 
     @Override
+    public ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion) {
+        reader(principal);
+        requireNonNull(from, "No from provided");
+        var check = workflows.checkUpgradeAll(from, toVersion);
+        var wouldRefuse = new LinkedHashMap<String, String>();
+        check.wouldRefuse().forEach((id, why) -> wouldRefuse.put(id.toString(), why));
+        return new ApiUpgradeCheckResult(from.name().toString(), from.version(), toVersion,
+                                         check.wouldUpgrade().stream().map(Object::toString).toList(), wouldRefuse,
+                                         check.retryLater().stream().map(Object::toString).sorted().toList());
+    }
+
+    @Override
     public List<ApiRunningVersionCount> countRunningPerVersion(Object principal, Optional<WorkflowName> type) {
         reader(principal);
         requireNonNull(type, "No type provided");
-        return queries.countRunningPerVersion().entrySet().stream()
-                      .filter(e -> type.map(t -> t.equals(e.getKey().name())).orElse(true))
-                      .map(e -> new ApiRunningVersionCount(e.getKey().name().toString(), e.getKey().version(), e.getValue()))
-                      .toList();
+        // Every registered version is listed, with 0 when nothing runs on it, so the page shows what an upgrade can
+        // target before any instance exists and after they all stopped; a version only the store knows (VERSION_MISSING) is listed too
+        var counts = new TreeMap<WorkflowType, Long>(Comparator.comparing((WorkflowType t) -> t.name().toString()).thenComparingInt(WorkflowType::version));
+        registry.types().forEach(t -> counts.put(t, 0L));
+        counts.putAll(queries.countRunningPerVersion());
+        return counts.entrySet().stream()
+                     .filter(e -> type.map(t -> t.equals(e.getKey().name())).orElse(true))
+                     .map(e -> new ApiRunningVersionCount(e.getKey().name().toString(), e.getKey().version(), e.getValue()))
+                     .toList();
+    }
+
+    @Override
+    public List<ApiWorkflowUpgrade> getUpgrades(Object principal, Optional<WorkflowName> type) {
+        reader(principal);
+        requireNonNull(type, "No type provided");
+        return registry.upgrades().stream()
+                       .filter(u -> type.map(t -> t.equals(u.from().name())).orElse(true))
+                       .sorted(Comparator.comparing((WorkflowUpgrade u) -> u.from().name().toString()).thenComparingInt(u -> u.from().version())
+                                         .thenComparingInt(u -> u.to().version()))
+                       .map(DefaultDurableWorkflowsApi::toApi)
+                       .toList();
+    }
+
+    private static ApiWorkflowUpgrade toApi(WorkflowUpgrade upgrade) {
+        var stepIds = upgrade.stepIds();
+        var renamed = new LinkedHashMap<String, String>();
+        new TreeMap<>(stepIds.renamed()).forEach((from, to) -> renamed.put(from.toString(), to.toString()));
+        var payloads = upgrade.payloads();
+        return new ApiWorkflowUpgrade(upgrade.from().name().toString(), upgrade.from().version(), upgrade.to().version(), upgrade.getClass().getName(), renamed,
+                                      stepIds.dropped().stream().map(Object::toString).sorted().toList(),
+                                      payloads.isNone() ? List.of() : payloads.describe());
     }
 
     @Override
@@ -212,12 +252,19 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             throw new IllegalArgumentException("Give definitionClass or version, not both");
         }
         ShadowRun run;
+        Integer upgradeFrom = null;
         if (request.workflowId() != null) {
             if (request.input() != null && !request.input().isNull()) {
                 throw new IllegalArgumentException("A shadow of a live instance takes no input: it is recorded");
             }
             var id = WorkflowId.of(request.workflowId());
-            if (request.definitionClass() != null) {
+            Integer target = request.definitionClass() != null ? Integer.valueOf(registeredDefinition(type, request.definitionClass()).type().version()) : request.version();
+            var recorded = target == null ? Optional.<WorkflowType>empty() : workflows.status(type, id).map(WorkflowStatus::type);
+            if (recorded.isPresent() && recorded.get().version() != target && registry.upgrade(recorded.get(), target).isPresent()) {
+                // preview the upgrade itself: renamed steps and converted payloads replay as they would after it
+                run = workflows.shadowUpgrade(type, id, target);
+                upgradeFrom = recorded.get().version();
+            } else if (request.definitionClass() != null) {
                 run = workflows.shadow((Class) registeredDefinition(type, request.definitionClass()).getClass(), id);
             } else if (request.version() != null) {
                 run = workflows.shadow(type, id, request.version());
@@ -273,7 +320,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             run.startingAt(request.startingAt());
         }
         run = mode.equals("STRICT") ? run.strict() : run.lenient();
-        return result(run.run(), payloadReader(principal));
+        return result(run.run(), payloadReader(principal), upgradeFrom);
     }
 
     /**
@@ -287,11 +334,14 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     }
 
     static ApiShadowResult result(ShadowRunResult result) {
-        return result(result, true);
+        return result(result, true, null);
     }
 
-    /** @param payloads false redacts the result to null and every payload in the trace to {@code <redacted TypeName>} */
-    static ApiShadowResult result(ShadowRunResult result, boolean payloads) {
+    /**
+     * @param payloads           false redacts the result to null and every payload in the trace to {@code <redacted TypeName>}
+     * @param upgradeFromVersion the version a previewed upgrade started from; null when the run previewed no upgrade
+     */
+    static ApiShadowResult result(ShadowRunResult result, boolean payloads, Integer upgradeFromVersion) {
         String outcome;
         String reason = null;
         String resultType = null;
@@ -320,7 +370,8 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                           .map(e -> new ApiShadowTraceEntry(e.at(), payloads ? String.valueOf(e.fact()) : redacted(e.fact()),
                                                             e.effects().stream().map(f -> payloads ? String.valueOf(f) : redacted(f)).toList()))
                           .toList();
-        return new ApiShadowResult(outcome, reason, resultType, value, trace, result.unstubbed().stream().map(Object::toString).toList(), result.replayed());
+        return new ApiShadowResult(outcome, reason, resultType, value, trace, result.unstubbed().stream().map(Object::toString).toList(), result.replayed(),
+                                   upgradeFromVersion);
     }
 
     /** The fact's {@code toString} with every application payload replaced by its type name */

@@ -26,7 +26,7 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * HTTP surface for {@link DurableWorkflowsApi}, the {@code durable-workflows} area of the admin API: workflow instances
- * listed and inspected, the operator actions on one instance, version upgrades, running counts per version and shadow
+ * listed and inspected, the operator actions on one instance, version upgrades and their dry run, running counts per version and shadow
  * runs.
  * <p>
  * Lives in a subpackage of {@link AdminApiPaths} so the admin API's {@link AdminApiExceptionHandler} covers it
@@ -109,9 +109,19 @@ public class DurableWorkflowsController {
         return durableWorkflowsApi.upgradeAll(principal(), WorkflowType.of(type, version), toVersion);
     }
 
+    @GetMapping("/workflows/types/{type}/versions/{version}/upgrade-check")
+    public ApiUpgradeCheckResult checkUpgradeAll(@PathVariable String type, @PathVariable int version, @RequestParam int toVersion) {
+        return durableWorkflowsApi.checkUpgradeAll(principal(), WorkflowType.of(type, version), toVersion);
+    }
+
     @GetMapping("/workflows/running-per-version")
     public List<ApiRunningVersionCount> countRunningPerVersion(@RequestParam(required = false) String type) {
         return durableWorkflowsApi.countRunningPerVersion(principal(), Optional.ofNullable(type).filter(t -> !t.isBlank()).map(WorkflowName::of));
+    }
+
+    @GetMapping("/workflows/upgrades")
+    public List<ApiWorkflowUpgrade> getUpgrades(@RequestParam(required = false) String type) {
+        return durableWorkflowsApi.getUpgrades(principal(), Optional.ofNullable(type).filter(t -> !t.isBlank()).map(WorkflowName::of));
     }
 
     @PostMapping("/workflows/{type}/shadow")

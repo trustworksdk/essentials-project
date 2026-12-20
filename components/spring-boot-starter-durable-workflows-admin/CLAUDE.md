@@ -37,8 +37,13 @@ W = `essentials_workflow_writer`, P = `essentials_workflow_payload_reader` (need
 | `POST …/resume` | `resumeDiverged` | W |
 | `POST …/upgrade?toVersion=` (404 unknown, 409 refused) | `upgrade` | W |
 | `POST /workflows/types/{type}/versions/{version}/upgrade?toVersion=` | `upgradeAll` | W |
-| `GET /workflows/running-per-version?type=` | `countRunningPerVersion` | R |
+| `GET /workflows/types/{type}/versions/{version}/upgrade-check?toVersion=` (dry run of `upgradeAll`) | `checkUpgradeAll` | R (writes nothing) |
+| `GET /workflows/running-per-version?type=` (every registered version, 0 when none runs) | `countRunningPerVersion` | R |
+| `GET /workflows/upgrades?type=` (registered `WorkflowUpgrade`s, read-only: step renames/drops, payload conversions) | `getUpgrades` | R |
 | `POST /workflows/{type}/shadow` body `ApiShadowRequest` | `shadow` | R (+P for payloads; writes nothing) |
+
+A live shadow (`workflowId` plus another `version`/`definitionClass`) previews the registered upgrade; its result's
+`upgradeFromVersion` is then the instance's version, null otherwise.
 
 The instance actions answer `{"accepted": true}` (`DurableWorkflowsActionResult`) or 404.
 

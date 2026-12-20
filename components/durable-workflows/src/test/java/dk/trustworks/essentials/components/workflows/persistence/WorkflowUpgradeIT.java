@@ -22,6 +22,7 @@ import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import dk.trustworks.essentials.components.workflows.shadow.ShadowOutcome;
 import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgradeRefusedException;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.*;
@@ -317,6 +318,75 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         assertThat(workflows.upgrade(NAME, running, 2)).isEqualTo(V2_PICKY.type());
         plain.forEach(id -> workflows.signal(NAME, id, new Go("test")));
         plain.forEach(id -> awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED));
+    }
+
+    @Test
+    void check_upgrade_all_predicts_upgrade_all_and_writes_nothing() {
+        var workflows = startWorkflows(registry(V1, V2_PICKY));
+        var plain = List.of(newId(), newId());
+        var legacy = WorkflowId.of("legacy-" + UUID.randomUUID());
+        var running = newId();
+        var control = control(running.toString());
+        control.block = true;
+        plain.forEach(id -> workflows.start(V1.type(), id, transactional(id, true)));
+        workflows.start(V1.type(), legacy, transactional(legacy, true));
+        workflows.start(V1.type(), running, new Input(running.toString(), true, true, null));
+        plain.forEach(id -> awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL));
+        awaitStatus(NAME, legacy, WorkflowInstanceStatus.WAITING_SIGNAL);
+        awaitHistory(running, ActivityStarted.class);
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> workflows.queries().countRunningPerVersion(NAME).getOrDefault(1, 0L) == 4);
+        var all = new ArrayList<>(plain);
+        all.add(legacy);
+        all.add(running);
+        var historiesBefore = all.stream().map(id -> workflows.history(NAME, id).size()).toList();
+
+        var check = workflows.checkUpgradeAll(V1.type(), 2);
+
+        assertThat(check.from()).isEqualTo(V1.type());
+        assertThat(check.to()).isEqualTo(V2_PICKY.type());
+        assertThat(check.wouldUpgrade()).containsExactlyInAnyOrderElementsOf(plain);
+        assertThat(check.wouldRefuse()).as(check.toString()).containsOnlyKeys(legacy);
+        assertThat(check.retryLater()).containsExactly(running);
+        // nothing written: every instance still runs version 1 with the history it had
+        all.forEach(id -> assertThat(workflows.status(NAME, id).orElseThrow().type()).isEqualTo(V1.type()));
+        assertThat(all.stream().map(id -> workflows.history(NAME, id).size()).toList()).isEqualTo(historiesBefore);
+
+        // and the real upgrade agrees with the check
+        var summary = workflows.upgradeAll(V1.type(), 2);
+        assertThat(summary.upgraded()).containsExactlyInAnyOrderElementsOf(check.wouldUpgrade());
+        assertThat(summary.refused()).containsOnlyKeys(check.wouldRefuse().keySet());
+        assertThat(summary.retryLater()).isEqualTo(check.retryLater());
+        control.release.countDown();
+        awaitHistory(running, ActivityCompleted.class);
+    }
+
+    @Test
+    void check_upgrade_all_refuses_an_unregistered_target_or_upgrade() {
+        var workflows = startWorkflows(registry(V1, V2_PICKY));
+        assertThatThrownBy(() -> workflows.checkUpgradeAll(V1.type(), 9)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not registered");
+        assertThatThrownBy(() -> workflows.checkUpgradeAll(V2_PICKY.type(), 1)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void a_shadow_upgrade_replays_renamed_steps_where_a_plain_shadow_under_the_new_version_diverges() {
+        var workflows = startWorkflows(registry(V1, V2));
+        var id = newId();
+        workflows.start(V1.type(), id, transactional(id, true));
+        awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL);
+        var historyBefore = workflows.history(NAME, id).size();
+
+        // V2 renames reserve-stock to reserve: without the upgrade's step id map the replay contradicts the history
+        var plain = workflows.shadow(NAME, id, 2).lenient().run();
+        assertThat(plain.outcome()).isInstanceOf(ShadowOutcome.Diverged.class);
+
+        var preview = workflows.shadowUpgrade(NAME, id, 2).lenient().run();
+        assertThat(preview.outcome()).as(preview.toString()).isNotInstanceOf(ShadowOutcome.Diverged.class);
+        assertThat(workflows.status(NAME, id).orElseThrow().type()).isEqualTo(V1.type());
+        assertThat(workflows.history(NAME, id)).hasSize(historyBefore);
+
+        assertThatThrownBy(() -> workflows.shadowUpgrade(NAME, id, 1)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("no upgrade");
+        workflows.signal(NAME, id, new Go("test"));
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
     }
 
     // ------------------------------------------------------------------------------------------------ helpers

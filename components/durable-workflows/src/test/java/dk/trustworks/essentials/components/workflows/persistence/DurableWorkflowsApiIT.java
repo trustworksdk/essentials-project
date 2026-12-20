@@ -64,6 +64,8 @@ class DurableWorkflowsApiIT extends AbstractWorkflowIT {
         });
         assertThat(api.countRunningPerVersion("admin", Optional.of(NAME))).contains(new ApiRunningVersionCount(NAME.toString(), 1,
                 api.getInstances("admin", Optional.of(NAME), Optional.of(1), DurableWorkflowsQueries.NOT_STOPPED, 0, 1000).total()));
+        // a registered version is listed even with nothing running on it, so an upgrade target shows before it is used
+        assertThat(api.countRunningPerVersion("admin", Optional.of(NAME))).extracting(ApiRunningVersionCount::version).containsExactly(1, 2);
 
         // get: the timeline of facts and effects, and the steps with their attempts
         var detail = api.getInstance("admin", NAME, id).orElseThrow();
@@ -84,9 +86,13 @@ class DurableWorkflowsApiIT extends AbstractWorkflowIT {
         assertThat(shadow.outcome()).isEqualTo("COMPLETED");
         assertThat(shadow.result().asString()).isEqualTo("done");
         assertThat(shadow.replayed()).isEqualTo(2);
-        // the pre-deploy check under version 2: a shadow maps only recorded upgrades, and version 2 renames the reserve step
-        assertThat(api.shadow("admin", NAME, new ApiShadowRequest(id.toString(), 2, null, null, null, null, "LENIENT", null)).outcome())
-                .isEqualTo("DIVERGED");
+        // the pre-deploy check under version 2, which renames the reserve step: the shadow previews the registered
+        // upgrade from version 1, so the renamed step replays as it will after the upgrade below (G152)
+        var preview = api.shadow("admin", NAME, new ApiShadowRequest(id.toString(), 2, null, null, null, null, "LENIENT", null));
+        assertThat(preview.outcome()).as(preview.toString()).isEqualTo("WAITING");
+        assertThat(preview.upgradeFromVersion()).isEqualTo(1);
+        var check = api.checkUpgradeAll("admin", WorkflowType.of(NAME.toString(), 1), 2);
+        assertThat(check.wouldUpgrade()).contains(id.toString());
         assertThat(history(NAME, id)).hasSize(historyBefore);
 
         // upgrade to version 2, then signal Go as JSON

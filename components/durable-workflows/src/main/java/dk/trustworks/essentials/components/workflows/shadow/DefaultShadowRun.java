@@ -53,7 +53,7 @@ final class DefaultShadowRun implements ShadowRun {
      * Decision G114: the replay compares requests the way the persistent engine and an upgrade do ({@code RequestEquality.json}
      * over the history mapper), so a shadow never reports a divergence an upgrade would not
      */
-    private static final RequestEquality                           ENGINE_EQUALITY = RequestEquality.json(WorkflowJson.mapper());
+    private static final RequestEquality                           ENGINE_EQUALITY = UpgradePreview.ENGINE_EQUALITY;
     private final int                                              generation;
 
     DefaultShadowRun(WorkflowDefinition<?, ?> definition) {
@@ -317,17 +317,9 @@ final class DefaultShadowRun implements ShadowRun {
          * the seed itself when the upgrade is refused, with the refusal in {@link #divergence}
          */
         private List<HistoryEvent> upgraded() {
-            var name = definition.type().name();
-            var store = new InMemoryHistoryStore().generation(generation);
-            store.append(name, id, 0, seed);
-            var upgrading = new TransitionLoop(store, ActivityTypeResolver.anyRequest(), ENGINE_EQUALITY).generation(generation);
-            try {
-                upgrading.upgrade(definition, upgrade, id, seed.getLast().at(), store.load(name, id));
-            } catch (WorkflowUpgradeRefusedException e) {
-                divergence = e.getMessage();
-                return seed;
-            }
-            return store.load(name, id);
+            var outcome = UpgradePreview.apply(definition, upgrade, id, generation, seed);
+            outcome.refusal().ifPresent(refusal -> divergence = refusal.getMessage());
+            return outcome.history();
         }
 
         /** One transition at {@link #now}, recorded in the trace; the snapshot taken when due */

@@ -40,6 +40,9 @@
     /* ── State ────────────────────────────────────────────────────────────────────────────── */
     const wf = {
         type: '', version: '', statuses: new Set(), offset: 0, limit: 25,
+        types: [],                // the type names the running-per-version count lists: the Type dropdowns' options
+        versions: {},             // per type name, the versions that count lists (every registered one)
+        upgrades: null,           // the registered upgrades (GET /workflows/upgrades); null when they could not be loaded
         selected: null,           // { type, workflowId }
         flash: null,              // { kind, text } after an action
         shadow: { type: '', version: '', workflowId: '', input: '', stubs: '[]', signals: '[]', mode: 'STRICT', startingAt: '',
@@ -58,6 +61,81 @@
     };
     const enc = encodeURIComponent;
     const json = (v) => esc(JSON.stringify(v, null, 2));
+    /* ── Help: what each upgrade and shadow control does, opened from a "?" button as a dialog ─── */
+    const HELP = {
+        check: {
+            title: 'Check upgrade: a dry run of Upgrade all',
+            body: `<p>Answers "if I pressed <strong>Upgrade all</strong> now, what would happen to each instance?" without changing anything.</p>
+              <p>For every running instance of this version it takes a copy of the instance's history, applies the upgrade registered
+                 from this version to the target version (its step renames and payload conversions) and replays the copy against the
+                 target version's definition, in memory. That is the same check the real upgrade makes, so the two agree.</p>
+              <p>The result sorts the instances into three lists:</p>
+              <ul><li><strong>Would be upgraded</strong>: the history replays against the target version.</li>
+                  <li><strong>Would be refused</strong>, with the reason: for example the target version takes a different step than the
+                      instance already recorded, so its history no longer fits. A refused instance would stay on its version and keep running there.</li>
+                  <li><strong>Retry later</strong>: an activity of the instance is running right now. The upgrade waits for it; run it again shortly.</li></ul>
+              <p>The upgrade it applies is the one shown in the <strong>Upgrades to</strong> column of this version's row: press it to see
+                 its step renames, dropped steps and payload conversions.</p>
+              <p>Nothing is written: no history, no status, no messages. It needs only the reader role.</p>
+              <p>It is a snapshot. An instance that moves on after the check is judged again when the real upgrade runs.</p>`
+        },
+        upgradeAll: {
+            title: 'Upgrade all: move every running instance to another version',
+            body: `<p>Moves every running instance of this version to the target version, one instance at a time, through the upgrade
+                 registered between the two versions.</p>
+              <ul><li>An instance whose history replays against the target version is <strong>upgraded</strong>: its timeline gets a
+                      <span class="mono">WorkflowUpgraded</span> entry, and from then on it follows the target version's steps, its
+                      pending timers and steps under the new names.</li>
+                  <li>An instance whose history does not replay is <strong>refused</strong>. It is left untouched on its old version and keeps running there.</li>
+                  <li>An instance with an activity running right now is <strong>busy</strong> and skipped. Run Upgrade all again later to pick it up.</li></ul>
+              <p>The registered upgrade is shown in the <strong>Upgrades to</strong> column of this version's row: press it to see exactly
+                 which steps it renames or drops and which payloads it converts. Without one, Upgrade all is rejected.</p>
+              <p>Instances that have already stopped (completed, failed, terminated) are not touched. Neither is the version new instances
+                 start on: that is the application's setting.</p>
+              <p>There is no undo: the console has no downgrade. Run <strong>Check upgrade</strong> first to see the outcome without
+                 changing anything. Needs the writer role, and you confirm by typing <span class="mono">type@version</span>.</p>`
+        },
+        shadow: {
+            title: 'Shadow run: try a workflow definition without running it for real',
+            body: `<p>Runs a workflow definition in memory: the same code the engine runs, but nothing is written, no activity runs and
+                 no message is sent. Use it to see what a definition would do before trusting it with real instances.</p>
+              <p><strong>Two kinds of shadow</strong></p>
+              <ul><li><strong>New instance</strong>: leave <em>Workflow id</em> empty and give the start <em>Input</em> as JSON. The shadow
+                      starts a fresh instance from that input.</li>
+                  <li><strong>Live instance</strong>: give the <em>Workflow id</em> of an existing instance (in the Instances list, or press
+                      <em>Shadow run…</em> in an instance's detail). The shadow replays its recorded history, then carries on from where it
+                      is now. With a <em>Version</em> other than the instance's own, it first applies the registered upgrade, previewing
+                      what an upgrade would do to this instance.</li></ul>
+              <p><strong>What stands in for the real world</strong></p>
+              <ul><li><em>Stubs</em> are the results activities return, matched by request type. No activity is ever really called.</li>
+                  <li><em>Mode</em>: <strong>STRICT</strong> stops at the first activity that has no stub, so you script every result;
+                      <strong>LENIENT</strong> completes it with a placeholder and lists it under <em>unstubbed</em>, which is enough for a quick look.</li>
+                  <li><em>Signals</em> are delivered at a time after the shadow's start, for example <span class="mono">PT5M</span> for five minutes later.</li>
+                  <li>Time is virtual: timers do not wait. When nothing else is left to do, the clock jumps to the next timer.</li></ul>
+              <p><strong>The result</strong> shows the outcome (completed, waiting, or diverged, meaning the history no longer fits the definition),
+                 how much history replayed, which activities had no stub, and a trace of every step.</p>`
+        },
+        startingAt: {
+            title: 'Clock start (live instance only)',
+            body: `<p>A shadow keeps its own, virtual clock. For a live instance that clock starts by default at the time of the instance's
+                 last history entry, the moment it last did something.</p>
+              <p>Set a later time to continue the instance as if it picked up again then, for example after an outage:</p>
+              <ul><li>a timer that is due by then fires as soon as the shadow starts;</li>
+                  <li>the delays of the <em>Signals</em> count from this time.</li></ul>
+              <p>It cannot be earlier than the last history entry. The time is in your browser's time zone. Most of the time, leave it empty.</p>`
+        }
+    };
+    const helpButton = (topic) => `<button type="button" class="btn btn-sm wf-help" data-wf-help="${topic}" aria-label="${esc(HELP[topic].title)}"
+                                     title="What does this do?">?</button>`;
+    const openHelp = (topic) => openDialog({ title: HELP[topic].title, body: `<div class="wf-help-body">${HELP[topic].body}</div>`, confirmLabel: 'Close', danger: false });
+
+    /* A Type dropdown: the known types, plus the current value when it is not among them (a type typed before, or one
+       the store no longer lists), so a re-render never drops a choice. */
+    const typeSelect = (id, value, anyLabel) => {
+        const names = value && !wf.types.includes(value) ? [value, ...wf.types] : wf.types;
+        return `<select id="${id}">${anyLabel != null ? `<option value="" ${value ? '' : 'selected'}>${esc(anyLabel)}</option>` : ''}${
+            names.map((n) => `<option value="${esc(n)}" ${n === value ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`;
+    };
     const writeAttrs = (applicable, why) => (!canWrite() ? `disabled title="Requires ${WRITER}"`
                                                          : applicable ? '' : `disabled title="${esc(why)}"`);
 
@@ -83,7 +161,7 @@
 
     function toolbar() {
         return `<div class="toolbar">
-          <label>Type <input type="text" id="wfType" value="${esc(wf.type)}" placeholder="any" size="18"></label>
+          <label>Type ${typeSelect('wfType', wf.type, 'any')}</label>
           <label>Version <input type="number" id="wfVersion" value="${esc(wf.version)}" placeholder="any" min="1" style="width:6em"></label>
           <div class="wf-chips" role="group" aria-label="Status filter">${STATUSES.map((s) =>
             `<button class="chip wf-chip" data-wf-status="${s}" aria-pressed="${wf.statuses.has(s)}">${esc(s)}</button>`).join('')}</div>
@@ -92,20 +170,91 @@
         </div>`;
     }
 
+    /* ── Registered upgrades: code in the application, shown read-only ───────────────────────── */
+    const upgradesFrom = (type, version) => (wf.upgrades ?? []).filter((u) => u.type === type && u.fromVersion === Number(version));
+    const simpleName = (className) => String(className ?? '').split('.').pop();
+    const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
+    const upgradeLabel = (u) => {
+        const renames = Object.keys(u.renamed ?? {}).length;
+        const drops = (u.dropped ?? []).length;
+        const parts = [renames ? plural(renames, 'rename', 'renames') : '', drops ? plural(drops, 'drop', 'drops') : ''].filter(Boolean);
+        return `v${num(u.toVersion)} · ${parts.length ? parts.join(', ') : 'no changes'}${(u.payloadConversions ?? []).length ? ' · payloads converted' : ''}`;
+    };
+    /* One line per upgrade registered from a version, for the Check upgrade and Upgrade all dialogs */
+    const registeredUpgradeNote = (type, version, what) => {
+        if (wf.upgrades == null) return '';
+        const from = upgradesFrom(type, version);
+        if (!from.length) {
+            return `<p class="wf-upgrade-note">No upgrade is registered from this version, so ${esc(what)} is rejected for any To version.</p>`;
+        }
+        return `<p class="wf-upgrade-note">${from.map((u) => {
+            const renamed = Object.entries(u.renamed ?? {}).map(([a, b]) => `${esc(a)} → ${esc(b)}`).join(', ');
+            const dropped = (u.dropped ?? []).map(esc).join(', ');
+            return `Registered upgrade: v${num(u.fromVersion)} → v${num(u.toVersion)} by <span class="mono">${esc(simpleName(u.upgradeClass))}</span>` +
+                   (renamed ? `, renames ${renamed}` : '') + (dropped ? `, drops ${dropped}` : '') +
+                   ((u.payloadConversions ?? []).length ? `, converts ${plural(u.payloadConversions.length, 'payload type', 'payload types')}` : '') +
+                   (!renamed && !dropped && !(u.payloadConversions ?? []).length ? ', no step or payload changes' : '');
+        }).join('<br>')}<br>${from.length === 1 ? `A To version other than v${num(from[0].toVersion)} is rejected.` : 'Any other To version is rejected.'}</p>`;
+    };
+    function openUpgradeInfo(type, fromVersion, toVersion) {
+        const u = (wf.upgrades ?? []).find((x) => x.type === type && x.fromVersion === Number(fromVersion) && x.toVersion === Number(toVersion));
+        if (!u) return;
+        const renamed = Object.entries(u.renamed ?? {});
+        const list = (items, none) => items.length ? `<ul>${items.map((it) => `<li class="mono">${esc(it)}</li>`).join('')}</ul>` : `<p>${nil('none')}: ${esc(none)}</p>`;
+        openDialog({
+            title: `Upgrade of ${type}: v${u.fromVersion} → v${u.toVersion}`, confirmLabel: 'Close', danger: false,
+            body: `<div class="wf-upgrade-info">
+                <p><code class="mono">${esc(u.type)}</code> v${num(u.fromVersion)} → v${num(u.toVersion)}, by
+                   <span class="mono">${esc(u.upgradeClass)}</span></p>
+                <h4>Renamed steps</h4>
+                ${renamed.length ? table([{ label: 'From' }, { label: 'To' }],
+                    renamed.map(([a, b]) => `<tr><td class="mono">${esc(a)}</td><td class="mono">${esc(b)}</td></tr>`), { empty: 'none' })
+                                 : `<p>${nil('none')}: no step is renamed.</p>`}
+                <p class="wf-upgrade-hint">A timer with the same name as a renamed or dropped step is renamed or dropped with it.</p>
+                <h4>Dropped steps</h4>
+                ${list(u.dropped ?? [], 'no step is dropped.')}
+                <h4>Payload conversions</h4>
+                ${list(u.payloadConversions ?? [], 'no payload is converted.')}
+                <p>Check upgrade and Upgrade all apply exactly this; it is code in the application, shown here read-only.</p>
+              </div>`
+        });
+    }
+
     async function countsCard() {
         let counts;
         try {
-            counts = await api(`/workflows/running-per-version?type=${enc(wf.type)}`);
+            /* Unfiltered: the rows also feed the Type dropdowns, so they list every type, not just the chosen one.
+               The registered upgrades load alongside; a failure of them only leaves out the Upgrades to column. */
+            const [c, upgrades] = await Promise.all([api(`/workflows/running-per-version`), api(`/workflows/upgrades`).catch(() => null)]);
+            counts = c;
+            wf.upgrades = Array.isArray(upgrades) ? upgrades : null;
         } catch (err) {
             return card('Running per version', errorState(err, READER));
         }
-        const rows = counts.map((c) => `<tr>
+        const withUpgrades = wf.upgrades != null;
+        const upgradesCell = (c) => {
+            if (!withUpgrades) return '';
+            const from = upgradesFrom(c.type, c.version);
+            return `<td>${from.length ? from.map((u) => `<button type="button" class="btn btn-sm wf-upgrade-link" data-wf-upgrade-info
+                 data-type="${esc(u.type)}" data-from="${esc(u.fromVersion)}" data-to="${esc(u.toVersion)}"
+                 title="Show what this upgrade renames, drops and converts">${esc(upgradeLabel(u))}</button>`).join(' ') : nil('none')}</td>`;
+        };
+        wf.types = [...new Set(counts.map((c) => c.type))];
+        wf.versions = {};
+        counts.forEach((c) => (wf.versions[c.type] ??= []).push(c.version));
+        const rows = counts.filter((c) => !wf.type || c.type === wf.type).map((c) => `<tr>
             <td class="mono">${esc(c.type)}</td><td class="num">${num(c.version)}</td><td class="num">${num(c.running)}</td>
-            <td><button class="btn btn-sm" data-wf-upgrade-all data-type="${esc(c.type)}" data-version="${esc(c.version)}"
+            ${upgradesCell(c)}
+            <td><button class="btn btn-sm" data-wf-check-upgrade data-type="${esc(c.type)}" data-version="${esc(c.version)}"
+                 ${c.running > 0 ? 'title="Dry run: reports what Upgrade all would do, changes nothing"' : 'disabled title="Nothing running on this version"'}>Check upgrade…</button>
+              <button class="btn btn-sm" data-wf-upgrade-all data-type="${esc(c.type)}" data-version="${esc(c.version)}"
                  ${writeAttrs(c.running > 0, 'Nothing running on this version')}>Upgrade all…</button></td></tr>`);
         return card('Running per version',
-            table([{ label: 'Type' }, { label: 'Version', num: true }, { label: 'Running', num: true }, { label: '', width: '140px' }], rows,
-                  { empty: 'No running instances' }),
+            `<div class="wf-card-help">Check upgrade… shows what an upgrade would do, changing nothing ${helpButton('check')}
+               · Upgrade all… moves the running instances to another version ${helpButton('upgradeAll')}</div>` +
+            table([{ label: 'Type' }, { label: 'Version', num: true }, { label: 'Running', num: true },
+                   ...(withUpgrades ? [{ label: 'Upgrades to' }] : []), { label: '', width: '260px' }], rows,
+                  { empty: 'No workflow types registered' }),
             'GET /workflows/running-per-version', true);
     }
 
@@ -175,6 +324,7 @@
             <button class="btn btn-sm" data-wf-action="retry" ${writeAttrs(!ended && !!i.currentStep, 'No step to retry')}>Retry step now</button>
             <button class="btn btn-sm" data-wf-action="resume" ${writeAttrs(i.status === 'DIVERGED', 'Only a diverged instance resumes')}>Resume</button>
             <button class="btn btn-sm" data-wf-action="upgrade" ${writeAttrs(!ended, 'The instance has ended')}>Upgrade…</button>
+            <button class="btn btn-sm" data-wf-shadow-this title="Fill in the shadow run below for this instance, under the newest version when there is one">Shadow run…</button>
             <div class="spacer"></div>
             <button class="btn btn-sm btn-danger" data-wf-action="cancel" ${writeAttrs(!ended, 'The instance has ended')}>Cancel…</button>
             <button class="btn btn-sm btn-danger" data-wf-action="terminate" ${writeAttrs(!ended, 'The instance has ended')}>Terminate…</button>
@@ -345,17 +495,18 @@
     function shadowCard() {
         const s = wf.shadow;
         const form = `<div class="wf-form">
-            <label>Type <input type="text" id="wfShType" value="${esc(s.type || wf.type)}" size="18"></label>
+            <label>Type ${typeSelect('wfShType', s.type || wf.type || wf.types[0] || '', null)}</label>
             <label>Version <input type="number" id="wfShVersion" value="${esc(s.version)}" placeholder="current" min="1" style="width:6em"></label>
             <label>Workflow id <input type="text" id="wfShId" value="${esc(s.workflowId)}" placeholder="new instance" size="22"></label>
             <label>Mode <select id="wfShMode">${['STRICT', 'LENIENT'].map((m) => `<option ${m === s.mode ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
-            <label>Starting at (live instance only) <input type="text" id="wfShStart" value="${esc(s.startingAt)}" placeholder="last history entry (ISO instant)" size="22"></label>
+            <label>Clock start (live instance only, optional) <span class="wf-inline"><input type="datetime-local" step="1" id="wfShStart"
+                   value="${esc(s.startingAt)}" title="Empty: the instance's last history entry">${helpButton('startingAt')}</span></label>
             <label class="wf-wide">Input (JSON, for a new instance)<textarea class="wf-textarea" id="wfShInput" rows="3" spellcheck="false">${esc(s.input)}</textarea></label>
             <label class="wf-wide">Stubs (JSON array of { requestType, resultType, result } or { requestType, failure, exceptionType? })
               <textarea class="wf-textarea" id="wfShStubs" rows="5" spellcheck="false">${esc(s.stubs)}</textarea></label>
             <label class="wf-wide">Signals (JSON array of { after, payloadType, payload }, after as an ISO duration)
               <textarea class="wf-textarea" id="wfShSignals" rows="3" spellcheck="false">${esc(s.signals)}</textarea></label>
-            <div><button class="btn btn-sm" data-wf-shadow>Run shadow</button>
+            <div><button class="btn btn-sm" data-wf-shadow>Run shadow</button> ${helpButton('shadow')}
               <span class="nil">Writes nothing; runs the definition against the stubs.</span></div>
           </div>`;
         return card('Shadow run', form + shadowResult(), 'POST /workflows/{type}/shadow');
@@ -373,7 +524,12 @@
         /* A redacted result keeps its type: the result is null, resultType is not. */
         const result = r.result != null ? `<pre class="code wf-pre">${json(r.result)}</pre>`
                      : r.resultType ? `<div class="nil">${esc(r.resultType)} · result not returned</div>` : '';
-        return `<div class="kpi-row">
+        /* A live shadow under another version than the instance's previews the registered upgrade to that version. */
+        const upgrade = r.upgradeFromVersion != null
+            ? `<div class="banner banner-info"><span aria-hidden="true">●</span><div>Previewed the upgrade from version ${num(r.upgradeFromVersion)}
+                 to ${s.version ? `version ${esc(s.version)}` : 'the requested version'}. Nothing was changed.</div></div>`
+            : '';
+        return `${upgrade}<div class="kpi-row">
             ${tile('Outcome', badge(kind, String(r.outcome)), r.reason ? esc(r.reason) : '')}
             ${tile('Replayed', num(r.replayed), 'recorded facts replayed first')}
             ${tile('Unstubbed', num(r.unstubbed.length), r.unstubbed.map(esc).join(', '), r.unstubbed.length > 0)}
@@ -453,13 +609,21 @@
         if (d) openDialog({ ...d, onConfirm: () => perform(d.confirmLabel, d.run) });
     }
 
-    function confirmUpgradeAll(type, version) {
+    /* A list of workflow ids (or id: reason pairs) in a dialog: collapsed under a counted heading and scrolling inside a
+       bounded box, so a few hundred instances do not push the dialog's buttons off the screen. */
+    const idList = (heading, items, open = false) => !items.length ? '' :
+        `<details class="wf-ids" ${open ? 'open' : ''}><summary>${esc(heading)} (${num(items.length)})</summary><ul>${items.map((it) =>
+            Array.isArray(it) ? `<li><span class="mono">${esc(it[0])}</span>: ${esc(it[1])}</li>` : `<li class="mono">${esc(it)}</li>`).join('')}</ul></details>`;
+
+    function confirmUpgradeAll(type, version, toVersion = Number(version) + 1) {
         openDialog({
             title: `Upgrade every instance of ${type} v${version}?`, confirmLabel: 'Upgrade all', danger: true,
             requireText: `${type}@${version}`,
             body: `<p>Moves every running instance of <code class="mono">${esc(type)}</code> version ${esc(version)} to the target
-                   version. An instance whose history does not replay against it is refused and stays where it is.</p>
-                   <label for="wfAllToVersion">To version</label><input type="number" id="wfAllToVersion" min="1" value="${esc(Number(version) + 1)}">`,
+                   version. An instance whose history does not replay against it is refused and stays where it is. There is no
+                   undo; <em>Check upgrade</em> shows the outcome first without changing anything.</p>
+                   <label for="wfAllToVersion">To version</label><input type="number" id="wfAllToVersion" min="1" value="${esc(toVersion)}">
+                   ${registeredUpgradeNote(type, version, 'Upgrade all')}`,
             onConfirm: async () => {
                 try {
                     const r = await api(`/workflows/types/${enc(type)}/versions/${enc(version)}/upgrade?toVersion=${enc(field('wfAllToVersion'))}`, { method: 'POST' });
@@ -467,13 +631,58 @@
                     openDialog({
                         title: `Upgraded ${r.upgraded.length} to v${r.toVersion}`, confirmLabel: 'Close', danger: false,
                         body: `<p>${num(r.upgraded.length)} upgraded, ${num(refused.length)} refused, ${num(r.retryLater.length)} busy (try again later).</p>
-                          ${refused.length ? `<ul>${refused.map(([wid, why]) => `<li><span class="mono">${esc(wid)}</span>: ${esc(why)}</li>`).join('')}</ul>` : ''}`
+                          ${idList('Refused', refused, true)}${idList('Busy, try again later', r.retryLater)}`
                     });
                 } catch (err) {
                     openDialog({ title: 'Upgrade failed', confirmLabel: 'Close', danger: false, body: errorState(err, WRITER) });
                 }
                 await refresh();
             }
+        });
+    }
+
+    /* The read-only dry run of upgrade all: needs only the reader role, so it is not gated on the write capability. */
+    function checkUpgradeAll(type, version) {
+        openDialog({
+            title: `Check an upgrade of every instance of ${type} v${version}`, confirmLabel: 'Check', danger: false,
+            body: `<p>Reports, for every running instance of <code class="mono">${esc(type)}</code> version ${esc(version)}, whether
+                   Upgrade all would upgrade it, refuse it or have to retry it later. A dry run: nothing is changed.</p>
+                   <label for="wfCheckToVersion">To version</label><input type="number" id="wfCheckToVersion" min="1" value="${esc(Number(version) + 1)}">
+                   ${registeredUpgradeNote(type, version, 'the check')}`,
+            onConfirm: async () => {
+                try {
+                    const r = await api(`/workflows/types/${enc(type)}/versions/${enc(version)}/upgrade-check?toVersion=${enc(field('wfCheckToVersion'))}`);
+                    const refused = Object.entries(r.wouldRefuse ?? {});
+                    /* The check only reports. A writer can go on from here to the real upgrade to the same version, which
+                       still asks for its own confirmation; a reader just closes it. */
+                    const next = canWrite() && r.wouldUpgrade.length > 0;
+                    openDialog({
+                        title: `Upgrade check: v${r.fromVersion} to v${r.toVersion}`, confirmLabel: next ? 'Upgrade all…' : 'Close', danger: false,
+                        ...(next ? { onConfirm: () => confirmUpgradeAll(r.type, r.fromVersion, r.toVersion) } : {}),
+                        body: `<p>Nothing was changed. If <code class="mono">${esc(r.type)}</code> v${num(r.fromVersion)} were upgraded to v${num(r.toVersion)} now:
+                               ${num(r.wouldUpgrade.length)} would be upgraded, ${num(refused.length)} would be refused,
+                               ${num(r.retryLater.length)} busy (an activity attempt is running; retry later).</p>
+                          ${idList('Would be refused', refused, true)}${idList('Retry later', r.retryLater)}${idList('Would be upgraded', r.wouldUpgrade)}
+                          ${next ? '<p>Upgrade all upgrades them for real and asks for confirmation first. Instances that changed since this check are judged again.</p>' : ''}`
+                    });
+                } catch (err) {
+                    openDialog({ title: 'Upgrade check failed', confirmLabel: 'Close', danger: false, body: errorState(err, READER) });
+                }
+            }
+        });
+    }
+
+    /* Fills in the shadow form for a live instance: under the newest registered version above its own, so the
+       shadow previews that upgrade; under its own version (left empty) when there is none. LENIENT, so an activity
+       without a stub does not stop the preview. The operator still presses Run shadow. */
+    function shadowThis({ type, id, version }) {
+        const newer = (wf.versions[type] ?? []).filter((v) => v > Number(version));
+        Object.assign(wf.shadow, { type, workflowId: id, version: newer.length ? String(Math.max(...newer)) : '',
+                                   mode: 'LENIENT', startingAt: '', input: '', result: null, error: null });
+        Promise.resolve(refresh()).then(() => {
+            const form = ctx?.host.querySelector('#wfShType');
+            form?.scrollIntoView({ block: 'center' });
+            ctx?.host.querySelector('[data-wf-shadow]')?.focus();
         });
     }
 
@@ -485,8 +694,11 @@
         try {
             if (!s.type) throw { message: 'Pick the workflow type to shadow.' };
             if (s.startingAt && !s.workflowId) {
-                throw { message: 'Starting at applies to a shadow of a live instance only: give its workflow id, or leave Starting at empty.' };
+                throw { message: 'Clock start applies to a shadow of a live instance only: give its workflow id, or leave Clock start empty.' };
             }
+            /* The field is a local date and time (the browser's time zone); the API takes an instant */
+            const startingAt = s.startingAt ? new Date(s.startingAt) : null;
+            if (startingAt && Number.isNaN(startingAt.getTime())) throw { message: 'Clock start is not a valid date and time.' };
             const request = {
                 workflowId: s.workflowId || null,
                 version: s.version ? Number(s.version) : null,
@@ -494,7 +706,7 @@
                 stubs: parseJson(s.stubs, 'The stubs') ?? [],
                 signals: parseJson(s.signals, 'The signals') ?? [],
                 mode: s.mode,
-                startingAt: s.startingAt || null
+                startingAt: startingAt ? startingAt.toISOString() : null
             };
             s.result = await api(`/workflows/${enc(s.type)}/shadow`, { method: 'POST', body: JSON.stringify(request) });
         } catch (err) {
@@ -566,11 +778,25 @@
             }
             const all = e.target.closest('[data-wf-upgrade-all]');
             if (all && !all.disabled && canWrite()) return confirmUpgradeAll(all.dataset.type, all.dataset.version);
+            const check = e.target.closest('[data-wf-check-upgrade]');
+            if (check && !check.disabled) return checkUpgradeAll(check.dataset.type, check.dataset.version);
+            const info = e.target.closest('[data-wf-upgrade-info]');
+            if (info) return openUpgradeInfo(info.dataset.type, info.dataset.from, info.dataset.to);
+            const help = e.target.closest('[data-wf-help]');
+            if (help) return openHelp(help.dataset.wfHelp);
             if (e.target.closest('[data-wf-shadow]')) return runShadow();
+            if (e.target.closest('[data-wf-shadow-this]')) return shadowThis(e.target.closest('.wf-actions').dataset);
+        });
+
+        /* Choosing a type applies the filter at once, as Enter does in the Version field */
+        host.addEventListener('change', (e) => {
+            if (e.target.id !== 'wfType') return;
+            readFilters();
+            Promise.resolve(refresh()).then(() => host.querySelector('#wfType')?.focus());
         });
 
         host.addEventListener('keydown', (e) => {
-            if (e.key !== 'Enter' || (e.target.id !== 'wfType' && e.target.id !== 'wfVersion')) return;
+            if (e.key !== 'Enter' || e.target.id !== 'wfVersion') return;
             const focused = e.target.id;
             readFilters();
             Promise.resolve(refresh()).then(() => host.querySelector(`#${focused}`)?.focus());

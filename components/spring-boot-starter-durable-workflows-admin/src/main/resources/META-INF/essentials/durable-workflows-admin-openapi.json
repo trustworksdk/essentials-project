@@ -964,6 +964,102 @@
         ]
       }
     },
+    "/workflows/types/{type}/versions/{version}/upgrade-check": {
+      "get": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "Dry run of upgrading every running instance of one workflow type version to another version: reports, for each instance, whether the upgrade would succeed, be refused (with the reason) or have to be retried later, checked with the engine's own upgrade transition. Writes nothing. Instances are read from the asynchronous instances view.",
+        "operationId": "checkUpgradeAllWorkflows",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "path",
+            "description": "The workflow type name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "description": "The definition version to check the upgrade from.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "toVersion",
+            "in": "query",
+            "description": "The definition version the upgrade would move the instances to.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 Which instances would be upgraded, refused (with the reason) or must be retried later. Nothing was changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiUpgradeCheckResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_reader",
+          "essentials_admin"
+        ]
+      }
+    },
     "/workflows/running-per-version": {
       "get": {
         "tags": [
@@ -991,6 +1087,85 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ApiRunningVersionCount"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed or out-of-range parameter, or invalid request body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Caller lacks one of the required roles.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-required-roles": [
+          "essentials_workflow_reader",
+          "essentials_admin"
+        ]
+      }
+    },
+    "/workflows/upgrades": {
+      "get": {
+        "tags": [
+          "durable-workflows"
+        ],
+        "summary": "List the registered workflow upgrades (read-only): what upgrade-check and upgrade apply from each version.",
+        "operationId": "getWorkflowUpgrades",
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "description": "Only this workflow type name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "200 \u2014 One row per registered upgrade, sorted by type, fromVersion and toVersion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApiWorkflowUpgrade"
                   }
                 }
               }
@@ -1513,6 +1688,50 @@
         },
         "description": "The outcome of upgrading every instance of one version."
       },
+      "ApiUpgradeCheckResult": {
+        "required": [
+          "type",
+          "fromVersion",
+          "toVersion",
+          "wouldUpgrade",
+          "wouldRefuse",
+          "retryLater"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "fromVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "toVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "wouldUpgrade": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "wouldRefuse": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Workflow id to the reason its upgrade would be refused."
+          },
+          "retryLater": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "The read-only dry run of upgrading every instance of one version: what the upgrade would report if it ran now. Nothing is written."
+      },
       "ApiRunningVersionCount": {
         "required": [
           "type",
@@ -1534,6 +1753,57 @@
           }
         },
         "description": "Not-stopped instances of one workflow type version."
+      },
+      "ApiWorkflowUpgrade": {
+        "required": [
+          "type",
+          "fromVersion",
+          "toVersion",
+          "upgradeClass",
+          "renamed",
+          "dropped",
+          "payloadConversions"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "fromVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "toVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "upgradeClass": {
+            "type": "string",
+            "description": "Fully qualified class name of the WorkflowUpgrade in the application."
+          },
+          "renamed": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Step id in the older version to its id in the newer version, ordered by the older id. A timer with the same name is renamed with its step."
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Step ids dropped by the upgrade, sorted. A timer with the same name is dropped with its step."
+          },
+          "payloadConversions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One human-readable line per payload conversion rule, in registration order; empty when the upgrade converts no payload."
+          }
+        },
+        "description": "A registered workflow upgrade, read-only: what checking and upgrading every instance of fromVersion apply. It is code in the application."
       },
       "ApiShadowStub": {
         "required": [
@@ -1708,6 +1978,12 @@
           "replayed": {
             "type": "integer",
             "format": "int32"
+          },
+          "upgradeFromVersion": {
+            "type": "integer",
+            "format": "int32",
+            "nullable": true,
+            "description": "The version a previewed upgrade started from: set when a live shadow under another version than the instance's previewed the registered upgrade from this version; null when no upgrade was previewed."
           }
         },
         "description": "The outcome of a shadow run."

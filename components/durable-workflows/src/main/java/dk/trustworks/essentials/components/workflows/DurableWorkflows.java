@@ -98,6 +98,18 @@ public interface DurableWorkflows {
     dk.trustworks.essentials.components.workflows.upgrade.UpgradeSummary upgradeAll(WorkflowType from, int toVersion);
 
     /**
+     * The read-only dry run of {@link #upgradeAll(WorkflowType, int)}: for every running instance of version
+     * {@code from}, the registered upgrade to {@code toVersion} is applied to an in-memory copy of its history through
+     * the engine's own upgrade transition, so each instance is reported as {@code upgradeAll} would report it now
+     * (would upgrade, refused with the refusal's reason, or retry later because an activity attempt is running).
+     * Nothing is written. The instances are read from the instances view, as {@code upgradeAll} reads them. An instance
+     * can still change between the check and the upgrade, so a clean check does not guarantee a clean upgrade.
+     *
+     * @throws IllegalArgumentException when version {@code toVersion} or an upgrade from {@code from} to it is not registered
+     */
+    dk.trustworks.essentials.components.workflows.upgrade.UpgradeCheck checkUpgradeAll(WorkflowType from, int toVersion);
+
+    /**
      * Reads the instance's history in the caller's unit of work (or a new one), so the result includes the caller's own
      * writes; lists and counts come from the instances view instead, which follows the history asynchronously.
      *
@@ -182,4 +194,15 @@ public interface DurableWorkflows {
      * @throws IllegalArgumentException as {@link #shadow(WorkflowName, WorkflowId)}
      */
     ShadowRun shadow(WorkflowDefinition<?, ?> definition, WorkflowId id);
+
+    /**
+     * The preview of {@link #upgrade(WorkflowName, WorkflowId, int)}: {@link #shadow(WorkflowName, WorkflowId, int)}
+     * under version {@code toVersion}, with the upgrade registered from the instance's current version applied first
+     * ({@link ShadowRun#upgrade}), so renamed steps and converted payloads replay as they would after the real upgrade. A
+     * refused upgrade ends the run with {@code ShadowOutcome.Diverged} carrying the refusal. Nothing is written.
+     *
+     * @throws IllegalArgumentException as {@link #shadow(WorkflowName, WorkflowId)}, or when version {@code toVersion}
+     *                                  or an upgrade from the instance's version to it is not registered
+     */
+    ShadowRun shadowUpgrade(WorkflowName type, WorkflowId id, int toVersion);
 }

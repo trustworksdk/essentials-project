@@ -97,6 +97,14 @@ public final class PayloadConversion {
                     .findFirst();
     }
 
+    /**
+     * @return one human-readable line per registered conversion, in registration order, e.g.
+     *         {@code "result of step reserve: com.acme.ReservationV1"}; empty when {@link #isNone()}
+     */
+    public List<String> describe() {
+        return rules.stream().map(Rule::describe).toList();
+    }
+
     @Override
     public String toString() {
         return "PayloadConversion" + rules.stream().map(Rule::toString).toList();
@@ -106,6 +114,16 @@ public final class PayloadConversion {
         @Override
         public String toString() {
             return field + (step == null ? "" : "[" + step + "]") + ":" + type.getName();
+        }
+
+        String describe() {
+            var what = switch (field) {
+                case INPUT -> "input";
+                case SIGNAL -> "signal";
+                case REQUEST -> step == null ? "request of every step" : "request of step " + step;
+                case RESULT -> step == null ? "result of every step" : "result of step " + step;
+            };
+            return what + ": " + type.getName();
         }
     }
 

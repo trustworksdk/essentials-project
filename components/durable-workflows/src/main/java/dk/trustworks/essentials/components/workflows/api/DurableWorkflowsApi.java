@@ -82,11 +82,25 @@ public interface DurableWorkflowsApi {
     /** Upgrades every instance of {@code from} that has not stopped */
     ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion);
 
-    /** Per type and version, the instances that have not stopped; optionally of one type */
+    /**
+     * The read-only dry run of {@link #upgradeAll}: what it would report for every instance of {@code from} that has not
+     * stopped, without writing anything
+     */
+    ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion);
+
+    /** Per type and version, the instances that have not stopped; optionally of one type. Every registered version is listed, with 0 when none runs on it */
     List<ApiRunningVersionCount> countRunningPerVersion(Object principal, Optional<WorkflowName> type);
 
     /**
-     * A read-only shadow run of {@code type}, see {@link ApiShadowRequest}. The result is {@code null} and the trace's
+     * The registered upgrades, read-only: what {@link #checkUpgradeAll} and {@link #upgradeAll} apply; optionally of one
+     * type. Sorted by type, from version and to version
+     */
+    List<ApiWorkflowUpgrade> getUpgrades(Object principal, Optional<WorkflowName> type);
+
+    /**
+     * A read-only shadow run of {@code type}, see {@link ApiShadowRequest}. A shadow of a live instance under another
+     * version applies the upgrade registered from the instance's version first, as the real upgrade would, and reports
+     * the version it upgraded from in {@link ApiShadowResult#upgradeFromVersion()}. The result is {@code null} and the trace's
      * payloads redacted unless the caller holds {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER}
      */
     ApiShadowResult shadow(Object principal, WorkflowName type, ApiShadowRequest request);

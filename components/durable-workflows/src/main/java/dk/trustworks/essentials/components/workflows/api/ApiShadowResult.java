@@ -24,7 +24,9 @@ import java.util.List;
  * The outcome of a shadow run: {@code outcome} ({@code COMPLETED}, {@code FAILED}, {@code WAITING}, {@code DIVERGED},
  * {@code TERMINATED}), its reason or result, the trace, the steps that had no stub ({@code LENIENT}) and how many
  * trace entries replayed a live instance's history. {@code resultType} is the class name of a completed run's
- * result, shown also when {@code result} is redacted
+ * result, shown also when {@code result} is redacted. {@code upgradeFromVersion} is the version a previewed upgrade
+ * started from (a live shadow under another version with a registered upgrade); null when no upgrade was previewed
  */
-public record ApiShadowResult(String outcome, String reason, String resultType, JsonNode result, List<ApiShadowTraceEntry> trace, List<String> unstubbed, int replayed) {
+public record ApiShadowResult(String outcome, String reason, String resultType, JsonNode result, List<ApiShadowTraceEntry> trace, List<String> unstubbed, int replayed,
+                              Integer upgradeFromVersion) {
 }

@@ -271,6 +271,40 @@ class DurableWorkflowsControllerTest {
     }
 
     @Test
+    void checks_an_upgrade_of_every_instance_of_a_version() throws Exception {
+        when(api.checkUpgradeAll("test-principal", WorkflowType.of("orders", 2), 3))
+                .thenReturn(new ApiUpgradeCheckResult("orders", 2, 3, List.of("w-1"), Map.of("w-2", "replay diverged"), List.of("w-3")));
+
+        mockMvc.perform(get(BASE + "/workflows/types/orders/versions/2/upgrade-check").param("toVersion", "3"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.type").value("orders"))
+               .andExpect(jsonPath("$.fromVersion").value(2))
+               .andExpect(jsonPath("$.toVersion").value(3))
+               .andExpect(jsonPath("$.wouldUpgrade[0]").value("w-1"))
+               .andExpect(jsonPath("$.wouldRefuse.w-2").value("replay diverged"))
+               .andExpect(jsonPath("$.retryLater[0]").value("w-3"));
+        verify(api, never()).upgradeAll(any(), any(), anyInt());
+    }
+
+    @Test
+    void an_upgrade_check_without_a_target_version_is_a_400() throws Exception {
+        mockMvc.perform(get(BASE + "/workflows/types/orders/versions/2/upgrade-check")).andExpect(status().isBadRequest());
+        verifyNoInteractions(api);
+    }
+
+    @Test
+    void renders_the_version_a_shadow_previewed_an_upgrade_from() throws Exception {
+        when(api.shadow(any(), any(), any())).thenReturn(new ApiShadowResult("WAITING", null, null, null, List.of(), List.of(), 3, 1));
+
+        mockMvc.perform(post(BASE + "/workflows/orders/shadow").contentType(MediaType.APPLICATION_JSON).content("""
+                                                                    {"workflowId": "w-1", "version": 2}
+                                                                    """))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$.replayed").value(3))
+               .andExpect(jsonPath("$.upgradeFromVersion").value(1));
+    }
+
+    @Test
     void counts_running_instances_per_version() throws Exception {
         when(api.countRunningPerVersion("test-principal", Optional.of(WorkflowName.of("orders"))))
                 .thenReturn(List.of(new ApiRunningVersionCount("orders", 1, 4), new ApiRunningVersionCount("orders", 2, 9)));
@@ -283,11 +317,32 @@ class DurableWorkflowsControllerTest {
     }
 
     @Test
+    void lists_the_registered_upgrades_of_a_type_and_of_every_type_when_blank() throws Exception {
+        var upgrade = new ApiWorkflowUpgrade("orders", 1, 2, "com.acme.OrdersV1ToV2", Map.of("submit", "submit-to-exchange"), List.of("audit"),
+                                             List.of("input: com.acme.PlaceOrderV1"));
+        when(api.getUpgrades("test-principal", Optional.of(WorkflowName.of("orders")))).thenReturn(List.of(upgrade));
+        when(api.getUpgrades("test-principal", Optional.empty())).thenReturn(List.of(upgrade, upgrade));
+
+        mockMvc.perform(get(BASE + "/workflows/upgrades").param("type", "orders"))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$", hasSize(1)))
+               .andExpect(jsonPath("$[0].fromVersion").value(1))
+               .andExpect(jsonPath("$[0].toVersion").value(2))
+               .andExpect(jsonPath("$[0].upgradeClass").value("com.acme.OrdersV1ToV2"))
+               .andExpect(jsonPath("$[0].renamed.submit").value("submit-to-exchange"))
+               .andExpect(jsonPath("$[0].dropped[0]").value("audit"))
+               .andExpect(jsonPath("$[0].payloadConversions[0]").value("input: com.acme.PlaceOrderV1"));
+        mockMvc.perform(get(BASE + "/workflows/upgrades").param("type", " "))
+               .andExpect(status().isOk())
+               .andExpect(jsonPath("$", hasSize(2)));
+    }
+
+    @Test
     void binds_a_shadow_request_and_renders_its_result() throws Exception {
         var result = JsonNodeFactory.instance.objectNode().put("status", "PAID");
         when(api.shadow(any(), any(), any())).thenReturn(new ApiShadowResult("COMPLETED", null, "com.acme.OrderStatus", result,
                                                                              List.of(new ApiShadowTraceEntry(STARTED, "WorkflowStarted", List.of("RunActivity reserve"))),
-                                                                             List.of("com.acme.Ship"), 0));
+                                                                             List.of("com.acme.Ship"), 0, null));
 
         mockMvc.perform(post(BASE + "/workflows/orders/shadow").contentType(MediaType.APPLICATION_JSON).content("""
                                                                     {"version": 2,
@@ -306,7 +361,8 @@ class DurableWorkflowsControllerTest {
                .andExpect(jsonPath("$.trace[0].fact").value("WorkflowStarted"))
                .andExpect(jsonPath("$.trace[0].effects[0]").value("RunActivity reserve"))
                .andExpect(jsonPath("$.unstubbed[0]").value("com.acme.Ship"))
-               .andExpect(jsonPath("$.replayed").value(0));
+               .andExpect(jsonPath("$.replayed").value(0))
+               .andExpect(jsonPath("$.upgradeFromVersion").value(nullValue()));
 
         var captor = ArgumentCaptor.forClass(ApiShadowRequest.class);
         verify(api).shadow(eq("test-principal"), eq(WorkflowName.of("orders")), captor.capture());

@@ -118,19 +118,20 @@ class WorkflowsUiContractParityTest {
     }
 
     /**
-     * Keeps the comparisons from passing vacuously: the controller has eleven endpoints on eleven paths, and both the
+     * Keeps the comparisons from passing vacuously: the controller has thirteen endpoints on thirteen paths, and both the
      * method and the query names (one of them built outside the call) are read from the calls.
      */
     @Test
     void both_sides_are_discovered() {
-        assertThat(contractPaths).hasSize(11);
-        assertThat(contractOperations).hasSize(11);
-        assertThat(calledPaths()).hasSize(11);
+        assertThat(contractPaths).hasSize(13);
+        assertThat(contractOperations).hasSize(13);
+        assertThat(calledPaths()).hasSize(13);
         var calls = calls(workflowsJs);
-        assertThat(calls.keySet()).hasSize(11)
-                                  .contains("POST /workflows/instances/{type}/{workflowId}/retry", "GET /workflows/running-per-version");
+        assertThat(calls.keySet()).hasSize(13)
+                                  .contains("POST /workflows/instances/{type}/{workflowId}/retry", "GET /workflows/running-per-version", "GET /workflows/upgrades");
         assertThat(calls.get("GET /workflows/instances")).containsExactlyInAnyOrder("type", "version", "offset", "limit", "status");
         assertThat(calls.get("POST /workflows/instances/{type}/{workflowId}/upgrade")).containsExactly("toVersion");
+        assertThat(calls.get("GET /workflows/types/{type}/versions/{version}/upgrade-check")).containsExactly("toVersion");
     }
 
     @Test
@@ -218,7 +219,7 @@ class WorkflowsUiContractParityTest {
             assertThat(startingAt.isMissingNode()).as("ApiShadowRequest.startingAt has a description").isFalse();
             assertThat(startingAt.asString()).contains("Refused (400) without workflowId");
         }
-        assertThat(workflowsJs).contains("Starting at (live instance only)");
+        assertThat(workflowsJs).contains("Clock start (live instance only");
         assertThat(startingAtGuardProblem(workflowsJs)).as("runShadow's startingAt-without-workflowId guard").isNull();
     }
 
@@ -443,7 +444,7 @@ class WorkflowsUiContractParityTest {
             hooks.computeIfAbsent(matcher.group(2), hook -> new TreeSet<>()).add(matcher.group(1));
         }
         assertThat(hooks).as("the data-wf-* hooks workflows.js renders")
-                         .containsKeys("status", "apply", "clear", "close", "page", "select", "action", "upgrade-all", "shadow");
+                         .containsKeys("status", "apply", "clear", "close", "page", "select", "action", "upgrade-all", "upgrade-info", "shadow");
         hooks.forEach((hook, tags) -> assertThat(tags).as("elements carrying data-wf-%s", hook).containsExactly("button"));
     }
 

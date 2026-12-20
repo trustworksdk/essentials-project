@@ -75,3 +75,25 @@ tr.wf-attempt td { padding-left: 28px; color: var(--ink-secondary); font-size: 1
 .wf-flow-cancelled { color: var(--ink-muted); text-decoration: line-through; }
 .wf-flow-none, .wf-flow-note { font-size: 12px; }
 .wf-flow-note { margin-bottom: 8px; }
+
+/* Workflow id lists in the upgrade dialogs: collapsed, and bounded so the dialog's buttons stay on screen */
+.wf-ids { margin-top: 8px; }
+.wf-ids summary { cursor: pointer; font-weight: 600; }
+.wf-ids ul { margin: 6px 0 0; padding-left: 20px; max-height: 200px; overflow: auto; }
+
+/* The "?" help buttons and the explanation line above the per-version counts */
+.wf-help { min-width: 22px; padding: 0 6px; border-radius: 999px; line-height: 18px; }
+.wf-inline { display: inline-flex; gap: 4px; align-items: center; }
+.wf-card-help { padding: 8px 12px; font-size: 12px; color: var(--ink-secondary); }
+
+/* The Upgrades to column, the registered-upgrade line in the upgrade dialogs, and the upgrade popup */
+.wf-upgrade-link { margin: 2px 4px 2px 0; white-space: nowrap; }
+.wf-upgrade-note { margin: 8px 0 0; font-size: 12px; color: var(--ink-secondary); }
+.wf-upgrade-info h4 { margin: 12px 0 4px; font-size: 13px; }
+.wf-upgrade-info ul { margin: 4px 0 0; padding-left: 20px; }
+.wf-upgrade-hint { font-size: 12px; color: var(--ink-secondary); }
+
+/* The console's dialog is 460px wide, too narrow for a fully qualified upgrade class name or the help texts: widen it
+   while it shows one of this view's wide bodies (the console's .modal class, never its ids), and let a long name wrap */
+.modal:has(.wf-upgrade-info, .wf-help-body) { width: 720px; }
+.wf-upgrade-info .mono { overflow-wrap: anywhere; }

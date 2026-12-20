@@ -21,7 +21,7 @@ import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.api.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.persistence.DurableWorkflowsQueries;
-import dk.trustworks.essentials.components.workflows.upgrade.UpgradeSummary;
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 import dk.trustworks.essentials.shared.security.*;
 import org.junit.jupiter.api.*;
 import org.springframework.http.MediaType;
@@ -113,6 +113,7 @@ class DurableWorkflowsRolesTest {
                 case "resume" -> known;
                 case "upgrade" -> WorkflowType.of("orders", (Integer) args[2]);
                 case "upgradeAll" -> new UpgradeSummary((WorkflowType) args[0], WorkflowType.of("orders", (Integer) args[1]), List.of(WorkflowId.of("w-1")), Map.of(), Set.of());
+                case "checkUpgradeAll" -> new UpgradeCheck((WorkflowType) args[0], WorkflowType.of("orders", (Integer) args[1]), List.of(WorkflowId.of("w-1")), Map.of(), Set.of());
                 default -> throw new UnsupportedOperationException(method.getName() + " is not faked");
             };
         });
@@ -192,6 +193,14 @@ class DurableWorkflowsRolesTest {
         return mockMvc.perform(post(BASE + "/workflows/types/orders/versions/1/upgrade").param("toVersion", "2"));
     }
 
+    private ResultActions checkUpgradeAll() throws Exception {
+        return mockMvc.perform(get(BASE + "/workflows/types/orders/versions/1/upgrade-check").param("toVersion", "2"));
+    }
+
+    private ResultActions upgrades() throws Exception {
+        return mockMvc.perform(get(BASE + "/workflows/upgrades"));
+    }
+
     @Test
     void a_reader_reads_but_cannot_act() throws Exception {
         roles.add(READER);
@@ -201,6 +210,10 @@ class DurableWorkflowsRolesTest {
         shadowWithBadMode().andExpect(status().isBadRequest());
         // Past the role check: the queries' unit of work factory throws, which the shared handler maps to 500
         runningPerVersion().andExpect(status().isInternalServerError());
+        // The dry run of upgradeAll is a read
+        checkUpgradeAll().andExpect(status().isOk()).andExpect(jsonPath("$.wouldUpgrade[0]").value("w-1"));
+        // The registered upgrades come from the registry, not the engine or the queries
+        upgrades().andExpect(status().isOk()).andExpect(jsonPath("$").isArray());
 
         cancel().andExpect(status().isForbidden()).andExpect(jsonPath("$.status").value(403));
         signal().andExpect(status().isForbidden());
@@ -229,6 +242,8 @@ class DurableWorkflowsRolesTest {
         listWithNegativeOffset().andExpect(status().isForbidden());
         shadowWithBadMode().andExpect(status().isForbidden());
         runningPerVersion().andExpect(status().isForbidden());
+        checkUpgradeAll().andExpect(status().isForbidden());
+        upgrades().andExpect(status().isForbidden());
     }
 
     @Test
@@ -249,6 +264,8 @@ class DurableWorkflowsRolesTest {
         cancel().andExpect(status().isOk());
         upgrade().andExpect(status().isOk());
         runningPerVersion().andExpect(status().isInternalServerError());
+        checkUpgradeAll().andExpect(status().isOk());
+        upgrades().andExpect(status().isOk());
         resume().andExpect(status().isBadRequest());
     }
 
@@ -323,5 +340,7 @@ class DurableWorkflowsRolesTest {
         shadowWithBadMode().andExpect(status().isForbidden());
         cancel().andExpect(status().isForbidden());
         runningPerVersion().andExpect(status().isForbidden());
+        checkUpgradeAll().andExpect(status().isForbidden());
+        upgrades().andExpect(status().isForbidden());
     }
 }
