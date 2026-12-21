@@ -18,17 +18,20 @@ package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
+import dk.trustworks.essentials.components.foundation.messaging.queue.operations.HandleQueuedMessage;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
 import dk.trustworks.essentials.components.workflows.shadow.ShadowOutcome;
 import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgradeRefusedException;
+import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.*;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static dk.trustworks.essentials.components.workflows.persistence.DurableWorkflowsSchemaContributor.ACTIVITY_LEASES_TABLE;
 import static dk.trustworks.essentials.components.workflows.persistence.UpgradeFlow.*;
@@ -244,6 +247,48 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         assertThat(deadLetters(NAME)).isZero();
         again.signal(NAME, id, new Go("test"));
         awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+    }
+
+    @Test
+    void a_message_of_a_missing_version_waits_beyond_the_redelivery_cap_and_never_dead_letters() {
+        var first = startWorkflows(registry(V1, V2));
+        var id = newId();
+        first.start(V1.type(), id, transactional(id, true));
+        awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL);
+        first.stop();
+
+        // every delivery of the instance's Resume, to prove it was handed back more often than the policy allows
+        var deliveries = new AtomicInteger();
+        durableQueues.addInterceptor(new DurableQueuesInterceptor() {
+            @Override
+            public void setDurableQueues(DurableQueues durableQueues) {
+            }
+
+            @Override
+            public Void intercept(HandleQueuedMessage operation, InterceptorChain<HandleQueuedMessage, Void, DurableQueuesInterceptor> chain) {
+                if (operation.getMessage().getMessage().getPayload() instanceof Resume resume && resume.workflowId().equals(id)) {
+                    deliveries.incrementAndGet();
+                }
+                return chain.proceed();
+            }
+        });
+        // two redeliveries at most: the wait for a deployment that registers version 1 must not use them up (G153)
+        var allowed = startWorkflows(registry(V2), b -> b.setAllowMissingVersions(true)
+                                                         .setRedeliveryPolicy(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(50), 2)));
+        var before = history(NAME, id);
+        durableQueues.queueMessage(EventLogDurableWorkflows.queueName(NAME), Message.of(new Resume(id, 0)));
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> deliveries.get() >= 6);
+        assertThat(deadLetters(NAME)).isZero();
+        assertThat(queued(NAME)).isEqualTo(1);
+        assertThat(history(NAME, id)).isEqualTo(before);
+        allowed.stop();
+
+        var again = startWorkflows(registry(V1, V2));
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> queued(NAME) == 0);
+        assertThat(deadLetters(NAME)).isZero();
+        again.signal(NAME, id, new Go("test"));
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        assertThat(deadLetters(NAME)).isZero();
     }
 
     @Test

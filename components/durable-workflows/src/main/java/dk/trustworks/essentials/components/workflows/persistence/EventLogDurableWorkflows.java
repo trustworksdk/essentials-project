@@ -93,6 +93,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     public static final String WORKFLOW_ID_METADATA_KEY   = "workflowId";
     /** Metadata key of a queue message's position: the size of the history after the entry that queued it */
     public static final String HISTORY_ORDER_METADATA_KEY = "historyOrder";
+    /**
+     * Metadata key of how many times a queue message has already waited for a deployment that registers its instance's
+     * version (G153); absent until the first wait
+     */
+    public static final String VERSION_MISSING_WAITS_METADATA_KEY = "versionMissingWaits";
 
     private static final String TRANSITION_SAVEPOINT = "wf_transition";
     private static final String ACTIVITY_SAVEPOINT   = "wf_activity";
@@ -736,16 +741,56 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var payload = message.getMessage().getPayload();
         var order = historyOrder(message);
         inUnitOfWork(() -> {
-            switch (payload) {
-                case RunActivity run -> runActivity(name, run, order);
-                case FireTimer fire -> fireTimer(name, fire, order);
-                case ActivityDeadline deadline -> activityDeadline(name, deadline, order);
-                case Resume resume -> resume(name, resume);
-                default -> throw new IllegalStateException("Queue " + queueName(name) + " carries a message of type " +
-                                                           payload.getClass().getName() + ", which is not a workflow message");
+            try {
+                switch (payload) {
+                    case RunActivity run -> runActivity(name, run, order);
+                    case FireTimer fire -> fireTimer(name, fire, order);
+                    case ActivityDeadline deadline -> activityDeadline(name, deadline, order);
+                    case Resume resume -> resume(name, resume);
+                    default -> throw new IllegalStateException("Queue " + queueName(name) + " carries a message of type " +
+                                                               payload.getClass().getName() + ", which is not a workflow message");
+                }
+            } catch (VersionMissingException e) {
+                waitForVersion(name, message, e);
             }
             return null;
         });
+    }
+
+    /**
+     * G153: the message's instance runs a version this deployment does not register (allow-missing-versions). It is
+     * not a failure: in the handler's unit of work an identical copy (same payload and metadata, the history order
+     * included) is queued with a delay from the {@link RedeliveryPolicy}'s schedule, capped by its maximum delay, and
+     * the delivery returns normally, so the queue acknowledges it. The wait therefore never uses up the policy's
+     * redeliveries and never dead-letters, on both queue engines; the count of waits travels in
+     * {@value #VERSION_MISSING_WAITS_METADATA_KEY} so the delay grows. The transition already rolled back to its
+     * savepoint, so nothing else is written. A duplicate copy (an acknowledgement lost after the commit) is harmless:
+     * every message checks the history.
+     */
+    private void waitForVersion(WorkflowName name, QueuedMessage message, VersionMissingException e) {
+        var original = message.getMessage();
+        var metaData = original.getMetaData() == null ? new MessageMetaData() : new MessageMetaData(original.getMetaData());
+        var waits = waits(metaData);
+        var delay = redeliveryPolicy.calculateNextRedeliveryDelay(waits);
+        metaData.put(VERSION_MISSING_WAITS_METADATA_KEY, String.valueOf(waits + 1));
+        if (waits == 0) {
+            log.info("{}; the message waits for a deployment that registers it", e.getMessage());
+        } else {
+            log.debug("{}; the message waits for a deployment that registers it (wait {}, next in {})", e.getMessage(), waits + 1, delay);
+        }
+        durableQueues.queueMessage(queueName(name), Message.of(original.getPayload(), metaData), delay);
+    }
+
+    private static int waits(MessageMetaData metaData) {
+        var waits = metaData.get(VERSION_MISSING_WAITS_METADATA_KEY);
+        if (waits == null) {
+            return 0;
+        }
+        try {
+            return Math.max(0, Integer.parseInt(waits));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static long historyOrder(QueuedMessage message) {
@@ -1241,9 +1286,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 tx.view = HistoryView.of(tx.history);
                 seams.reached(TransitionSeams.Point.HISTORY_LOADED);
                 if (expectedGeneration.isPresent() && !tx.ignored && tx.view.type().isPresent() && registry.definition(tx.view.type().get()).isEmpty()) {
-                    // VERSION_MISSING (allow-missing-versions): an IllegalStateException, so the queue redelivers the message
-                    throw new IllegalStateException("Workflow " + type + "/" + id + " runs version " + tx.view.type().get().version() +
-                                                    ", which is not registered in this deployment; the message waits for redelivery");
+                    // VERSION_MISSING (allow-missing-versions): the queue handler re-queues the message to wait (G153)
+                    throw new VersionMissingException("Workflow " + type + "/" + id + " runs version " + tx.view.type().get().version() +
+                                                      ", which is not registered in this deployment");
                 }
                 var result = body.apply(tx);
                 if (tx.result != null && TransitionLoop.continuedAsNew(tx.result).isPresent()) {
@@ -1268,7 +1313,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 log.debug("Transition of {}/{} lost its optimistic append (attempt {} of {}); retrying", type, id, attempt, maxTransitionAttempts);
             } catch (RuntimeException | Error e) {
                 rollBack(handle);
-                metrics.transition(type, e instanceof WorkflowLimitExceededException ? MicrometerWorkflowMeters.TRANSITION_LIMIT : MicrometerWorkflowMeters.TRANSITION_FAILED);
+                metrics.transition(type, e instanceof WorkflowLimitExceededException ? MicrometerWorkflowMeters.TRANSITION_LIMIT
+                                         : e instanceof VersionMissingException ? MicrometerWorkflowMeters.TRANSITION_IGNORED
+                                         : MicrometerWorkflowMeters.TRANSITION_FAILED);
                 throw e;
             }
         }
@@ -1565,6 +1612,16 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
     }
 
+    /**
+     * A message's instance runs a version this deployment does not register (G153); an {@link IllegalStateException}
+     * for every caller but the queue handler, which makes the message wait instead
+     */
+    private static final class VersionMissingException extends IllegalStateException {
+        VersionMissingException(String message) {
+            super(message);
+        }
+    }
+
     /** The state of one transition attempt */
     private static final class Tx {
         Instant                          at;
@@ -1825,8 +1882,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
         /**
          * @param redeliveryPolicy for engine-level failures only (database, serialization, a missing activity type or
-         *                         definition version, a bug in a definition: G5, G23); an activity's own failures follow
-         *                         its {@code RetrySchedule}
+         *                         definition, a bug in a definition: G5, G23); an activity's own failures follow its
+         *                         {@code RetrySchedule}. A message of an instance whose version is not registered
+         *                         (allow-missing-versions) waits at this policy's delays but never uses up its
+         *                         redeliveries (G153)
          */
         public Builder setRedeliveryPolicy(RedeliveryPolicy redeliveryPolicy) {
             this.redeliveryPolicy = redeliveryPolicy;
@@ -1979,8 +2038,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
         /**
          * When true, running instances of versions this deployment does not register only log a WARN at
-         * {@link #start()} instead of refusing the start; their queue messages fail and wait for redelivery until the
-         * version is registered again, and they show as {@code VERSION_MISSING}. Default false.
+         * {@link #start()} instead of refusing the start; their queue messages wait, re-queued with the
+         * {@link #setRedeliveryPolicy redelivery policy}'s capped delays but never using up its redeliveries or
+         * dead-lettering, until a deployment that registers the version takes them (G153), and they show as
+         * {@code VERSION_MISSING}. Default false.
          */
         public Builder setAllowMissingVersions(boolean allowMissingVersions) {
             this.allowMissingVersions = allowMissingVersions;

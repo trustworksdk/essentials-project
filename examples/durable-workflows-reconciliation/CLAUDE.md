@@ -58,6 +58,10 @@ list and its own `skipPublishing` (keep all three in step). Plan and phase statu
   Both gate classes extend `AbstractTwoNodeReconciliationIT` (container, schema reset, two nodes, accounts, `restart`
   for a rolling deploy) and end with its `assertImportedExactlyOnce(node, ids...)`: the account event count and the
   balances are table-wide, so pass every import of the test; it also asserts no dead-lettered message.
+  Close a live node mid-run only through `closeOutsideApplyCommits` (`restart` does): a clean `close()` does not
+  drain in-flight queue handlers, so an apply caught inside its commit rolls back after drawing `global_order`s and
+  leaves holes (measured: 413 and 549 in two runs). The node's default `CloseGate` faults hold later applies before
+  their commit and wait for the ones inside it.
 - Version 2 of the workflow is `ReconciliationImportV2` in the test sources: its own class (a copy of `run` with
   `match` and `approval` renamed), registered with its `WorkflowUpgrade` as beans (a `WorkflowDefinitionRegistrar`
   and a `WorkflowUpgrade`, `ReconciliationUpgradeGateIT.WITH_V2`; the definition class itself must not touch Spring), as a deployment ships a new version. `ReconciliationImport` stays `final`

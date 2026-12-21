@@ -17,6 +17,7 @@
 package dk.trustworks.essentials.examples.workflows.reconciliation;
 
 import dk.trustworks.essentials.components.foundation.test.EssentialsTestContainers;
+import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.persistence.EventLogDurableWorkflows;
@@ -31,6 +32,7 @@ import java.math.BigDecimal;
 import java.sql.*;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
 
 import static dk.trustworks.essentials.examples.workflows.reconciliation.ReconciliationMessages.*;
@@ -56,6 +58,8 @@ abstract class AbstractTwoNodeReconciliationIT {
     static final PostgreSQLContainer postgres = EssentialsTestContainers.postgres();
 
     final List<ReconciliationApp> nodes = new ArrayList<>();
+    /** The current {@link CloseGate} of each node name (a restarted node gets a new one) */
+    final Map<String, CloseGate>  closeGates = new ConcurrentHashMap<>();
     List<String>                  refs;
 
     @BeforeEach
@@ -87,10 +91,31 @@ abstract class AbstractTwoNodeReconciliationIT {
     /** Closes node {@code index} and starts it again (same name) with the given settings: a rolling restart */
     ReconciliationApp restart(int index, int poolSize, Consumer<GenericApplicationContext> registry, Consumer<EventLogDurableWorkflows.Builder> engine) throws SQLException {
         var old = nodes.get(index);
-        old.close();
+        closeOutsideApplyCommits(old);
         var restarted = node(old.nodeName(), poolSize, registry, engine);
         nodes.set(index, restarted);
         return restarted;
+    }
+
+    /**
+     * Closes a live node mid-run without landing inside an apply's commit. A clean close does not drain the queue
+     * handlers in flight: it interrupts them and stops the event log and the pool under them, so their transactions roll
+     * back. That keeps exactly-once, but the apply's appends run at commit and each draws a {@code global_order} from the
+     * identity sequence, which a rollback does not return: an apply rolled back inside its commit leaves one hole per
+     * appended event (measured: 549 in one run). The event log tolerates holes by design; this test asserts there are
+     * none, so, as the fault gate does before a crash ({@code FaultPlan.committing}), the node first holds every apply
+     * that has not begun its commit and waits until none is inside one. A held apply has appended nothing; its
+     * transaction is ended by the close and its message is redelivered.
+     */
+    void closeOutsideApplyCommits(ReconciliationApp node) {
+        var gate = closeGates.get(node.nodeName());
+        if (gate != null) {
+            gate.closing();
+            await().atMost(Duration.ofSeconds(30))
+                   .pollInterval(Duration.ofMillis(10))
+                   .until(gate::committing, n -> n == 0);
+        }
+        node.close();
     }
 
     /** A node registering version 1 only, with the test defaults */
@@ -114,6 +139,9 @@ abstract class AbstractTwoNodeReconciliationIT {
                                            e.setShutdownGracePeriod(Duration.ZERO);
                                            engine.accept(e);
                                        });
+        var gate = new CloseGate();
+        closeGates.put(name, gate);
+        builder.faults(gate);
         return customize(name, builder).start();
     }
 
@@ -137,6 +165,78 @@ abstract class AbstractTwoNodeReconciliationIT {
             }
         });
         nodes.clear();
+        closeGates.values().forEach(CloseGate::release);
+        closeGates.clear();
+    }
+
+    /**
+     * The default faults of a node (a subclass's {@link #customize} may replace them): counts the applies inside their
+     * commit and, once the node is closing, holds every later apply before its commit until the test ends. See
+     * {@link #closeOutsideApplyCommits(ReconciliationApp)}.
+     */
+    static final class CloseGate implements ReconciliationFaults {
+        private final CountDownLatch released = new CountDownLatch(1);
+        private int                  committing;
+        private boolean              closing;
+
+        @Override
+        public void applied(WorkflowId workflowId, long chunk, UnitOfWork unitOfWork) {
+            synchronized (this) {
+                if (!closing) {
+                    committing++;
+                    unitOfWork.registerLifecycleCallbackForResource(this, new CommitTracker());
+                    return;
+                }
+            }
+            // the close interrupts this thread; keep holding, so nothing is appended, until the test ends
+            boolean interrupted = false;
+            while (true) {
+                try {
+                    if (released.await(5, TimeUnit.MINUTES)) break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+            throw new IllegalStateException("The node was closed while this apply was held before its commit");
+        }
+
+        synchronized void closing() {
+            closing = true;
+        }
+
+        synchronized int committing() {
+            return committing;
+        }
+
+        void release() {
+            released.countDown();
+        }
+
+        private synchronized void ended() {
+            committing--;
+        }
+
+        private final class CommitTracker implements UnitOfWorkLifecycleCallback<CloseGate> {
+            @Override
+            public BeforeCommitProcessingStatus beforeCommit(UnitOfWork unitOfWork, List<CloseGate> gates) {
+                return BeforeCommitProcessingStatus.COMPLETED;
+            }
+
+            @Override
+            public void afterCommit(UnitOfWork unitOfWork, List<CloseGate> gates) {
+                ended();
+            }
+
+            @Override
+            public void beforeRollback(UnitOfWork unitOfWork, List<CloseGate> gates, Throwable cause) {
+            }
+
+            @Override
+            public void afterRollback(UnitOfWork unitOfWork, List<CloseGate> gates, Throwable cause) {
+                ended();
+            }
+        }
     }
 
     byte[] file(long seed, double breakRatio) {

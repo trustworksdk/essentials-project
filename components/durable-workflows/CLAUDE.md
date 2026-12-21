@@ -64,6 +64,10 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
 - A queued transition that breaks a limit is dead-lettered on its first delivery by both `PostgresqlDurableQueues` and
   the shard-owned queues: since #85 the shard-owned adapter applies the same built-in permanent-error list
   (`WorkflowLimitsOnShardOwnedQueuesIT`).
+- A queue message of an instance whose version is not registered (allow-missing-versions) never throws to the queue:
+  `EventLogDurableWorkflows.waitForVersion` acknowledges it and queues an identical copy delayed by the redelivery
+  policy's capped schedule (metadata `versionMissingWaits`), so it never dead-letters (G153, test
+  `WorkflowUpgradeIT.a_message_of_a_missing_version_waits_beyond_the_redelivery_cap_and_never_dead_letters`).
 - A rollback-only attempt holds a second pooled connection while it runs (its own unit of work on a virtual thread):
   size test pools for two connections per parallel consumer.
 - External activities run with no unit of work: a heartbeat and the completion each take a connection only for their own

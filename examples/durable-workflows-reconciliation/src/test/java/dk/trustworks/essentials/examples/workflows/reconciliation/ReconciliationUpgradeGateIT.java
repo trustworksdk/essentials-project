@@ -39,9 +39,9 @@ import static org.awaitility.Awaitility.await;
  * <ul>
  *     <li>a new version is deployed mid-run, one node at a time: the running instance stays on version 1, a new start
  *     gets version 2, a node that still registers only version 1 is refused at startup while a version 2 instance
- *     runs (and starts when allowed to), and a version 2 message that such a node takes waits for redelivery</li>
+ *     runs (and starts when allowed to), and a version 2 message that such a node takes waits for a version 2 node</li>
  *     <li>the rolling-deploy path forced: with the version 2 node down, the version 1-only node takes the version 2
- *     instance's messages, appends nothing and hands them back; the version 2 node completes the instance</li>
+ *     instance's messages, appends nothing and re-queues them to wait; the version 2 node completes the instance</li>
  *     <li>an instance waiting for approval (step 6) is upgraded to version 2 across two renamed step ids</li>
  *     <li>the same file is uploaded on both nodes at once: one workflow, nothing applied twice</li>
  *     <li>1 000 000 lines on a fixed pool with {@code maxConcurrent} 4: completes, and the peak active connections
@@ -56,14 +56,10 @@ class ReconciliationUpgradeGateIT extends AbstractTwoNodeReconciliationIT {
     static final int    MILLION_POOL     = 12;
     /**
      * How long node A still registers only version 1 after version 2 instances get transitions. A version 2 message
-     * that A takes throws {@code IllegalStateException} ("runs version 2, which is not registered") and the queue
-     * redelivers it: {@code RedeliveryPolicy.fixedBackoff(100 ms, 50)}, so a message is delivered at most 51 times,
-     * spread over at least 50 x 100 ms = 5 s. It is dead-lettered only if every one of those deliveries goes to a
-     * version 1 node. With this overlap under 5 s that cannot happen here. In a real rolling deploy whose overlap
-     * outlasts 5 s, with the v1 node taking a share {@code p} of the deliveries, a message is lost to the dead letter
-     * queue with probability {@code p^51}: 2^-51 = 4.4e-16 at p = 1/2 (one v1 and one v2 node polling alike), and
-     * still 2.6e-11 at p = 0.62. A 1 000-chunk import sends about 2 100 transition messages, so even at p = 0.62 the
-     * chance of one dead letter per import is about 5e-8.
+     * that A takes is acknowledged and queued again as an identical copy, delayed by the redelivery policy's schedule
+     * ({@code RedeliveryPolicy.fixedBackoff(100 ms, 50)}): the wait is not a failed delivery, so it never uses up the
+     * policy's redeliveries and never dead-letters, however long the overlap lasts (design G153). Before G153 each
+     * hand-back was a failed delivery, and an overlap longer than the policy's budget dead-lettered the message.
      */
     static final Duration V1_ONLY_OVERLAP = Duration.ofSeconds(2);
 
@@ -91,9 +87,9 @@ class ReconciliationUpgradeGateIT extends AbstractTwoNodeReconciliationIT {
         assertThatThrownBy(() -> node("recon-node-c")).isInstanceOf(IllegalStateException.class)
                                                       .hasMessageContaining("refuse to start")
                                                       .hasMessageContaining("ReconciliationImport version 2: 1 running instance");
-        // ...and starts when it is allowed to; it then takes version 1 messages and leaves version 2 ones for redelivery
+        // ...and starts when it is allowed to; it then takes version 1 messages and leaves version 2 ones waiting for a version 2 node
         var nodeC = node("recon-node-c", POOL_SIZE, r -> {}, e -> e.setAllowMissingVersions(true));
-        nodeC.close();
+        closeOutsideApplyCommits(nodeC);
 
         // approve on B, while A still registers only version 1 and takes some of the version 2 instance's messages
         nodeB.approve(v2Id, "ops");
@@ -117,8 +113,8 @@ class ReconciliationUpgradeGateIT extends AbstractTwoNodeReconciliationIT {
 
     /**
      * The rolling-deploy path forced: while the version 2 node is down, the version 1-only node is the only consumer
-     * of {@code wf:ReconciliationImport}, takes the version 2 instance's messages, appends nothing and hands each back
-     * for redelivery; once the version 1-only node is stopped and the version 2 node is back, the instance completes.
+     * of {@code wf:ReconciliationImport}, takes the version 2 instance's messages, appends nothing and re-queues each to wait
+     * (G153); once the version 1-only node is stopped and the version 2 node is back, the instance completes.
      * <p>
      * No {@code DurableQueues} API pauses one consumer and resumes it ({@code DurableQueueConsumer.stop()} shuts its
      * worker pool down for good), so the version 2 node's consumer is "paused" by closing that node and "resumed" by
@@ -136,29 +132,26 @@ class ReconciliationUpgradeGateIT extends AbstractTwoNodeReconciliationIT {
         // pause the version 2 node: approve (the transition and every one after it are version 2 messages), then close
         // B, so A - registering only version 1 - is the only consumer of the workflow queue
         nodeB.approve(v2Id, "ops");
-        nodeB.close();
+        closeOutsideApplyCommits(nodeB);
         long paused = System.nanoTime();
         int historyAtPause = history(nodeA, v2Id).size();
 
-        // A takes the version 2 messages: each delivery throws "runs version 2, which is not registered", which the
-        // queue records on the message and redelivers. Hold the pause until one message has been delivered at least
-        // twice (taken, handed back, taken again), so the redelivery itself is observed, not just the first failure.
-        var refusedOnA = "FROM durable_queues WHERE queue_name = 'wf:ReconciliationImport' " +
-                         "AND last_delivery_error LIKE '%" + v2Id + "%runs version 2, which is not registered%'";
-        await().atMost(Duration.ofSeconds(30))
+        // A takes the version 2 messages: each one waits, re-queued as an identical copy whose metadata counts the waits
+        // (G153). Hold the pause until one message has waited more often than the policy's 50 redeliveries allow, so a
+        // wait is observed never to use them up: no failed delivery is recorded and nothing is dead-lettered.
+        var waitingOnA = "FROM durable_queues WHERE queue_name = 'wf:ReconciliationImport' AND NOT is_dead_letter_message " +
+                         "AND meta_data->>'workflowId' = '" + v2Id + "' AND meta_data->>'versionMissingWaits' IS NOT NULL";
+        await().atMost(Duration.ofSeconds(60))
                .pollInterval(Duration.ofMillis(50))
-               .until(() -> count(nodeA, "SELECT coalesce(max(redelivery_attempts), 0) " + refusedOnA), n -> n >= 2);
-        long refusals = count(nodeA, "SELECT coalesce(sum(redelivery_attempts), 0) " + refusedOnA);
+               .until(() -> count(nodeA, "SELECT coalesce(max((meta_data->>'versionMissingWaits')::int), 0) " + waitingOnA), n -> n > 51);
+        long mostWaits = count(nodeA, "SELECT coalesce(max((meta_data->>'versionMissingWaits')::int), 0) " + waitingOnA);
+        assertThat(count(nodeA, "SELECT coalesce(max(redelivery_attempts), 0) " + waitingOnA)).as("redeliveries used up by waiting messages").isZero();
+        assertThat(count(nodeA, "SELECT count(*) FROM durable_queues WHERE queue_name = 'wf:ReconciliationImport' AND is_dead_letter_message"))
+                .as("dead letters of the workflow queue").isZero();
         assertThat(history(nodeA, v2Id)).as("history of the version 2 instance while only the version 1-only node consumes").hasSize(historyAtPause);
 
-        // stop the version 1-only node, then resume the version 2 node: the rolling deploy's next step. Margin: A is the
-        // only consumer from B's close to A's close - the await above (a message's second delivery: one 100 ms backoff
-        // plus polling) and the 50 ms poll that saw it - so a message gets a handful of deliveries out of its budget of
-        // 51 (fixedBackoff(100 ms, 50): at least 5 s). The assertion just before the close holds that margin with room
-        // to spare, and with A closed before B starts, no later delivery can reach a version 1-only node.
-        long mostRedeliveries = count(nodeA, "SELECT coalesce(max(redelivery_attempts), 0) " + refusedOnA);
-        assertThat(mostRedeliveries).as("redeliveries of one version 2 message on the version 1-only node").isLessThan(25);
-        nodeA.close();
+        // stop the version 1-only node, then resume the version 2 node: the rolling deploy's next step
+        closeOutsideApplyCommits(nodeA);
         nodeB = node(nodeB.nodeName(), POOL_SIZE, WITH_V2, e -> {});
         nodes.set(1, nodeB);
         long resumed = System.nanoTime();
@@ -167,8 +160,8 @@ class ReconciliationUpgradeGateIT extends AbstractTwoNodeReconciliationIT {
         assertThat(nodeB.status(v2Id).orElseThrow().type()).isEqualTo(ReconciliationImportV2.VERSION_2);
         assertThat(stepIds(nodeB, v2Id)).contains(ReconciliationImportV2.MATCH).doesNotContain("match");
         var summary = assertImportedExactlyOnce(nodeB, v2Id);
-        System.out.printf("Upgrade gate [v1-only node takes v2 messages]: %d refused deliveries on node A (at most %d of one message) over %d ms, resumed on B at %d ms; %s%n",
-                          refusals, mostRedeliveries, millis(resumed - paused), millis(resumed - started), summary);
+        System.out.printf("Upgrade gate [v1-only node takes v2 messages]: at most %d waits of one message on node A over %d ms, resumed on B at %d ms; %s%n",
+                          mostWaits, millis(resumed - paused), millis(resumed - started), summary);
     }
 
     @Test
