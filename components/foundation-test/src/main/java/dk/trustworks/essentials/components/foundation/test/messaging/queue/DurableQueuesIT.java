@@ -335,6 +335,14 @@ public abstract class DurableQueuesIT<DURABLE_QUEUES extends DurableQueues, UOW 
     }
 
     /**
+     * Makes stopping a consumer interrupt its running handlers at once instead of first waiting
+     * {@link DurableQueues#consumerStopTimeout()} for them to finish. A test whose handler only ends when interrupted
+     * calls it, so it does not wait the timeout out. Override with the implementation's setter; by default it does nothing.
+     */
+    protected void interruptRunningHandlersAtOnceOnStop(DURABLE_QUEUES durableQueues) {
+    }
+
+    /**
      * Stopping a consumer interrupts the handler threads. A handler blocked in I/O then fails with an interrupt it did
      * not cause - a Kafka send throws {@code InterruptException} and re-sets the interrupt flag, which is what this
      * handler imitates. The redelivery policy allows no redeliveries, so classifying that failure would dead-letter
@@ -348,6 +356,8 @@ public abstract class DurableQueuesIT<DURABLE_QUEUES extends DurableQueues, UOW 
         var message   = Message.of(new OrderEvent.OrderAdded(OrderId.random(), CustomerId.random(), 1234));
         withDurableQueue(() -> durableQueues.queueMessage(queueName, message));
 
+        // The handler below runs until it is interrupted: stop without the graceful wait, which would only delay the interrupt
+        interruptRunningHandlersAtOnceOnStop(durableQueues);
         var handlerStarted  = new CountDownLatch(1);
         var handlerFinished = new CountDownLatch(1);
         var consumer = durableQueues.consumeFromQueue(queueName, RedeliveryPolicy.fixedBackoff(Duration.ofMillis(100), 0), 1, queuedMessage -> {

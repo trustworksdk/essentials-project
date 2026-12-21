@@ -315,6 +315,23 @@ public interface DurableQueues extends Lifecycle {
     }
 
     /**
+     * The default for {@link #consumerStopTimeout()}
+     */
+    Duration DEFAULT_CONSUMER_STOP_TIMEOUT = Duration.ofSeconds(10);
+
+    /**
+     * How long a {@link DurableQueueConsumer} that is stopping waits for the message handlers it is running to finish
+     * before it interrupts them. A stopping consumer takes no new message; a handler that finishes in time commits and
+     * its message is acknowledged, one still running after the timeout is interrupted, its unit of work rolls back and its
+     * message is redelivered. {@link Duration#ZERO} interrupts at once (the behaviour before 0.62).
+     *
+     * @return the stop timeout - {@link #DEFAULT_CONSUMER_STOP_TIMEOUT} unless the implementation is configured otherwise
+     */
+    default Duration consumerStopTimeout() {
+        return DEFAULT_CONSUMER_STOP_TIMEOUT;
+    }
+
+    /**
      * How long a delivery may run before the implementation may take its message back as stuck and deliver it again,
      * while the first handler may still be running: the message-handling timeout of an implementation that resets
      * stuck deliveries by age - or, for one that keeps a running handler's claim alive (the opt-in claim heartbeat of

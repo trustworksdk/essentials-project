@@ -17,7 +17,8 @@
 package dk.trustworks.essentials.components.queue.postgresql;
 
 import dk.trustworks.essentials.components.foundation.json.JSONSerializer;
-import dk.trustworks.essentials.components.foundation.messaging.queue.QueueName;
+import dk.trustworks.essentials.components.foundation.lifecycle.ShutdownContext;
+import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.postgresql.*;
 import dk.trustworks.essentials.components.foundation.schema.SchemaOwnership;
 import dk.trustworks.essentials.components.foundation.transaction.jdbi.*;
@@ -43,6 +44,24 @@ class PostgresqlDurableQueuesTest {
                                            .setMessageHandlingTimeout(Duration.ofSeconds(30))
                                            .build();
         assertThat(durableQueues.getSharedQueueTableName()).isEqualTo(PostgresqlDurableQueues.DEFAULT_DURABLE_QUEUES_TABLE_NAME);
+    }
+
+    @Test
+    void the_consumer_stop_timeout_defaults_to_ten_seconds_and_never_exceeds_what_is_left_of_a_shutdown() {
+        var durableQueues = PostgresqlDurableQueues.builder()
+                                                   .setUnitOfWorkFactory(mock(HandleAwareUnitOfWorkFactory.class))
+                                                   .setJsonSerializer(mock(JSONSerializer.class))
+                                                   .build();
+        assertThat(durableQueues.consumerStopTimeout()).isEqualTo(DurableQueues.DEFAULT_CONSUMER_STOP_TIMEOUT).isEqualTo(Duration.ofSeconds(10));
+
+        durableQueues.setConsumerStopTimeout(Duration.ofSeconds(20));
+        assertThat(durableQueues.consumerStopTimeout()).isEqualTo(Duration.ofSeconds(20));
+
+        durableQueues.shutdownStarting(ShutdownContext.startingNow(Duration.ofSeconds(5)));
+        assertThat(durableQueues.consumerStopTimeout()).isLessThanOrEqualTo(Duration.ofSeconds(5)).isGreaterThan(Duration.ofSeconds(4));
+
+        durableQueues.shutdownStarting(ShutdownContext.startingNow(Duration.ZERO));
+        assertThat(durableQueues.consumerStopTimeout()).as("a used-up shutdown budget interrupts at once").isZero();
     }
 
     @Test

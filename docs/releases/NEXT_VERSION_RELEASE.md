@@ -32,6 +32,7 @@ remove it, instead of keeping it because nobody can tell._
 - Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
 - Examples: a new Kotlin webshop demo on the new event store engine, `essentials-webshop-demo` (§5).
 - New event store engine: every processor base class can start a new subscription at the head instead of the beginning, with `startFrom()` (§2.18).
+- Durable queues: a stopping consumer lets its running message handlers finish (new `consumerStopTimeout`, default 10 s, Spring `essentials.durable-queues.consumer-stop-timeout`) instead of interrupting them at once (§3).
 
 ---
 
@@ -97,7 +98,9 @@ then call it outside the unit of work.
 throws a type on the built-in permanent-error list, anywhere in the cause chain. The second is when the
 `RedeliveryPolicy`'s `MessageDeliveryErrorHandler` says the error is permanent. The list holds
 `IllegalArgumentException` (including `NumberFormatException`), `ClassCastException`,
-`DurableQueueDeserializationException`, `MismatchedInputException` and `NoClassDefFoundError`.
+`DurableQueueDeserializationException` and `MismatchedInputException`. (`MessageDeliveryClassifier` also lists
+`NoClassDefFoundError`, but no consumer classifies one: it is a `LinkageError`, which both engines rethrow as a critical
+error, so it propagates instead of being dead-lettered.)
 `IllegalArgumentException` is the one that matters most, because it is what `FailFast.requireNonNull(...)` /
 `requireTrue(...)` and Kotlin's `require(...)` throw. `ShardOwnedDurableQueues` applied neither case. It retried every
 failure until the policy's `maximumNumberOfRedeliveries` ran out, and only then dead-lettered the message. It now
@@ -124,8 +127,9 @@ To observe it, consume with `RedeliveryPolicy.fixedBackoff(Duration.ofMillis(10)
 **What to do:** if a handler throws one of these types for a condition that may become true later, and you relied
 on the retries, keep the old behaviour by opting the type out of the list:
 `RedeliveryPolicy.builder()....setDeliveryErrorHandler(MessageDeliveryErrorHandler.builder().alwaysRetryOn(IllegalArgumentException.class, ClassCastException.class).build())`.
-Only `IllegalArgumentException` and `ClassCastException` can be opted out. `DurableQueueDeserializationException`,
-`MismatchedInputException` and `NoClassDefFoundError` are always permanent, on both engines. Alternatively, throw a
+Only `IllegalArgumentException` and `ClassCastException` can be opted out. `DurableQueueDeserializationException` and
+`MismatchedInputException` are always permanent. One difference remains: on the shard-owned adapter a stored message
+whose payload fails to deserialize is not classified - it is retried until the policy runs out, then dead-lettered. Alternatively, throw a
 retryable exception for such a condition. Maintainer decision QP-d1c6d3ae56.
 
 #### 1.1.3 The queue-size gauges are read when the meter registry reads them, not after every enqueue (`foundation`)
@@ -773,6 +777,7 @@ returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom
 | Aggregate snapshots (`eventsourced-aggregates`) | `DelayedAddAndDeleteAggregateSnapshotDelegate` ran its delayed `aggregateUpdated` and `deleteSnapshots` calls through `CompletableFuture.runAsync` with no executor. That put blocking database work on `ForkJoinPool.commonPool()`, which it shares with parallel streams and every other `runAsync` in the JVM, and any failure was silently dropped with the unobserved future. The work now runs on one virtual thread per operation, named `delayed-aggregate-snapshot`, with at most `availableProcessors - 1` (at least 1) running the delegate at once per instance, so a burst cannot take every database connection. There is no pool, so nothing needs shutting down and nothing stays running once the work is done. A failing operation, or one the executor rejects, is logged at ERROR. To observe it: before, a snapshot write that threw logged nothing and ran on a `ForkJoinPool.commonPool-worker-N` thread; now it logs `[<type>:<id>] Delayed aggregateUpdated failed` with the exception. New: `delegateTo(repository, executor)` and a matching constructor take your own `Executor`, which you own and shut down. Nothing to do on upgrade. | this change |
 | Immutable objects (`immutable-jackson3`) | `EssentialsImmutableJacksonModule` wrapped the value instantiator of every bean type in an `ImmutableObjectsValueInstantiator`, including interfaces and abstract classes, and that instantiator asks Objenesis for an instantiator of its type as soon as it is created. Objenesis cannot do that for an interface or an abstract class, so building a deserializer for such a type failed - for example a record or immutable class with a field `Fact fact`, where `Fact` is a (sealed) interface whose implementations are written with `@JsonTypeInfo`. To observe it: `objectMapper.readValue(json, Holder.class)` (or `readValue(json, Fact.class)`) on a mapper with the module registered threw `org.objenesis.ObjenesisException` caused by `UnsupportedOperationException: public java.lang.Object() not a superclass of …Fact`; now it returns the instance, with the concrete type resolved by Jackson's normal polymorphic handling. The module now leaves interfaces and abstract classes to Jackson. Serialized JSON is unchanged. A custom deserializer written to work around this can be removed. | this change |
 | Shard-owned queues (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`) | A delayed message (`Message.delayed` / `Message.delayedOrdered`, or a `DurableQueues` delivery delay through the adapter) could be delivered up to the head sweep's back-off (`maxSweepInterval`, 30 s by default) late when its shard already held a delayed row due later, and on the unordered lane also when it was the only message on a quiet shard. The owner learns when its shard's next delayed row comes due only from the head sweep, so after a sweep that saw a row due in two hours, a message delayed by five seconds was noticed only if its hole was still being chased when it came due (at most `maxHolesPerChase` holes, each written off after `holeExpiry`; on the ordered lane the watermark steps over it), and otherwise waited for the next backed-off sweep. Even when the owner did wake at a delayed row's due time, that pass did not run the head sweep, so the row still waited for the sweep's own cadence. Measured with 100 000 workflows each holding a timer two hours out and probe timers five seconds out at 50/s over 16 shards: lateness p50 1.3 ms but p99 4-15 s, and 46 of 4 000 deliveries came from the head sweep (`QueueStatistics.sweepRecoveries`). A lone delayed message on an unordered shard with nothing else in it was worse off still: the cursor read only returns visible rows, so the read its enqueue's notification caused found nothing, and the message waited for the next backed-off sweep however soon it was due. Now the owner also learns the next due time from its cursor reads and keeps the earlier of that and the time it had: on both lanes every cursor read returns it in the same statement as the rows (one index probe, no added statement). A pass that finds a delayed row due runs the head sweep. To observe it: a message delayed by one second, enqueued after a much later one on the same shard or alone on an empty shard, arrived at the next sweep (up to 30 s) before and about one second after enqueueing now. A lower `maxSweepInterval` set to work around this can be raised again. | this change |
+| Durable queues (`foundation`, `postgresql-queue`, `springdata-mongo-queue`, `spring-boot-starter-postgresql`) | A queue consumer that stopped - on application shutdown, on `DurableQueues.stop()` or on `DurableQueueConsumer.cancel()` - shut its delivery threads down with `shutdownNow()` and returned at once. Handlers in the middle of their unit of work were interrupted, and the application went on to close the event store and the connection pool under them, so they failed with errors such as `HikariDataSource ... has been closed`, `Socket closed`, `EventLog is not started` or `ClosedByInterruptException` and rolled back. Exactly-once held (the message was redelivered), but a handler caught while committing appends had already drawn its `global_order` identity values, so every rolling restart left `global_order` holes that stalled `CONTIGUOUS` event-log subscriptions until the tail reader retired them. Now a stopping consumer takes no new message, waits for the running handlers to finish and only then returns, so they commit before anything is closed. The wait is bounded by the new `DurableQueues.consumerStopTimeout()` (default `DEFAULT_CONSUMER_STOP_TIMEOUT`, 10 s; `PostgresqlDurableQueuesBuilder.setConsumerStopTimeout` / `PostgresqlDurableQueues.setConsumerStopTimeout`, Spring `essentials.durable-queues.consumer-stop-timeout`); a handler still running after it is interrupted as before, with a WARN naming the queue and consumer. During a Spring shutdown the wait never exceeds what is left of `essentials.life-cycles.shutdown-timeout` (also 10 s by default), so raise both to give long handlers more time. `0` restores the old behaviour. A handler that cancels its own consumer is still interrupted at once. To observe it: before, closing the application context while a handler ran logged those errors and the handler's message was redelivered; now the handler completes, its message is acknowledged, and stop returns after it. Application shutdown can take up to the stop timeout longer while handlers finish. MongoDB queues get the 10 s default (no property yet). | this change `MongoDurableQueues.setConsumerStopTimeout` sets it on MongoDB (no Spring property there). |
 
 ---
 
@@ -781,6 +786,11 @@ returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-8** — the PostgreSQL queue, MongoDB queue and starter references document the consumer stop timeout (§3).
+- **0.61.1-7** — the queue references document shard-owned dead-lettering (§1.1.2): `spi.DeadLetterRequested`, the
+  adapter's classification as on `PostgresqlDurableQueues`, and the remaining difference for a payload that fails to
+  deserialize; and they no longer list `NoClassDefFoundError` as dead-lettered, since every consumer rethrows it as a
+  critical error.
 - **0.61.1-6** — the event-log reference documents `startFrom()` on every processor base class (§2.18).
 - **0.61.1-4** — the admin reference describes the admin console's extension point for contributed views (§2.17).
 - **0.61.1-1** — the event-log reference for the new event store engine (preview, §2.7): a new reference,
@@ -857,6 +867,9 @@ Not published; listed because they are the reference for how to use the framewor
   porting section states plainly what each port keeps: `EventLogInboxProcessor` forwards exactly once, `onRebuild` runs
   once per rebuild with no aggregate type, and `EventLogReactor` is at least once like the classic `EventProcessor`. A contributor reference, `docs/design/event-log.md`, describes the engine as built; its plan documents
   moved to `docs/archive/`. The plugin ships the new reference (§4).
+- The queue LLM docs describe dead-lettering on shard-owned queues (§1.1.2), including the remaining difference from
+  `PostgresqlDurableQueues` for a payload that fails to deserialize, and no longer list `NoClassDefFoundError` as a
+  permanent error that is dead-lettered: every consumer rethrows it as a critical error. The plugin ships them (§4).
 - The admin API's LLM docs gave the contract as 40 operations; it has 67 (the shard-owned queue and event-log
   subscription operations were not counted).
 

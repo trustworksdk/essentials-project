@@ -101,6 +101,7 @@ Created via `PostgresqlDurableQueues.builder()`.
 | `sharedQueueTableName` | `String` | `durable_queues` | ⚠️ SQL injection risk - validate! |
 | `messageHandlingTimeout` | `Duration` | 30s | Stuck message timeout: a claim older than this is taken back - also a live handler's, unless the claim heartbeat is on. With it on, a live instance refreshes its running handlers' claims (every timeout/3, one batched UPDATE, only for handlers in flight that long), so only a dead instance's or a capped handler's claim ages out |
 | `maxClaimRefreshDuration` | `Duration` | `null` = off | Claim heartbeat, **opt-in**: a positive duration (e.g. 10 × `messageHandlingTimeout`, `DEFAULT_MAX_CLAIM_REFRESH_TIMEOUT_MULTIPLIER`) is how long it keeps a running handler's claim alive; past it a WARN is logged and the message can be redelivered beside the handler. `null`/`Duration.ZERO` = no heartbeat: a handler slower than the timeout gets its message delivered a second time beside it. `messageHandlingTimeout()` returns max(timeout, this). Spring: `essentials.durable-queues.max-claim-refresh-duration` |
+| `consumerStopTimeout` | `Duration` | 10s | How long a stopping consumer waits for its running handlers to finish (they commit; no new message is taken) before interrupting them, WARN logged. Capped by the `DefaultLifecycleManager` shutdown budget; `ZERO` = interrupt at once. Also `DurableQueues.consumerStopTimeout()` |
 | `useCentralizedMessageFetcher` | `boolean` | `true` | Centralized vs per-consumer |
 | `centralizedMessageFetcherPollingInterval` | `Duration` | 20ms | Polling interval |
 | `queuePollingOptimizerFactory` | `Function<ConsumeFromQueue,QueuePollingOptimizer>` | null | For `DefaultDurableQueueConsumer` |
@@ -371,15 +372,19 @@ CREATE INDEX idx_*_ordered_head
 
 A failed delivery is either retried according to the `RedeliveryPolicy` or dead-lettered immediately. The
 consumer asks the policy's `MessageDeliveryErrorHandler` first, then applies its own built-in list of permanent
-error types. Two of the five can be overridden by an explicit `alwaysRetryOn(...)`; three cannot:
+error types. Two can be overridden by an explicit `alwaysRetryOn(...)`; the others cannot:
 
 | Type | Overridable by `alwaysRetryOn` |
 |---|---|
 | `DurableQueueDeserializationException` | No |
 | `MismatchedInputException` | No |
-| `NoClassDefFoundError` | No |
 | `IllegalArgumentException` (incl. `NumberFormatException`) | **Yes** |
 | `ClassCastException` | **Yes** |
+
+`MessageDeliveryClassifier` also lists `NoClassDefFoundError` (not overridable), but no consumer ever reaches it with
+one: a `NoClassDefFoundError` is a `LinkageError`, which every queue consumer rethrows as a critical error before
+classifying - anywhere in the cause or suppressed chain. It is not dead-lettered and the message is not
+acknowledged; the error propagates.
 
 `IllegalArgumentException` on that list is the common surprise: `FailFast.requireNonNull(...)` /
 `requireTrue(...)` and Kotlin's `require(...)` all throw it, so a `@MessageHandler` that guards its arguments
@@ -387,6 +392,13 @@ dead-letters its message on the first delivery attempt unless the policy opts ou
 
 The whole cause chain is examined, not just the thrown exception and the deepest root cause. Overriding does
 not lift `maximumNumberOfRedeliveries`.
+
+**Shard-owned queues classify the same way.** Since the release after 0.61.1, `ShardOwnedDurableQueues`
+(`postgresql-queue-shard-owned-adapter`) applies these rules, in this order, with the same `alwaysRetryOn(...)`
+opt-out, and dead-letters a permanent error on its first delivery through the engine's `spi.DeadLetterRequested`. One
+difference remains: on the shard-owned adapter a stored message whose payload fails to deserialize is retried on the
+policy's backoff until it runs out, and only then dead-lettered, where `PostgresqlDurableQueues` dead-letters it on the
+first delivery. Details: [LLM-postgresql-queue-shard-owned.md § `ConsumerOptions` — per consumer](./LLM-postgresql-queue-shard-owned.md#consumeroptions--per-consumer), "What counts as a failure".
 
 See [LLM-foundation.md](./LLM-foundation.md) for `MessageDeliveryErrorHandler`, the opt-out, the
 `RedeliveryPolicy` strategies and the recipe for validating inside a handler.

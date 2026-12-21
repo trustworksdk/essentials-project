@@ -149,4 +149,9 @@ class SingleOperationTransactionMongoDurableQueuesIT extends DurableQueuesIT<Mon
         assertThat(durableQueues.getQueuedMessage(addedMessageId)).isEmpty();
         assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isEqualTo(0);
     }
+
+    @Override
+    protected void interruptRunningHandlersAtOnceOnStop(MongoDurableQueues durableQueues) {
+        durableQueues.setConsumerStopTimeout(Duration.ZERO);
+    }
 }
