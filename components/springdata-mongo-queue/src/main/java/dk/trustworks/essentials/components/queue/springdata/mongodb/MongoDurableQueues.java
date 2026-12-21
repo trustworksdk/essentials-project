@@ -109,6 +109,7 @@ public final class MongoDurableQueues implements DurableQueues {
 
 
     private volatile boolean                           started;
+    private volatile Duration                          consumerStopTimeout   = DEFAULT_CONSUMER_STOP_TIMEOUT;
     private          int                               messageHandlingTimeoutMs;
     /**
      * {@link #messageHandlingTimeout()} and {@link #maxUnservedAfterInstanceLoss()}, computed once from
@@ -506,6 +507,23 @@ public final class MongoDurableQueues implements DurableQueues {
      */
     public void setMessageObserver(DurableQueueMessageObserver messageObserver) {
         this.messageObserver = DurableQueueMessageObserver.safe(requireNonNull(messageObserver, "No messageObserver provided"));
+    }
+
+    /**
+     * How long stopping a consumer waits for its running message handlers to finish before it interrupts them - see
+     * {@link DurableQueues#consumerStopTimeout()}. Default {@link #DEFAULT_CONSUMER_STOP_TIMEOUT}.
+     *
+     * @param consumerStopTimeout the timeout; {@link Duration#ZERO} interrupts the handlers at once
+     */
+    public void setConsumerStopTimeout(Duration consumerStopTimeout) {
+        requireNonNull(consumerStopTimeout, "No consumerStopTimeout provided");
+        requireFalse(consumerStopTimeout.isNegative(), "consumerStopTimeout must not be negative");
+        this.consumerStopTimeout = consumerStopTimeout;
+    }
+
+    @Override
+    public Duration consumerStopTimeout() {
+        return consumerStopTimeout;
     }
 
     /**

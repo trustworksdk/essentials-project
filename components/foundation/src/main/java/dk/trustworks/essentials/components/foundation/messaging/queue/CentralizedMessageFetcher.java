@@ -417,9 +417,22 @@ public class CentralizedMessageFetcher implements Lifecycle {
     }
 
     private void submitToWorker(DurableQueueConsumerRegistration registration, QueueName queueName, QueuedMessage message) {
-        registration.workerPool.submit(() -> {
+        registration.workerPool.submit(() -> GracefulConsumerStop.deliveringFor(registration.consumer, () -> {
             var handlerStartedAtNanos = System.nanoTime();
             try {
+                if (!registration.consumer.isStarted()) {
+                    // Queued behind the running handlers when the consumer began stopping: a stopping consumer takes no
+                    // new message, it only lets the running ones finish
+                    try {
+                        handBackUndelivered(queueName, message, new RejectedExecutionException("The consumer began stopping before a worker took the message"));
+                    } catch (Exception ex) {
+                        log.warn("[{}:{}] Could not release the message; it is redelivered after the messageHandlingTimeout: {}",
+                                 queueName,
+                                 message.getId(),
+                                 ex.getMessage());
+                    }
+                    return;
+                }
                 var operation = HandleQueuedMessage.builder()
                                                    .setMessage(message)
                                                    .setMessageHandler(registration.messageHandler)
@@ -535,7 +548,7 @@ public class CentralizedMessageFetcher implements Lifecycle {
                 registration.activeWorkers.decrementAndGet();
                 refillIfSaturated(registration);
             }
-        });
+        }));
     }
 
     /**

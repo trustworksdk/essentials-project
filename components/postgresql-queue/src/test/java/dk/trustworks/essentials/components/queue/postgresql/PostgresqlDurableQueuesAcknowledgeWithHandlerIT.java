@@ -221,6 +221,8 @@ abstract class PostgresqlDurableQueuesAcknowledgeWithHandlerIT {
         var deliveries      = new AtomicInteger();
         var handlerStarted  = new CountDownLatch(1);
         var handlerFinished = new CountDownLatch(1);
+        // the handler runs until the stop interrupts it: interrupt at once rather than after the graceful wait
+        durableQueues.setConsumerStopTimeout(Duration.ZERO);
         consumer = consume(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(50), 0), message -> {
             deliveries.incrementAndGet();
             try {
@@ -275,6 +277,8 @@ abstract class PostgresqlDurableQueuesAcknowledgeWithHandlerIT {
         }));
         var handlerStarted  = new CountDownLatch(1);
         var handlerFinished = new CountDownLatch(1);
+        // the handler runs until the stop interrupts it: interrupt at once rather than after the graceful wait
+        durableQueues.setConsumerStopTimeout(Duration.ZERO);
         consumer = consume(RedeliveryPolicy.fixedBackoff(Duration.ofMillis(50), 0), message -> {
             try {
                 writeFromHandler(message);

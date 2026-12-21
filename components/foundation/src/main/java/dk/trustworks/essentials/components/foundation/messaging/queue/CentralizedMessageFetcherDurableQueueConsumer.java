@@ -45,6 +45,7 @@ public class CentralizedMessageFetcherDurableQueueConsumer implements DurableQue
     private final int                            parallelConsumers;
     private final CentralizedMessageFetcher      centralizedMessageFetcher;
     private final QueuePollingOptimizer          queuePollingOptimizer;
+    private final DurableQueues                  durableQueues;
 
     /**
      * Create a new CentralizedPostgresqlDurableQueueConsumer
@@ -61,7 +62,7 @@ public class CentralizedMessageFetcherDurableQueueConsumer implements DurableQue
                                                          QueuePollingOptimizer queuePollingOptimizer) {
 
         requireNonNull(consumeFromQueue, "No consumeFromQueue provided");
-        requireNonNull(durableQueues, "No durableQueues provided");
+        this.durableQueues = requireNonNull(durableQueues, "No durableQueues provided");
 
         this.queueName = consumeFromQueue.queueName;
         this.consumerName = consumeFromQueue.consumerName;
@@ -113,9 +114,10 @@ public class CentralizedMessageFetcherDurableQueueConsumer implements DurableQue
                      queueName,
                      consumerName);
 
-            // Allow for worker pool shutdown if not provided externally
+            // The fetcher claims nothing more for a consumer that is not started, and a worker task that has not begun
+            // hands its message back. The handlers already running finish, up to the stop timeout - see GracefulConsumerStop
             if (!workerPool.isShutdown()) {
-                workerPool.shutdownNow();
+                GracefulConsumerStop.drain(workerPool, GracefulConsumerStop.stopTimeoutOf(durableQueues), this, log);
             }
 
             removeDurableQueueConsumer.accept(this);

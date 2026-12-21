@@ -176,7 +176,8 @@ public abstract class DefaultDurableQueueConsumer<DURABLE_QUEUES extends Durable
                      consumeFromQueue.consumerName);
             started = false;
             try {
-                scheduler.shutdownNow();
+                // No new poll starts; a poll delivering a message finishes it, up to the stop timeout - see GracefulConsumerStop
+                GracefulConsumerStop.drain(scheduler, GracefulConsumerStop.stopTimeoutOf(durableQueues), this, LOG);
             } finally {
                 removeDurableQueueConsumer.accept(this);
                 LOG.info("[{}] {} - DurableQueueConsumer stopped",
@@ -219,7 +220,10 @@ public abstract class DefaultDurableQueueConsumer<DURABLE_QUEUES extends Durable
                       consumeFromQueue.consumerName);
             return;
         }
+        GracefulConsumerStop.deliveringFor(this, this::pollQueueOnce);
+    }
 
+    private void pollQueueOnce() {
         try {
             LOG.trace("[{}] {} - Entered pollQueue",
                       queueName,

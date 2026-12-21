@@ -299,6 +299,9 @@ public class EssentialsComponentsConfiguration {
                                        List<DurableQueuesInterceptor> durableQueuesInterceptors,
                                        List<DurableQueueMessageObserver> durableQueueMessageObservers) {
         var durableQueuesBuilder = PostgresqlDurableQueues.builder();
+        if (properties.getDurableQueues().getConsumerStopTimeout() != null) {
+            durableQueuesBuilder.setConsumerStopTimeout(properties.getDurableQueues().getConsumerStopTimeout());
+        }
         if (properties.getDurableQueues().getMaxClaimRefreshDuration() != null) {
             durableQueuesBuilder.setMaxClaimRefreshDuration(properties.getDurableQueues().getMaxClaimRefreshDuration());
         }

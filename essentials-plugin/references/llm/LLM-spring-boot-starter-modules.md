@@ -238,6 +238,7 @@ Prefix: `essentials.durable-queues`
 | `shared-queue-table-name` | `durable_queues` | Table name - see [Security](#security) |
 | `message-handling-timeout` | `30s` | Unacknowledged delivery becomes deliverable again after this |
 | `max-claim-refresh-duration` | unset = off | Claim heartbeat, opt-in: a positive duration (e.g. `5m`, 10 × the default timeout) keeps a running handler's claim alive that long, so a handler slower than `message-handling-timeout` on a live instance is not delivered a second time beside itself. Past it a WARN names the message and it can be taken back. Unset/`0` = off. The queue's `messageHandlingTimeout()` reports max(timeout, this). When on, the heartbeat holds one pool connection of its own: size the pool for running handlers + the change listener + the heartbeat |
+| `consumer-stop-timeout` | `10s` | How long a stopping consumer (shutdown, `cancel()`) waits for its running handlers to finish before interrupting them; it takes no new message meanwhile. Capped by what is left of `essentials.life-cycles.shutdown-timeout` (raise both for long handlers); `0` = interrupt at once |
 | `use-centralized-message-fetcher` | `true` | Recommended |
 | `centralized-message-fetcher-polling-interval` | `20ms` | Base interval |
 | `centralized-polling-delay-back-off-factor` | `1.5` | Backoff multiplier |

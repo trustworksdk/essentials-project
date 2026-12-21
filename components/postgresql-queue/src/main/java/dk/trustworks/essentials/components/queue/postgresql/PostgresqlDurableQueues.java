@@ -18,6 +18,7 @@ package dk.trustworks.essentials.components.queue.postgresql;
 
 import dk.trustworks.essentials.components.foundation.IOExceptionUtil;
 import dk.trustworks.essentials.components.foundation.json.*;
+import dk.trustworks.essentials.components.foundation.lifecycle.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.operations.*;
 import dk.trustworks.essentials.components.foundation.postgresql.*;
@@ -78,7 +79,7 @@ import static dk.trustworks.essentials.shared.interceptor.InterceptorChain.newIn
  * It is highly recommended that the {@code sharedQueueTableName} value is only derived from a controlled and trusted source.<br>
  * To mitigate the risk of SQL injection attacks, external or untrusted inputs should never directly provide the {@code sharedQueueTableName} value.<br>
  */
-public final class PostgresqlDurableQueues implements BatchMessageFetchingCapableDurableQueues, EssentialsSchemaContributor, AutoCloseable {
+public final class PostgresqlDurableQueues implements BatchMessageFetchingCapableDurableQueues, EssentialsSchemaContributor, ShutdownAware, AutoCloseable {
     private static final Logger  log                                       = LoggerFactory.getLogger(PostgresqlDurableQueues.class);
     public static final  String  DEFAULT_DURABLE_QUEUES_TABLE_NAME         = "durable_queues";
     /**
@@ -730,6 +731,42 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         return Collections.unmodifiableList(interceptors);
     }
 
+    private volatile Duration        consumerStopTimeout = DEFAULT_CONSUMER_STOP_TIMEOUT;
+    private volatile ShutdownContext shutdown;
+
+    /**
+     * How long a consumer of these queues that is stopping waits for its running message handlers to finish before it
+     * interrupts them - see {@link DurableQueues#consumerStopTimeout()}. Default {@link #DEFAULT_CONSUMER_STOP_TIMEOUT}.
+     * During an application shutdown driven by the {@code DefaultLifecycleManager} the wait never exceeds what is left of
+     * its shutdown timeout, so the event store and the connection pool, closed after it, are not closed under a handler
+     * still running.
+     *
+     * @param consumerStopTimeout the timeout; {@link Duration#ZERO} interrupts the handlers at once
+     */
+    public void setConsumerStopTimeout(Duration consumerStopTimeout) {
+        requireNonNull(consumerStopTimeout, "No consumerStopTimeout provided");
+        requireFalse(consumerStopTimeout.isNegative(), "consumerStopTimeout must not be negative");
+        this.consumerStopTimeout = consumerStopTimeout;
+    }
+
+    @Override
+    public Duration consumerStopTimeout() {
+        var timeout       = consumerStopTimeout;
+        var shutdownState = shutdown;
+        if (shutdownState != null) {
+            var remaining = shutdownState.remaining();
+            if (remaining.compareTo(timeout) < 0) {
+                return remaining;
+            }
+        }
+        return timeout;
+    }
+
+    @Override
+    public void shutdownStarting(ShutdownContext shutdown) {
+        this.shutdown = shutdown;
+    }
+
     @Override
     public void start() {
         if (closed) {
@@ -737,6 +774,8 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
         }
         if (!started) {
             started = true;
+            // A shutdown signalled before an earlier stop no longer limits the next one
+            shutdown = null;
             log.info("Starting PostgresqlDurableQueues");
             PostgresqlUtil.checkIsValidTableOrColumnName(sharedQueueTableName);
             interceptors.forEach(durableQueuesInterceptor -> durableQueuesInterceptor.setDurableQueues(this));

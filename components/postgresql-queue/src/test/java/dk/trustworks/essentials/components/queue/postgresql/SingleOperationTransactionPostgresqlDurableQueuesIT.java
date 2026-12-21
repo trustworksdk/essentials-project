@@ -147,4 +147,9 @@ abstract class SingleOperationTransactionPostgresqlDurableQueuesIT extends Durab
         assertThat(durableQueues.getQueuedMessage(addedMessageId)).isEmpty();
         assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isEqualTo(0);
     }
+
+    @Override
+    protected void interruptRunningHandlersAtOnceOnStop(PostgresqlDurableQueues durableQueues) {
+        durableQueues.setConsumerStopTimeout(Duration.ZERO);
+    }
 }
