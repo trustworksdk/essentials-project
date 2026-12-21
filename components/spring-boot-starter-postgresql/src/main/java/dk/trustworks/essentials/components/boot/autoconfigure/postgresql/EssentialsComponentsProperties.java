@@ -387,6 +387,11 @@ public class EssentialsComponentsProperties {
         private Duration maxClaimRefreshDuration;
 
         /**
+         * How long a stopping queue consumer waits for its running message handlers to finish before interrupting them.
+         */
+        private Duration consumerStopTimeout = Duration.ofSeconds(10);
+
+        /**
          * How queue changes are announced to consumers on other instances: table-trigger (default, a per-row trigger
          * notifying inside each enqueuing transaction) or after-commit (no trigger; one coalesced notification per queue
          * name after the enqueuing transaction commits - enable once every instance is upgraded).
@@ -549,6 +554,29 @@ public class EssentialsComponentsProperties {
          */
         public void setMaxClaimRefreshDuration(Duration maxClaimRefreshDuration) {
             this.maxClaimRefreshDuration = maxClaimRefreshDuration;
+        }
+
+        /**
+         * How long a queue consumer that is stopping (the application shutting down, or a consumer cancelled) waits for
+         * the message handlers it is running to finish before it interrupts them. A stopping consumer takes no new
+         * message; a handler finishing in time commits and its message is acknowledged, one still running afterwards is
+         * interrupted, its unit of work rolls back and its message is redelivered. On application shutdown the wait never
+         * exceeds what is left of {@code essentials.life-cycles.shutdown-timeout}, so raise both to give handlers longer.
+         * Default {@code 10s}; {@code 0} interrupts at once (the behaviour before 0.62).
+         *
+         * @return the consumer stop timeout
+         */
+        public Duration getConsumerStopTimeout() {
+            return consumerStopTimeout;
+        }
+
+        /**
+         * See {@link #getConsumerStopTimeout()}.
+         *
+         * @param consumerStopTimeout the timeout; {@code 0} interrupts the handlers at once
+         */
+        public void setConsumerStopTimeout(Duration consumerStopTimeout) {
+            this.consumerStopTimeout = consumerStopTimeout;
         }
 
 

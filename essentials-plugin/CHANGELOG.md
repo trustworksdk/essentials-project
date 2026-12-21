@@ -3,6 +3,13 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-8 — targets Essentials 0.61.1
+
+- **Durable queues: graceful consumer stop** — the PostgreSQL queue, MongoDB queue and Spring Boot starter references document
+  `consumerStopTimeout` / `essentials.durable-queues.consumer-stop-timeout` (default 10 s): a stopping consumer lets its
+  running handlers finish before interrupting them, capped by the lifecycle shutdown timeout. No skill, rule or script
+  changed.
+
 ## 0.61.1-7 — targets Essentials 0.61.1
 
 - **Shard-owned queues: dead-letter classification** — the shard-owned queue reference documents the engine's

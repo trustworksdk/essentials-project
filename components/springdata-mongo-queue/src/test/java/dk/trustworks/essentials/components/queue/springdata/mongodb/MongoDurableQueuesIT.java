@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.queue.springdata.mongodb;
 
+import java.time.Duration;
 import dk.trustworks.essentials.components.foundation.json.*;
 import dk.trustworks.essentials.components.foundation.test.messaging.queue.DurableQueuesIT;
 import dk.trustworks.essentials.components.foundation.transaction.spring.mongo.SpringMongoTransactionAwareUnitOfWorkFactory;
@@ -76,5 +77,10 @@ class MongoDurableQueuesIT extends DurableQueuesIT<MongoDurableQueues, SpringMon
     @Override
     protected void resetQueueStorage(SpringMongoTransactionAwareUnitOfWorkFactory unitOfWorkFactory) {
         mongoTemplate.dropCollection(MongoDurableQueues.DEFAULT_DURABLE_QUEUES_COLLECTION_NAME);
+    }
+
+    @Override
+    protected void interruptRunningHandlersAtOnceOnStop(MongoDurableQueues durableQueues) {
+        durableQueues.setConsumerStopTimeout(Duration.ZERO);
     }
 }

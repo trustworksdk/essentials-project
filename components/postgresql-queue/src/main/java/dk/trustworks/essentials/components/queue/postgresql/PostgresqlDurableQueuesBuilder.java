@@ -85,6 +85,7 @@ public final class PostgresqlDurableQueuesBuilder {
      * {@code null} (or {@link Duration#ZERO}): no claim heartbeat - see {@link #setMaxClaimRefreshDuration(Duration)}
      */
     private Duration                                   maxClaimRefreshDuration                  = null;
+    private Duration                                   consumerStopTimeout                      = DurableQueues.DEFAULT_CONSUMER_STOP_TIMEOUT;
 
     /**
      * @param unitOfWorkFactory the {@link UnitOfWorkFactory} needed to access the database
@@ -326,6 +327,23 @@ public final class PostgresqlDurableQueuesBuilder {
     }
 
     /**
+     * How long a consumer that is stopping waits for the message handlers it is running to finish before it interrupts
+     * them. A stopping consumer takes no new message; a handler finishing in time commits and its message is
+     * acknowledged, one still running afterwards is interrupted, rolls back and its message is redelivered. During an
+     * application shutdown driven by the {@code DefaultLifecycleManager} the wait never exceeds what is left of its
+     * shutdown timeout. Default {@link DurableQueues#DEFAULT_CONSUMER_STOP_TIMEOUT}; {@link Duration#ZERO} interrupts at once.
+     *
+     * @param consumerStopTimeout the timeout
+     * @return this builder instance
+     */
+    public PostgresqlDurableQueuesBuilder setConsumerStopTimeout(Duration consumerStopTimeout) {
+        requireNonNull(consumerStopTimeout, "No consumerStopTimeout provided");
+        requireFalse(consumerStopTimeout.isNegative(), "consumerStopTimeout must not be negative");
+        this.consumerStopTimeout = consumerStopTimeout;
+        return this;
+    }
+
+    /**
      * How long an ordered claim must take before it counts as slow. A queue claims ordered messages with one of two
      * statements that claim the same messages - one cheap when the backlog has many keys, the other when it has few
      * keys with many messages each - and switches between them only after several slow claims in a row, and only to
@@ -448,6 +466,7 @@ public final class PostgresqlDurableQueuesBuilder {
         durableQueues.setMessageObserver(messageObserver);
         durableQueues.setRequireActiveUnitOfWorkForEnqueue(requireActiveUnitOfWorkForEnqueue);
         durableQueues.setOrderedClaimSlowThreshold(orderedClaimSlowThreshold);
+        durableQueues.setConsumerStopTimeout(consumerStopTimeout);
         durableQueues.setOrderedClaimSkipRecheckInterval(orderedClaimSkipRecheckInterval);
         if (maxClaimRefreshDuration != null) {
             durableQueues.configureClaimHeartbeat(maxClaimRefreshDuration);

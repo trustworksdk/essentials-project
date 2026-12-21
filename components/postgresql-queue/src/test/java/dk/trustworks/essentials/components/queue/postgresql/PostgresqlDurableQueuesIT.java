@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.queue.postgresql;
 
+import java.time.Duration;
 import dk.trustworks.essentials.components.foundation.json.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.test.messaging.queue.DurableQueuesIT;
@@ -74,4 +75,9 @@ abstract class PostgresqlDurableQueuesIT extends DurableQueuesIT<PostgresqlDurab
         unitOfWorkFactory.usingUnitOfWork(uow -> uow.handle().execute("DROP TABLE IF EXISTS " + PostgresqlDurableQueues.DEFAULT_DURABLE_QUEUES_TABLE_NAME));
     }
 
+
+    @Override
+    protected void interruptRunningHandlersAtOnceOnStop(PostgresqlDurableQueues durableQueues) {
+        durableQueues.setConsumerStopTimeout(Duration.ZERO);
+    }
 }
