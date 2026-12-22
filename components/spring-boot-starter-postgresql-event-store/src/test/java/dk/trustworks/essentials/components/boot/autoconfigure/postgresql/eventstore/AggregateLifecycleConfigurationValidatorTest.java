@@ -79,6 +79,27 @@ class AggregateLifecycleConfigurationValidatorTest {
     }
 
     @Test
+    void a_rollover_provider_bean_satisfies_the_next_generation_factory_check_for_a_decider_state() {
+        contextRunner
+                .withPropertyValues("essentials.eventstore.closing-books.enabled=true")
+                .withBean(AutoRolloverDeciderState.class)
+                .withBean(ClosingBooksRolloverProvider.class, () -> () -> AutoRolloverDeciderState.class)
+                .run(ctx -> assertThat(ctx.getStartupFailure()).isNull());
+    }
+
+    @Test
+    void startup_fails_for_a_decider_state_without_a_rollover_provider_and_points_at_the_decider_handler() {
+        contextRunner
+                .withPropertyValues("essentials.eventstore.closing-books.enabled=true")
+                .withBean(AutoRolloverDeciderState.class)
+                .run(ctx -> {
+                    assertThat(ctx.getStartupFailure()).isNotNull();
+                    assertThat(ctx.getStartupFailure()).hasMessageContaining("no TypedClosingBooksNextGenerationFactory is registered")
+                                                       .hasMessageContaining("ClosingBooksDeciderCommandHandler");
+                });
+    }
+
+    @Test
     void global_closing_books_kill_switch_skips_validation_for_annotated_aggregates() {
         // Closing-books is globally disabled (default). The aggregate carries
         // @AggregateClosingBooksPolicy(SCHEDULED_SCAN, enabled=true) which would otherwise
@@ -334,6 +355,15 @@ class AggregateLifecycleConfigurationValidatorTest {
                                  defaultPolicy = ClosingBooksDefaultPolicyType.EVENT_COUNT,
                                  eventThreshold = 10)
     static class AutoRolloverAggregateWithoutFactory {
+    }
+
+    /** A decider's state class, declared with a policy that rolls automatically. */
+    @AggregateClosingBooksPolicy(aggregateType = "Tallies",
+                                 enabled = true,
+                                 triggerMode = ClosingBooksTriggerMode.ON_ACCESS,
+                                 defaultPolicy = ClosingBooksDefaultPolicyType.EVENT_COUNT,
+                                 eventThreshold = 10)
+    static class AutoRolloverDeciderState {
     }
 
     @AggregateClosingBooksPolicy(aggregateType = "Ledgers",

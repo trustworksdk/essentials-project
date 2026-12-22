@@ -75,6 +75,8 @@ public class DefaultAggregateLifecycleConfigurationValidator implements Aggregat
      *                                   must not be null
      * @param nextGenerationFactories a list of typed factories responsible for creating the next-generation
      *                                implementations of aggregates; must not be null
+     * @param rolloverProviders       each counts as the next-generation factory of its aggregate implementation type,
+     *                                e.g. a decider's ClosingBooksDeciderCommandHandler; must not be null
      * @throws IllegalArgumentException if any of the provided parameters is null
      */
     DefaultAggregateLifecycleConfigurationValidator(AggregateSnapshotPolicyRegistry snapshotPolicyRegistry,
@@ -83,7 +85,8 @@ public class DefaultAggregateLifecycleConfigurationValidator implements Aggregat
                                                     AggregateClosingBooksConfigurationResolver closingBooksConfigurationResolver,
                                                     EssentialsEventStoreProperties properties,
                                                     Optional<FencedLockManager> fencedLockManagerOptional,
-                                                    List<TypedClosingBooksNextGenerationFactory<?, ?, ?, ?>> nextGenerationFactories) {
+                                                    List<TypedClosingBooksNextGenerationFactory<?, ?, ?, ?>> nextGenerationFactories,
+                                                    List<ClosingBooksRolloverProvider> rolloverProviders) {
         this.snapshotPolicyRegistry = requireNonNull(snapshotPolicyRegistry, "No snapshotPolicyRegistry provided");
         this.closingBooksPolicyRegistry = requireNonNull(closingBooksPolicyRegistry, "No closingBooksPolicyRegistry provided");
         this.snapshotConfigurationResolver = requireNonNull(snapshotConfigurationResolver, "No snapshotConfigurationResolver provided");
@@ -93,6 +96,22 @@ public class DefaultAggregateLifecycleConfigurationValidator implements Aggregat
         this.nextGenerationFactoryAggregateTypes = requireNonNull(nextGenerationFactories, "No nextGenerationFactories provided").stream()
                                                                                                                               .map(TypedClosingBooksNextGenerationFactory::aggregateImplementationType)
                                                                                                                               .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        // A rollover provider (e.g. a decider's ClosingBooksDeciderCommandHandler) carries state forward itself, so it
+        // stands in for a next-generation factory for its aggregate implementation type
+        requireNonNull(rolloverProviders, "No rolloverProviders provided").forEach(provider -> nextGenerationFactoryAggregateTypes.add(provider.aggregateImplementationType()));
+    }
+
+    /**
+     * Same as the constructor taking the rollover providers, with none.
+     */
+    DefaultAggregateLifecycleConfigurationValidator(AggregateSnapshotPolicyRegistry snapshotPolicyRegistry,
+                                                    AggregateClosingBooksPolicyRegistry closingBooksPolicyRegistry,
+                                                    AggregateSnapshotConfigurationResolver snapshotConfigurationResolver,
+                                                    AggregateClosingBooksConfigurationResolver closingBooksConfigurationResolver,
+                                                    EssentialsEventStoreProperties properties,
+                                                    Optional<FencedLockManager> fencedLockManagerOptional,
+                                                    List<TypedClosingBooksNextGenerationFactory<?, ?, ?, ?>> nextGenerationFactories) {
+        this(snapshotPolicyRegistry, closingBooksPolicyRegistry, snapshotConfigurationResolver, closingBooksConfigurationResolver, properties, fencedLockManagerOptional, nextGenerationFactories, List.of());
     }
 
     @Override
@@ -133,7 +152,8 @@ public class DefaultAggregateLifecycleConfigurationValidator implements Aggregat
                 !nextGenerationFactoryAggregateTypes.contains(aggregateImplementationType)) {
                 throw new IllegalStateException("Aggregate '" + aggregateImplementationType.getName() + "' uses automatic close-and-open-next-generation policy '" +
                                                        resolvedClosingBooksConfiguration.defaultPolicy() + "' for aggregateType '" + aggregateType +
-                                                       "' but no TypedClosingBooksNextGenerationFactory is registered");
+                                                       "' but no TypedClosingBooksNextGenerationFactory is registered" +
+                                                       " (for a decider-based aggregate: register its ClosingBooksDeciderCommandHandler, a ClosingBooksRolloverProvider, as a bean)");
             }
 
             if (resolvedClosingBooksConfiguration.enabled() &&
