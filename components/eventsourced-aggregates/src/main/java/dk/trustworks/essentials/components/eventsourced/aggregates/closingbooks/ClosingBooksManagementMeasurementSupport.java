@@ -62,6 +62,11 @@ class ClosingBooksManagementMeasurementSupport {
 
     void recordLoadedBatchSize(AggregateType aggregateType,
                                int loadedCount) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> DistributionSummary.builder(METRIC_PREFIX + ".scan.loaded_batch_size")
                                                                             .description("Number of open aggregate generations loaded in a closing books scan batch")
                                                                             .tag("aggregate_type", aggregateType.toString())
@@ -89,6 +94,11 @@ class ClosingBooksManagementMeasurementSupport {
 
     void incrementManagerPollOutcome(AggregateType aggregateType,
                                      String outcome) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> Counter.builder(METRIC_PREFIX + ".manager.poll.outcome")
                                                                 .description("Outcome of a closing books manager poll cycle")
                                                                 .tag("aggregate_type", aggregateType.toString())
@@ -99,6 +109,11 @@ class ClosingBooksManagementMeasurementSupport {
 
     void incrementProcessOutcome(AggregateType aggregateType,
                                  String outcome) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> Counter.builder(METRIC_PREFIX + ".scan.process_generation.outcome")
                                                                 .description("Outcome of closing books scan processing for a single aggregate generation")
                                                                 .tag("aggregate_type", aggregateType.toString())
@@ -123,6 +138,11 @@ class ClosingBooksManagementMeasurementSupport {
 
     void incrementRolloverOutcome(AggregateType aggregateType,
                                   String outcome) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> Counter.builder(METRIC_PREFIX + ".rollover.outcome")
                                                                 .description("Outcome of a close-and-open-next-generation rollover")
                                                                 .tag("aggregate_type", aggregateType.toString())
@@ -132,6 +152,11 @@ class ClosingBooksManagementMeasurementSupport {
     }
 
     void incrementGenerationsClosed(AggregateType aggregateType) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> Counter.builder(METRIC_PREFIX + ".generations_closed")
                                                                 .description("Number of aggregate generations that have been closed")
                                                                 .tag("aggregate_type", aggregateType.toString())
@@ -140,6 +165,11 @@ class ClosingBooksManagementMeasurementSupport {
     }
 
     void incrementGenerationsOpened(AggregateType aggregateType) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> Counter.builder(METRIC_PREFIX + ".generations_opened")
                                                                 .description("Number of aggregate generations that have been opened")
                                                                 .tag("aggregate_type", aggregateType.toString())
@@ -150,6 +180,11 @@ class ClosingBooksManagementMeasurementSupport {
     void incrementPolicyDecision(AggregateType aggregateType,
                                  ClosingBooksDecision decision,
                                  ClosingBooksTriggerMode triggerMode) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> Counter.builder(METRIC_PREFIX + ".policy.decision")
                                                                 .description("Decisions returned by a closing books policy evaluation")
                                                                 .tag("aggregate_type", aggregateType.toString())
@@ -167,6 +202,11 @@ class ClosingBooksManagementMeasurementSupport {
      */
     void recordRolloverTimestamp(AggregateType aggregateType,
                                  long epochMs) {
+        if (meterRegistryOptional.isEmpty()) {
+            // Return before the lambda below is created: creating it links io.micrometer types, which are optional
+            // and may be missing from the class path when no MeterRegistry is configured
+            return;
+        }
         meterRegistryOptional.ifPresent(meterRegistry -> lastRolloverEpochMs.computeIfAbsent(aggregateType, type -> {
             var holder = new AtomicLong();
             Gauge.builder(METRIC_PREFIX + ".last_rollover_epoch_ms", holder, AtomicLong::doubleValue)

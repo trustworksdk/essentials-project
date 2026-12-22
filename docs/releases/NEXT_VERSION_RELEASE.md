@@ -32,9 +32,10 @@ remove it, instead of keeping it because nobody can tell._
 - Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
 - Examples: a new Kotlin webshop demo on the new event store engine, `essentials-webshop-demo` (§5).
 - New event store engine: every processor base class can start a new subscription at the head instead of the beginning, with `startFrom()` (§2.18).
-- Closing the books now works for typed `Decider`s, with `ClosingBooksDeciderCommandHandler` (§2.19); the old
+- Closing the books now works for typed `Decider`s, `EventStreamDecider`s and Kotlin deciders (§2.19); the old
   `ClosingBooksCommandHandlers.deciderBasedCommandHandler` is deprecated, because its first command for a new aggregate
   wrote to the wrong stream (§3).
+- Closing books no longer fails with `NoClassDefFoundError` for Micrometer when Micrometer is not on the class path (§3).
 - Closing books: `DefaultClosingBooksScheduledScanProcessor.builder()` no longer requires `setClock` and
   `setScanRetryDelay` (§3).
 - Durable queues: a stopping consumer lets its running message handlers finish (new `consumerStopTimeout`, default 10 s, Spring `essentials.durable-queues.consumer-stop-timeout`) instead of interrupting them at once (§3).
@@ -64,7 +65,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
    - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
    - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
-   - [2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-a-typed-decider-eventsourced-aggregates-spring-boot-starter-postgresql-event-store)
+   - [2.19 Closing the books for deciders (`eventsourced-aggregates`, `kotlin-eventsourcing`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-deciders-eventsourced-aggregates-kotlin-eventsourcing-spring-boot-starter-postgresql-event-store)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -771,7 +772,7 @@ view or partitioned view started at the head replays from global order 1.
 **What changes for you:** nothing; the default is still `StartFrom.beginning()`. When porting a classic processor that
 returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom()` to return `StartFrom.head()`.
 
-### 2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)
+### 2.19 Closing the books for deciders (`eventsourced-aggregates`, `kotlin-eventsourcing`, `spring-boot-starter-postgresql-event-store`)
 
 Closing the books used to be usable only from a `StatefulAggregate`. The new `ClosingBooksDeciderCommandHandler` is a
 `CommandHandler` for a typed `Decider` whose aggregate closes its books. You build it from your `ClosingBooksSetup`
@@ -797,9 +798,28 @@ The Spring Boot starter's lifecycle validator accepts a `ClosingBooksRolloverPro
 `TypedClosingBooksNextGenerationFactory`. The handler is one, so registering it as a bean satisfies the check for a
 decider state class declared with `@AggregateClosingBooksPolicy`.
 
+The same works for the other two decider styles. All three share one implementation of the generation handling,
+`ClosingBooksGenerationStreams`, which you can also use directly for a decider of another shape.
+
+- **`EventStreamDecider`s:** `ClosingBooksEventStreamDeciderCommandHandler` holds all the deciders of one aggregate type,
+  and each command goes to exactly one of them. A decider receives only the open generation's events, and those events,
+  as a `List`, are also the state that policies and the rollover see. Register the handler on the command bus with
+  `commandBus.addCommandHandler(handler)`, not through `EventStreamDeciderAndAggregateTypeConfigurator`: the configurator
+  registers the aggregate type on the event store with the logical id type, while a closing-books aggregate type's
+  streams are named by generation stream ids.
+- **Kotlin deciders:** `ClosingBooksDeciderCommandHandlerAdapter` (package
+  `dk.trustworks.essentials.components.kotlin.eventsourcing.closingbooks`), one per decider. All the deciders of one
+  aggregate type share the `ClosingBooksGenerationStreams` that `eventListGenerationStreams(...)` builds. Register the
+  adapters on the command bus directly, for the same reason. `kotlin-eventsourcing` declares `eventsourced-aggregates` as
+  an **optional** dependency, so your class path doesn't change unless you add `eventsourced-aggregates` yourself, which
+  closing the books requires.
+
+These deciders only ever see the open generation's events, opening events first. A check such as `events.isEmpty()`
+meaning "never created" is no longer true after a rollover, so the opening events must carry whatever the aggregate
+type's deciders check in their history.
+
 **What changes for you:** nothing, unless you used `ClosingBooksCommandHandlers.deciderBasedCommandHandler`. It is now
-deprecated (§3); move to `ClosingBooksDeciderCommandHandler`. `EventStreamDecider` and Kotlin deciders are not covered
-yet.
+deprecated (§3); move to `ClosingBooksDeciderCommandHandler`.
 
 ---
 
@@ -817,6 +837,7 @@ yet.
 
 | Closing books (`eventsourced-aggregates`) | `ClosingBooksCommandHandlers.deciderBasedCommandHandler` never opened a generation. For a new logical aggregate, `CommandHandler` took the stream id from the decider's first event, which carries the logical id, so the events were appended to the un-numbered stream (e.g. `C-1` instead of `C-1#1`) and no generation row was written. Later commands then found no open generation, and so landed on the same stream. To observe it: after the first successful command, `coordinator.resolveCurrentGeneration(id)` returned empty and `eventStore.fetchStream(type, "<logical id>")` held the events. The method is now deprecated for removal, and its replacement, `ClosingBooksDeciderCommandHandler` (§2.19), opens generation 1. Events already written to an un-numbered stream are not moved: migrate them yourself, or leave them out of the closing-books aggregate. | this change |
 | Closing books (`eventsourced-aggregates`) | `DefaultClosingBooksScheduledScanProcessor.builder()` had no default for the clock or the scan retry delay, so `build()` threw `IllegalArgumentException: No clock provided` unless `setClock(...)` and `setScanRetryDelay(...)` were both called. The scan example in the docs called neither. They now default to `Clock.systemUTC()` and `DEFAULT_SCAN_RETRY_DELAY` (5 minutes), as the constructor's documentation implied. Explicit calls can stay. | this change |
+| Closing books (`eventsourced-aggregates`) | Closing the books needed Micrometer on the class path even with no `MeterRegistry` configured, although Micrometer is an optional dependency. Each metric call was written as `meterRegistryOptional.ifPresent(meterRegistry -> ...)`, and creating that lambda links the Micrometer types before `ifPresent` looks at the `Optional`. To observe it: in an application without `micrometer-core`, the first call that opens a generation (e.g. `ClosingBooksCoordinator.resolveOrOpenCurrentGeneration`) threw `NoClassDefFoundError: io/micrometer/core/instrument/MeterRegistry`; now it opens the generation. Spring Boot applications normally have Micrometer and saw nothing. If you added `micrometer-core` only to work around this, you can remove it. | this change |
 ---
 
 ## 4. The `essentials` Claude Code plugin
@@ -824,6 +845,8 @@ yet.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-10** — the eventsourced-aggregates and Kotlin event-sourcing references document closing the books for
+  `EventStreamDecider`s and Kotlin deciders (§2.19).
 - **0.61.1-9** — the eventsourced-aggregates reference documents closing the books with a typed `Decider` (§2.19).
 - **0.61.1-8** — the PostgreSQL queue, MongoDB queue and starter references document the consumer stop timeout (§3).
 - **0.61.1-7** — the queue references document shard-owned dead-lettering (§1.1.2): `spi.DeadLetterRequested`, the

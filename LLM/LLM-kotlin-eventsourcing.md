@@ -28,6 +28,7 @@
 - [Decider Pattern](#decider-pattern)
 - [Evolver Pattern](#evolver-pattern)
 - [CommandBus Integration](#commandbus-integration)
+- [Closing the Books](#closing-the-books)
 - [GivenWhenThenScenario Testing](#givenwhenthenscenario-testing)
 - [Query State from EventStore](#query-state-from-eventstore)
 - [Common Patterns](#common-patterns)
@@ -351,6 +352,36 @@ class OrderService(
     }
 }
 ```
+
+## Closing the Books
+
+Kotlin `Decider`s can close their books (see [LLM-eventsourced-aggregates.md](./LLM-eventsourced-aggregates.md) § Closing the
+Books for generations, policies and the scheduled scan). **`eventsourced-aggregates` is an optional dependency of
+`kotlin-eventsourcing` - add it to the application**, or `ClosingBooksDeciderCommandHandlerAdapter` fails with
+`NoClassDefFoundError`.
+
+```kotlin
+// one per aggregate type, shared by its deciders; a generation's events are collected into the List the deciders get
+val streams = eventListGenerationStreams(
+    eventStore, setup,                                   // ClosingBooksSetup<BoardId, String>
+    ClosingBooksDeciderRollover.of(
+        { ctx -> listOf(PeriodClosed(ctx.logicalAggregateId().value(), summary(ctx.aggregate().state()))) },   // ≥1 closing event
+        { id, _, closedEvents -> listOf(PeriodOpened(id.value(), summary(closedEvents))) }),                  // opening events
+    streamIdType = String::class.java)
+
+commandBus.addCommandHandler(ClosingBooksDeciderCommandHandlerAdapter(CreateBoardDecider(), streams, { it.boardId }, { it.boardId }))
+commandBus.addCommandHandler(ClosingBooksDeciderCommandHandlerAdapter(AddTaskDecider(), streams, { it.boardId }, { it.boardId }))
+unitOfWorkFactory.usingUnitOfWork { -> streams.rollover(LogicalAggregateId(boardId)) }   // explicit rollover
+```
+
+- Register the adapters on the `CommandBus` directly, **not** through `DeciderAndAggregateTypeConfigurator` (it registers
+  the aggregate type with the logical id type; generation streams are named by stream ids).
+- Package `dk.trustworks.essentials.components.kotlin.eventsourcing.closingbooks`.
+- A decider sees only the open generation's events, opening events first: `events.isEmpty()` no longer means "never
+  created" after a rollover - the opening events must carry what every decider of the type checks.
+- First generation opened only when a decider returns an event; appends at the expected event order (a command racing a
+  rollover → `OptimisticAppendToStreamException`); `onAccessPolicy` (optional) rolls over before a command.
+- Test ref: `ClosingBooksDeciderCommandHandlerAdapterIT`.
 
 ## GivenWhenThenScenario Testing
 

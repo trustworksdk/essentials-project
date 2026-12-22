@@ -3,6 +3,14 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-10 — targets Essentials 0.61.1
+
+- **Closing the books for EventStreamDeciders and Kotlin deciders** — the eventsourced-aggregates reference documents
+  `ClosingBooksEventStreamDeciderCommandHandler` and the shared `ClosingBooksGenerationStreams`; the Kotlin event-sourcing
+  reference gains a Closing the Books section: `ClosingBooksDeciderCommandHandlerAdapter`, `eventListGenerationStreams`,
+  the optional `eventsourced-aggregates` dependency, and why the adapters are registered on the command bus directly.
+  No skill, rule or script changed.
+
 ## 0.61.1-9 — targets Essentials 0.61.1
 
 - **Closing the books with a decider** — the eventsourced-aggregates reference documents `ClosingBooksDeciderCommandHandler`

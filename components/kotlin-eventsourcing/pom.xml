@@ -72,6 +72,14 @@
             <artifactId>postgresql-event-store</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- Optional: only the closing-books adapter (package ...eventsourcing.closingbooks) uses it, and an application
+             that closes the books adds eventsourced-aggregates itself. Kept off every other Kotlin user's classpath. -->
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>eventsourced-aggregates</artifactId>
+            <version>${project.version}</version>
+            <optional>true</optional>
+        </dependency>
         <dependency>
             <groupId>org.jdbi</groupId>
             <artifactId>jdbi3-core</artifactId>
@@ -96,6 +104,16 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.jdbi</groupId>
+            <artifactId>jdbi3-postgres</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
@@ -146,6 +164,14 @@
                         <goals>
                             <goal>test-compile</goal>
                         </goals>
+                        <configuration>
+                            <!-- Test sources only: Jackson 3 resolves a data class's creator by parameter name, which
+                                 Kotlin emits only with -java-parameters. Published bytecode is unaffected. -->
+                            <args>
+                                <arg>-Xjsr305=strict</arg>
+                                <arg>-java-parameters</arg>
+                            </args>
+                        </configuration>
                     </execution>
                 </executions>
                 <configuration>
