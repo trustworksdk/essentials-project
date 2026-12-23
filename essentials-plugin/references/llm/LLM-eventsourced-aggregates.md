@@ -1131,7 +1131,31 @@ unitOfWorkFactory.usingUnitOfWork(() -> handler.rollover(new LogicalAggregateId<
 idempotency keys) must be carried in them, or the decider sees a fresh aggregate.
 
 `ClosingBooksCommandHandlers.deciderBasedCommandHandler` is deprecated: it never opened a generation, so the first command
-landed on the un-numbered logical-id stream. Not yet covered: `EventStreamDecider` and Kotlin deciders.
+landed on the un-numbered logical-id stream.
+
+**`EventStreamDecider`s** - `ClosingBooksEventStreamDeciderCommandHandler`, one per aggregate type, holding all its deciders
+(each command → exactly one). A decider receives only the open generation's events; the policy/rollover state is that
+`List<Object>`. Register it with `commandBus.addCommandHandler(handler)`, **not** through
+`EventStreamDeciderAndAggregateTypeConfigurator` (that registers the type on the event store with the logical id type;
+generation streams are named by stream ids).
+
+```java
+var handler = ClosingBooksEventStreamDeciderCommandHandler.<BoardId, String>builder()
+        .setEventStore(eventStore).setClosingBooksSetup(setup).setStreamIdType(String.class)
+        .setLogicalAggregateIdFromCommandResolver(cmd -> Optional.of(((BoardCommand) cmd).boardId()))
+        .setLogicalAggregateIdFromEventResolver(evt -> Optional.of(((BoardEvent) evt).boardId()))
+        .setDeciders(List.of(new CreateBoardDecider(), new AddTaskDecider()))
+        .setRollover(ClosingBooksDeciderRollover.of(ctx -> List.of(new PeriodClosed(...)),
+                                                    (id, next, closedEvents) -> List.of(new PeriodOpened(...))))
+        .build();
+commandBus.addCommandHandler(handler);
+```
+
+**Kotlin deciders** - see [LLM-kotlin-eventsourcing.md](./LLM-kotlin-eventsourcing.md) § Closing the Books.
+
+All three handlers share `ClosingBooksGenerationStreams<LOGICAL_ID, STREAM_ID, EVENT, STATE>` (generation handling, built
+with an initial state + evolver); use it directly for another decider shape (`current(id)` before deciding,
+`append(current, events, idFromEvent)` after).
 
 ### Archiving (`…aggregates.archive`)
 `CLOSED` generations are immutable → exportable out of the hot tables.
@@ -1168,7 +1192,7 @@ essentials.eventstore.archives.filesystem-root-directory=/var/lib/essentials/arc
 
 **Gotcha**: closing a generation does **not** carry balances forward — emit an opening event via `TypedClosingBooksNextGenerationFactory`.
 
-**Test refs**: `ClosingBooksDeciderCommandHandlerIT`, `ClosingBooksCoordinatorTest`, `ClosingBooksDecisionPoliciesTest`, `ClosingBooksLogicalAggregateRepositoryTest`, `BuiltInClosingBooksPolicyEvaluatorTest`, `ClosingBooksTimeBoundaryCalculatorTest`, `BusinessCalendarClosingBooksTest`, `InMemoryClosingBooksBusinessCalendarTest`, `PostgresqlClosingBooksGenerationRepositoryIT`
+**Test refs**: `ClosingBooksDeciderCommandHandlerIT`, `ClosingBooksEventStreamDeciderCommandHandlerIT`, `ClosingBooksCoordinatorTest`, `ClosingBooksDecisionPoliciesTest`, `ClosingBooksLogicalAggregateRepositoryTest`, `BuiltInClosingBooksPolicyEvaluatorTest`, `ClosingBooksTimeBoundaryCalculatorTest`, `BusinessCalendarClosingBooksTest`, `InMemoryClosingBooksBusinessCalendarTest`, `PostgresqlClosingBooksGenerationRepositoryIT`
 
 ---
 
