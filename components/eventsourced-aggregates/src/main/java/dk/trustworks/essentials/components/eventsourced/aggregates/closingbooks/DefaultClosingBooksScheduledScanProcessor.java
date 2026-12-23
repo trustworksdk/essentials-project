@@ -266,8 +266,8 @@ public class DefaultClosingBooksScheduledScanProcessor<ID, AGGREGATE> implements
         private ClosingBooksDecisionPolicy<ID, AGGREGATE> policy;
         private ClosingBooksCoordinator<ID> coordinator;
         private MeterRegistry meterRegistryOptional;
-        private Clock clock;
-        private Duration scanRetryDelay;
+        private Clock clock = Clock.systemUTC();
+        private Duration scanRetryDelay = DEFAULT_SCAN_RETRY_DELAY;
         private ClosingBooksScanRollover<ID, AGGREGATE> scanRollover;
 
         /**
@@ -352,7 +352,7 @@ public class DefaultClosingBooksScheduledScanProcessor<ID, AGGREGATE> implements
         }
 
         /**
-         * @param clock required
+         * @param clock optional; defaults to {@link Clock#systemUTC()}
          * @return this builder
          */
         public Builder<ID, AGGREGATE> setClock(Clock clock) {
@@ -361,7 +361,7 @@ public class DefaultClosingBooksScheduledScanProcessor<ID, AGGREGATE> implements
         }
 
         /**
-         * @param scanRetryDelay required
+         * @param scanRetryDelay optional; defaults to {@link #DEFAULT_SCAN_RETRY_DELAY}
          * @return this builder
          */
         public Builder<ID, AGGREGATE> setScanRetryDelay(Duration scanRetryDelay) {

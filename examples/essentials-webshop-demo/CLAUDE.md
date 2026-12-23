@@ -230,7 +230,12 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   page's JPA writes commit with the resume point in one Spring transaction (`SpringPageTransactions` on Boot's
   `JpaTransactionManager`). Rebuild = `rebuild()` (admin console), which calls `onRebuild` once for all aggregate
   types — every view's `onRebuild` deletes the whole table. A view with several aggregate types runs one subscription
-  per type, with no relative order between them, as on the classic engine.
+  per type, with no relative order between them, as on the classic engine — and *concurrently*, so two of them can
+  read-modify-write the same row at once. Such a view's entity needs `@Version` (nullable, `@ColumnDefault("0")`,
+  `nullable = false`), as `OrderSummaryView` and `OrderReadyForPackagingView` have: without it the slower save
+  silently overwrites the other's columns with stale values (`WebshopFlowIT`'s capture scenario saw `paymentStatus`
+  stay `NOT_REQUIRED` after `CreditCardHoldPlaced`). With it the stale page fails and is retried (10 ms backoff).
+  Consumer-facing: `LLM/LLM-traps.md#ess-152`.
 - **Automations and the Kafka publisher** extend `EventLogInboxProcessor`: each event a handler takes is forwarded,
   exactly once, into the `Inbox` named after the processor, and consumed under the inbox's `RedeliveryPolicy` —
   so `WorkItemNotReadyException`/`CaptureNotYetRequestedException` retries, `UnitOfWorkMode.NONE`, `OrderedMessage`

@@ -204,6 +204,7 @@ public class ClosingBooksConfiguration {
                                                                                             EssentialsEventStoreProperties properties,
                                                                                             Optional<FencedLockManager> fencedLockManagerOptional,
                                                                                             org.springframework.beans.factory.ObjectProvider<TypedClosingBooksNextGenerationFactory<?, ?, ?, ?>> nextGenerationFactories,
+                                                                                            org.springframework.beans.factory.ObjectProvider<ClosingBooksRolloverProvider> rolloverProviders,
                                                                                             AggregateDeclarationPolicyRegistrar declarationPolicyRegistrar) {
         return new DefaultAggregateLifecycleConfigurationValidator(snapshotPolicyRegistry,
                                                                   closingBooksPolicyRegistry,
@@ -211,7 +212,8 @@ public class ClosingBooksConfiguration {
                                                                   closingBooksConfigurationResolver,
                                                                   properties,
                                                                   fencedLockManagerOptional,
-                                                                  nextGenerationFactories.orderedStream().toList());
+                                                                  nextGenerationFactories.orderedStream().toList(),
+                                                                  rolloverProviders.orderedStream().toList());
     }
 
     private static void markAsInfrastructure(ConfigurableListableBeanFactory beanFactory, String... beanNames) {
