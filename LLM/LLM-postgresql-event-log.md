@@ -604,6 +604,16 @@ prepared transaction holds the copy until it is committed or rolled back, and is
   them again (at least once).
 - ⚠️ **Drift detected by a failing optimistic append leaves `global_order` holes.** In a "check, then apply" flow,
   lock the streams with `lockStreamHeads` and compare before appending (see [Consistency and transactions](#consistency-and-transactions)).
+- ⚠️ **A view fed by several aggregate types can lose writes, with no error.** Each aggregate type is its own
+  subscription, and they run concurrently with no order between them. A handler that reads a row, changes some of its
+  columns and writes the whole row back - JPA `findById` then `save`, or a `SELECT` followed by an `UPDATE` of every
+  column - can write a copy it read before another subscription's page committed, putting that page's columns back
+  to their old values. Make each write safe against a concurrent writer: a JPA `@Version` column (the stale write
+  fails, its page rolls back and is retried against the current row; on an existing table give it
+  `@ColumnDefault("0")` and `nullable = false` so `ddl-auto: update` can add it), or an `UPDATE` of only the
+  handler's own columns, or `INSERT … ON CONFLICT (id) DO UPDATE SET` those columns. Two subscriptions creating the same
+  row at once is the same race, seen as a duplicate-key failure that the engine retries. A view with one aggregate
+  type has one subscription and is not affected.
 - ⚠️ **Payload columns are `json`, not `jsonb`**: the stored text is the serializer's compact output, byte-equal to the
   classic engine's.
 

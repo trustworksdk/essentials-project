@@ -191,6 +191,7 @@ the number they have where they are defined, never renumbered: `ESS-S<n>` for a 
 
 ### postgresql-event-log ([LLM-postgresql-event-log.md](LLM-postgresql-event-log.md))
 - <a id="ess-148"></a>`ESS-148` Start-up fails with "Bean '…' (…) is an old-engine EventProcessor/ViewEventProcessor/PartitionedViewEventProcessor/InTransactionEventProcessor" after `essentials.event-log.enabled=true` — classic processors do not run on the new engine and there is no adapter; the message names every such bean and its port target: port it to `EventLogViewProcessor`/`EventLogReactor`/`EventLogInboxProcessor`/`EventLogPartitionedViewProcessor` → [LLM-postgresql-event-log.md § Porting from the EventProcessor family](LLM-postgresql-event-log.md#porting-from-the-eventprocessor-family)
+- <a id="ess-152"></a>`ESS-152` A view fed by several aggregate types shows a stale column (e.g. a status back at its default) although the event that set it was handled — one subscription per aggregate type, run concurrently; a handler that reads and saves the whole row overwrites another's change: add a JPA `@Version`, or update only the handler's own columns → [LLM-postgresql-event-log.md § Gotchas](LLM-postgresql-event-log.md#gotchas)
 
 ---
 
