@@ -42,6 +42,7 @@ public final class DefaultAggregateLifecycleConfigurationValidatorBuilder {
     private EssentialsEventStoreProperties                         properties;
     private FencedLockManager                                      fencedLockManager;
     private List<TypedClosingBooksNextGenerationFactory<?, ?, ?, ?>> nextGenerationFactories = List.of();
+    private List<ClosingBooksRolloverProvider> rolloverProviders  = List.of();
 
     /**
      * @param snapshotPolicyRegistry the registry of aggregate snapshot policy descriptors. Required
@@ -120,6 +121,16 @@ public final class DefaultAggregateLifecycleConfigurationValidatorBuilder {
     }
 
     /**
+     * @param rolloverProviders each counts as the next-generation factory of its aggregate implementation type, e.g. a
+     *                          decider's ClosingBooksDeciderCommandHandler. Defaults to empty
+     * @return this builder
+     */
+    public DefaultAggregateLifecycleConfigurationValidatorBuilder setRolloverProviders(List<ClosingBooksRolloverProvider> rolloverProviders) {
+        this.rolloverProviders = rolloverProviders;
+        return this;
+    }
+
+    /**
      * Builds the validator.
      *
      * @return the validator
@@ -131,6 +142,7 @@ public final class DefaultAggregateLifecycleConfigurationValidatorBuilder {
                                                                    requireNonNull(closingBooksConfigurationResolver, "closingBooksConfigurationResolver cannot be null"),
                                                                    requireNonNull(properties, "properties cannot be null"),
                                                                    Optional.ofNullable(fencedLockManager),
-                                                                   requireNonNull(nextGenerationFactories, "nextGenerationFactories cannot be null"));
+                                                                   requireNonNull(nextGenerationFactories, "nextGenerationFactories cannot be null"),
+                                                                   requireNonNull(rolloverProviders, "rolloverProviders cannot be null"));
     }
 }

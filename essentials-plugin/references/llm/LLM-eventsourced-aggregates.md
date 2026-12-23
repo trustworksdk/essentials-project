@@ -1091,6 +1091,48 @@ new ClosingBooksManager(List.of(scanProcessor),
                         LockName.of("closing-books-scan")).start();
 ```
 
+### With a Decider (`ClosingBooksDeciderCommandHandler`)
+A typed `Decider` closes its books through `ClosingBooksDeciderCommandHandler`, a `CommandHandler` built from the same
+`ClosingBooksSetup` (pass the decider's state class as the setup's aggregate implementation type). Commands address the
+logical id; every command runs against the open generation's stream.
+
+```java
+var rollover = ClosingBooksDeciderRollover.<TaskBoardId, BoardEvent, BoardState>of(
+        context -> List.of(new PeriodClosed(context.logicalAggregateId().value(), context.aggregate().state().openTasks())),   // closing events, ≥1
+        (logicalId, nextGeneration, closedState) -> List.of(new PeriodOpened(logicalId.value(), closedState.openTasks())));    // opening events
+
+var handler = ClosingBooksDeciderCommandHandler.<TaskBoardId, BoardStreamId, BoardCommand, BoardEvent, BoardError, BoardState>builder()
+        .setEventStore(eventStore)                                   // same unit-of-work factory as the setup
+        .setClosingBooksSetup(setup)
+        .setStreamIdType(BoardStreamId.class)                        // only if the event store has no config for the type yet
+        .setLogicalAggregateIdFromCommandResolver(cmd -> Optional.ofNullable(cmd.boardId()))
+        .setLogicalAggregateIdFromEventResolver(evt -> Optional.of(evt.boardId()))
+        .setDecider(new TaskBoardDecider())
+        .setRollover(rollover)
+        .setOnAccessPolicy(evaluator.asDecisionPolicy())             // optional: evaluated before each command
+        .build();
+
+unitOfWorkFactory.usingUnitOfWork(() -> handler.handle(new AddTask(boardId, task)));
+unitOfWorkFactory.usingUnitOfWork(() -> handler.rollover(new LogicalAggregateId<>(boardId)));   // explicit rollover
+```
+
+| Behaviour | |
+|---|---|
+| First command | Opens generation 1 only when the decider emits events, in the command's UoW; a rejected command opens nothing |
+| Appends | At once, at the event order the state was folded to: a command racing a rollover or another command fails with `OptimisticAppendToStreamException` and rolls back - never lands after a generation's closing events |
+| Rollover | `rollover(id)`, the on-access policy and `asScanRollover()`: under the generation lock, one UoW - closing events on the old stream at its expected order, guarded generation swap, opening events on the new stream. No closing events → refused |
+| Closed books | A logical id with generations but none open (e.g. `CLOSE_ONLY`) → `IllegalStateException`, not a fresh start |
+| Policy `AGGREGATE` | `ClosingBooksDeciderState<STATE>` (`state()`, `eventCount()`, `streamAggregateId()`); implements `HasClosingBooksPeriodId` by delegating to `STATE` |
+| Scheduled scan | `.setAggregateLoader(handler.aggregateLoader()).setScanRollover(handler.asScanRollover())` |
+| Snapshots | Not supported - closing the books keeps the streams short |
+| Startup validator | The handler is a `ClosingBooksRolloverProvider`: as a bean it satisfies the next-generation-factory check for its setup's class |
+
+⚠️ The opening events are all the next generation knows. Anything the decider checks in its history ("already created",
+idempotency keys) must be carried in them, or the decider sees a fresh aggregate.
+
+`ClosingBooksCommandHandlers.deciderBasedCommandHandler` is deprecated: it never opened a generation, so the first command
+landed on the un-numbered logical-id stream. Not yet covered: `EventStreamDecider` and Kotlin deciders.
+
 ### Archiving (`…aggregates.archive`)
 `CLOSED` generations are immutable → exportable out of the hot tables.
 
@@ -1118,7 +1160,7 @@ essentials.eventstore.archives.filesystem-root-directory=/var/lib/essentials/arc
 
 `DefaultAggregateLifecycleConfigurationValidator` fails startup when:
 - `SCHEDULED_SCAN` and no `FencedLockManager`
-- an automatic close-and-open-next policy and no `TypedClosingBooksNextGenerationFactory` for that aggregate
+- an automatic close-and-open-next policy and no `TypedClosingBooksNextGenerationFactory` for that aggregate (a `ClosingBooksRolloverProvider` bean - e.g. a decider's `ClosingBooksDeciderCommandHandler` - counts as one for its setup's class)
 - a `TIME_BOUNDARY`/`EVENT_COUNT_OR_TIME_BOUNDARY` policy and the resolved `time-boundary` is `NONE` — the boundary could never advance (use `EVENT_COUNT` if only the event-count half was intended)
 - a `TIME_BOUNDARY`/`EVENT_COUNT_OR_TIME_BOUNDARY` policy and the aggregate does not implement `HasClosingBooksPeriodId` — opt out with `essentials.eventstore.closing-books[.aggregates.<Type>].period-id-provided-externally=true` when a custom `currentPeriodIdProvider` supplies it
 - `zone-id` is not a valid IANA zone (not checked with `period-source=business-calendar`)
@@ -1126,7 +1168,7 @@ essentials.eventstore.archives.filesystem-root-directory=/var/lib/essentials/arc
 
 **Gotcha**: closing a generation does **not** carry balances forward — emit an opening event via `TypedClosingBooksNextGenerationFactory`.
 
-**Test refs**: `ClosingBooksCoordinatorTest`, `ClosingBooksDecisionPoliciesTest`, `ClosingBooksLogicalAggregateRepositoryTest`, `BuiltInClosingBooksPolicyEvaluatorTest`, `ClosingBooksTimeBoundaryCalculatorTest`, `BusinessCalendarClosingBooksTest`, `InMemoryClosingBooksBusinessCalendarTest`, `PostgresqlClosingBooksGenerationRepositoryIT`
+**Test refs**: `ClosingBooksDeciderCommandHandlerIT`, `ClosingBooksCoordinatorTest`, `ClosingBooksDecisionPoliciesTest`, `ClosingBooksLogicalAggregateRepositoryTest`, `BuiltInClosingBooksPolicyEvaluatorTest`, `ClosingBooksTimeBoundaryCalculatorTest`, `BusinessCalendarClosingBooksTest`, `InMemoryClosingBooksBusinessCalendarTest`, `PostgresqlClosingBooksGenerationRepositoryIT`
 
 ---
 

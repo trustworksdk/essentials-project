@@ -57,7 +57,11 @@ public final class ClosingBooksCommandHandlers {
      * @param stateType                  The class type of the aggregate state.
      * @param decider                    The decider that determines the outcome of a command in terms of events or errors.
      * @return                           A command handler capable of processing commands and generating corresponding events or errors.
+     * @deprecated never opens a generation: the first command for a new logical aggregate is appended to the stream id
+     * {@code streamAggregateIdFromEventResolver} returns - in practice the un-numbered logical id - and no generation row
+     * is written. It also has no rollover that carries state forward. Use {@link ClosingBooksDeciderCommandHandler}.
      */
+    @Deprecated(forRemoval = true, since = "0.62.0")
     public static <CONFIG extends AggregateEventStreamConfiguration,
             LOGICAL_ID,
             COMMAND,

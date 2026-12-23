@@ -32,6 +32,11 @@ remove it, instead of keeping it because nobody can tell._
 - Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
 - Examples: a new Kotlin webshop demo on the new event store engine, `essentials-webshop-demo` (§5).
 - New event store engine: every processor base class can start a new subscription at the head instead of the beginning, with `startFrom()` (§2.18).
+- Closing the books now works for typed `Decider`s, with `ClosingBooksDeciderCommandHandler` (§2.19); the old
+  `ClosingBooksCommandHandlers.deciderBasedCommandHandler` is deprecated, because its first command for a new aggregate
+  wrote to the wrong stream (§3).
+- Closing books: `DefaultClosingBooksScheduledScanProcessor.builder()` no longer requires `setClock` and
+  `setScanRetryDelay` (§3).
 - Durable queues: a stopping consumer lets its running message handlers finish (new `consumerStopTimeout`, default 10 s, Spring `essentials.durable-queues.consumer-stop-timeout`) instead of interrupting them at once (§3).
 
 ---
@@ -59,6 +64,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
    - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
    - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
+   - [2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-a-typed-decider-eventsourced-aggregates-spring-boot-starter-postgresql-event-store)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -765,6 +771,36 @@ view or partitioned view started at the head replays from global order 1.
 **What changes for you:** nothing; the default is still `StartFrom.beginning()`. When porting a classic processor that
 returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom()` to return `StartFrom.head()`.
 
+### 2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)
+
+Closing the books used to be usable only from a `StatefulAggregate`. The new `ClosingBooksDeciderCommandHandler` is a
+`CommandHandler` for a typed `Decider` whose aggregate closes its books. You build it from your `ClosingBooksSetup`
+(with the decider's state class as the setup's aggregate implementation type), the event store, the decider and a
+`ClosingBooksDeciderRollover`. Commands carry the logical aggregate id, and each one runs against the open
+generation's stream:
+
+- The first command that emits events for a new logical aggregate opens generation 1 in the same unit of work. A
+  rejected command opens nothing.
+- Events are appended at the event order the decider's state was folded to. A command racing a rollover therefore fails
+  with an `OptimisticAppendToStreamException` and rolls back. It never lands after a generation's closing events.
+- `rollover(logicalId)`, an optional on-access policy (`setOnAccessPolicy`) and the scheduled scan
+  (`aggregateLoader()`, `asScanRollover()`) all close a generation the same way. Under the generation lock and in one
+  unit of work, they append the rollover's closing events to the old stream, swap the generation, and append its
+  opening events, which carry the state forward, to the new stream. A rollover with no closing events is refused.
+- A logical aggregate whose generations are all closed is refused with an `IllegalStateException`, instead of starting
+  over from the initial state.
+- Policies decide on `ClosingBooksDeciderState<STATE>` (`state()`, `eventCount()`), so `BuiltInClosingBooksPolicyEvaluator`
+  and `ClosingBooksDecisionPolicies` work unchanged. It implements `HasClosingBooksPeriodId` when your state does.
+- Snapshots are not supported on this handler.
+
+The Spring Boot starter's lifecycle validator accepts a `ClosingBooksRolloverProvider` bean in place of a
+`TypedClosingBooksNextGenerationFactory`. The handler is one, so registering it as a bean satisfies the check for a
+decider state class declared with `@AggregateClosingBooksPolicy`.
+
+**What changes for you:** nothing, unless you used `ClosingBooksCommandHandlers.deciderBasedCommandHandler`. It is now
+deprecated (§3); move to `ClosingBooksDeciderCommandHandler`. `EventStreamDecider` and Kotlin deciders are not covered
+yet.
+
 ---
 
 ## 3. Bug fixes
@@ -779,6 +815,8 @@ returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom
 | Shard-owned queues (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`) | A delayed message (`Message.delayed` / `Message.delayedOrdered`, or a `DurableQueues` delivery delay through the adapter) could be delivered up to the head sweep's back-off (`maxSweepInterval`, 30 s by default) late when its shard already held a delayed row due later, and on the unordered lane also when it was the only message on a quiet shard. The owner learns when its shard's next delayed row comes due only from the head sweep, so after a sweep that saw a row due in two hours, a message delayed by five seconds was noticed only if its hole was still being chased when it came due (at most `maxHolesPerChase` holes, each written off after `holeExpiry`; on the ordered lane the watermark steps over it), and otherwise waited for the next backed-off sweep. Even when the owner did wake at a delayed row's due time, that pass did not run the head sweep, so the row still waited for the sweep's own cadence. Measured with 100 000 workflows each holding a timer two hours out and probe timers five seconds out at 50/s over 16 shards: lateness p50 1.3 ms but p99 4-15 s, and 46 of 4 000 deliveries came from the head sweep (`QueueStatistics.sweepRecoveries`). A lone delayed message on an unordered shard with nothing else in it was worse off still: the cursor read only returns visible rows, so the read its enqueue's notification caused found nothing, and the message waited for the next backed-off sweep however soon it was due. Now the owner also learns the next due time from its cursor reads and keeps the earlier of that and the time it had: on both lanes every cursor read returns it in the same statement as the rows (one index probe, no added statement). A pass that finds a delayed row due runs the head sweep. To observe it: a message delayed by one second, enqueued after a much later one on the same shard or alone on an empty shard, arrived at the next sweep (up to 30 s) before and about one second after enqueueing now. A lower `maxSweepInterval` set to work around this can be raised again. | this change |
 | Durable queues (`foundation`, `postgresql-queue`, `springdata-mongo-queue`, `spring-boot-starter-postgresql`) | A queue consumer that stopped - on application shutdown, on `DurableQueues.stop()` or on `DurableQueueConsumer.cancel()` - shut its delivery threads down with `shutdownNow()` and returned at once. Handlers in the middle of their unit of work were interrupted, and the application went on to close the event store and the connection pool under them, so they failed with errors such as `HikariDataSource ... has been closed`, `Socket closed`, `EventLog is not started` or `ClosedByInterruptException` and rolled back. Exactly-once held (the message was redelivered), but a handler caught while committing appends had already drawn its `global_order` identity values, so every rolling restart left `global_order` holes that stalled `CONTIGUOUS` event-log subscriptions until the tail reader retired them. Now a stopping consumer takes no new message, waits for the running handlers to finish and only then returns, so they commit before anything is closed. The wait is bounded by the new `DurableQueues.consumerStopTimeout()` (default `DEFAULT_CONSUMER_STOP_TIMEOUT`, 10 s; `PostgresqlDurableQueuesBuilder.setConsumerStopTimeout` / `PostgresqlDurableQueues.setConsumerStopTimeout`, Spring `essentials.durable-queues.consumer-stop-timeout`); a handler still running after it is interrupted as before, with a WARN naming the queue and consumer. During a Spring shutdown the wait never exceeds what is left of `essentials.life-cycles.shutdown-timeout` (also 10 s by default), so raise both to give long handlers more time. `0` restores the old behaviour. A handler that cancels its own consumer is still interrupted at once. To observe it: before, closing the application context while a handler ran logged those errors and the handler's message was redelivered; now the handler completes, its message is acknowledged, and stop returns after it. Application shutdown can take up to the stop timeout longer while handlers finish. MongoDB queues get the 10 s default (no property yet). | this change `MongoDurableQueues.setConsumerStopTimeout` sets it on MongoDB (no Spring property there). |
 
+| Closing books (`eventsourced-aggregates`) | `ClosingBooksCommandHandlers.deciderBasedCommandHandler` never opened a generation. For a new logical aggregate, `CommandHandler` took the stream id from the decider's first event, which carries the logical id, so the events were appended to the un-numbered stream (e.g. `C-1` instead of `C-1#1`) and no generation row was written. Later commands then found no open generation, and so landed on the same stream. To observe it: after the first successful command, `coordinator.resolveCurrentGeneration(id)` returned empty and `eventStore.fetchStream(type, "<logical id>")` held the events. The method is now deprecated for removal, and its replacement, `ClosingBooksDeciderCommandHandler` (§2.19), opens generation 1. Events already written to an un-numbered stream are not moved: migrate them yourself, or leave them out of the closing-books aggregate. | this change |
+| Closing books (`eventsourced-aggregates`) | `DefaultClosingBooksScheduledScanProcessor.builder()` had no default for the clock or the scan retry delay, so `build()` threw `IllegalArgumentException: No clock provided` unless `setClock(...)` and `setScanRetryDelay(...)` were both called. The scan example in the docs called neither. They now default to `Clock.systemUTC()` and `DEFAULT_SCAN_RETRY_DELAY` (5 minutes), as the constructor's documentation implied. Explicit calls can stay. | this change |
 ---
 
 ## 4. The `essentials` Claude Code plugin
@@ -786,6 +824,7 @@ returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-9** — the eventsourced-aggregates reference documents closing the books with a typed `Decider` (§2.19).
 - **0.61.1-8** — the PostgreSQL queue, MongoDB queue and starter references document the consumer stop timeout (§3).
 - **0.61.1-7** — the queue references document shard-owned dead-lettering (§1.1.2): `spi.DeadLetterRequested`, the
   adapter's classification as on `PostgresqlDurableQueues`, and the remaining difference for a payload that fails to

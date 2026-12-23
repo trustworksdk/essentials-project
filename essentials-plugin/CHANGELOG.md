@@ -3,6 +3,14 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-9 — targets Essentials 0.61.1
+
+- **Closing the books with a decider** — the eventsourced-aggregates reference documents `ClosingBooksDeciderCommandHandler`
+  for typed `Decider`s: generation 1 opened by the first command that emits events, appends at the expected event
+  order, a rollover with closing and opening events (`ClosingBooksDeciderRollover`), the optional on-access policy,
+  the scheduled-scan hooks and the validator's `ClosingBooksRolloverProvider`; and the deprecation of
+  `ClosingBooksCommandHandlers.deciderBasedCommandHandler`. No skill, rule or script changed.
+
 ## 0.61.1-8 — targets Essentials 0.61.1
 
 - **Durable queues: graceful consumer stop** — the PostgreSQL queue, MongoDB queue and Spring Boot starter references document
