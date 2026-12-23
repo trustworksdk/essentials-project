@@ -3,6 +3,13 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-10 — targets Essentials 0.61.1
+
+- **New event store engine: views fed by several aggregate types** — the postgresql-event-log reference's Gotchas, and
+  trap `ESS-152`, say that an `EventLogViewProcessor` runs one subscription per aggregate type concurrently, so a
+  handler that reads and saves a whole row can overwrite another subscription's change without any error, and how to
+  prevent it (JPA `@Version`, or writing only the handler's own columns). No skill, rule or script changed.
+
 ## 0.61.1-9 — targets Essentials 0.61.1
 
 - **Closing the books with a decider** — the eventsourced-aggregates reference documents `ClosingBooksDeciderCommandHandler`
