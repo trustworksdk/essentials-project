@@ -845,8 +845,10 @@ deprecated (§3); move to `ClosingBooksDeciderCommandHandler`.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
-- **0.61.1-10** — the eventsourced-aggregates and Kotlin event-sourcing references document closing the books for
+- **0.61.1-11** — the eventsourced-aggregates and Kotlin event-sourcing references document closing the books for
   `EventStreamDecider`s and Kotlin deciders (§2.19).
+- **0.61.1-10** — the event-log reference and trap `ESS-152`: a view fed by several aggregate types can lose writes
+  when its handlers read and save whole rows (§5).
 - **0.61.1-9** — the eventsourced-aggregates reference documents closing the books with a typed `Decider` (§2.19).
 - **0.61.1-8** — the PostgreSQL queue, MongoDB queue and starter references document the consumer stop timeout (§3).
 - **0.61.1-7** — the queue references document shard-owned dead-lettering (§1.1.2): `spi.DeadLetterRequested`, the
@@ -904,6 +906,12 @@ Not published; listed because they are the reference for how to use the framewor
   `EventLogEventStore` through `DeciderAndAggregateTypeConfigurator` unchanged. It is the only example that uses
   `kotlin-eventsourcing`. Start it with `mvn spring-boot:run -pl :essentials-webshop-demo
   -Dspring-boot.run.profiles=compose` (Docker); `WebshopFlowIT` runs the whole flow against Testcontainers.
+  Its two views fed by several aggregate types, `order_summary_view` and `orders_ready_for_packaging_view`, carry a
+  JPA `@Version` column: an `EventLogViewProcessor` runs one subscription per aggregate type, concurrently, so a
+  handler that reads, changes and saves a whole row could otherwise overwrite another subscription's concurrent
+  change (seen as an order's payment status staying `NOT_REQUIRED` after its hold was placed). With the version
+  check the stale write fails and its page is retried. A view of your own with the same shape needs the same - see
+  `LLM-traps.md` `ESS-152`.
 
 ---
 

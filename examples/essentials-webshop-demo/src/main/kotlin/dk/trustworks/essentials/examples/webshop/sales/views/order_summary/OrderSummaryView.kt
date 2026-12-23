@@ -23,6 +23,7 @@ import jakarta.persistence.Convert
 import jakarta.persistence.Entity
 import jakarta.persistence.Id
 import jakarta.persistence.Table
+import jakarta.persistence.Version
 import org.hibernate.annotations.ColumnDefault
 import java.time.OffsetDateTime
 import org.springframework.data.domain.Page
@@ -94,7 +95,23 @@ data class OrderSummaryView(
      * that already has rows without one.
      */
     @ColumnDefault("now()")
-    var lastUpdated: OffsetDateTime = OffsetDateTime.now()
+    var lastUpdated: OffsetDateTime = OffsetDateTime.now(),
+
+    /**
+     * Optimistic lock: this row is written by one subscription per aggregate type, and those subscriptions run
+     * concurrently with no order between them. Each handler reads the whole row, changes its own columns and saves
+     * the whole row back, so without a version check the slower of two concurrent writers silently overwrites the
+     * other's change - e.g. an `OrderPlaced` page saving a copy read before `CreditCardHoldPlaced` was projected,
+     * putting the payment status back to its default. With it, the stale write fails, its page rolls back, and the
+     * engine retries it against the fresh row.
+     *
+     * Nullable so a new row is persisted rather than merged; `@ColumnDefault("0")` and `nullable = false` give rows
+     * of an existing database a version when `ddl-auto: update` adds the column.
+     */
+    @Version
+    @ColumnDefault("0")
+    @Column(nullable = false)
+    var version: Long? = null
 )
 
 interface OrderSummaryViewRepository : JpaRepository<OrderSummaryView, String> {
