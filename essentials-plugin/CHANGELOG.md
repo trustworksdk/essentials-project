@@ -3,6 +3,11 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-12 — targets Essentials 0.61.1
+
+- **Event bus subscribers** — the reactive reference documents `@EventHandlerOrder`, which orders synchronous event
+  handlers. No skill, rule or script changed.
+
 ## 0.61.1-10 — targets Essentials 0.61.1
 
 - **New event store engine: views fed by several aggregate types** — the postgresql-event-log reference's Gotchas, and

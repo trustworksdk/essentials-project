@@ -61,7 +61,8 @@ import dk.trustworks.essentials.shared.Lifecycle;
 public interface EventBus extends Lifecycle {
     /**
      * Publish the event to all subscribers/consumer<br>
-     * First we call all asynchronous subscribers, after which we will call all synchronous subscribers on the calling thread (i.e. on the same thread that the publish method is called on)
+     * First we call all synchronous subscribers on the calling thread (i.e. on the same thread that the publish method is called on), one at a time
+     * in the order specified by {@link EventHandlerOrder}, after which the event is handed to all asynchronous subscribers
      *
      * @param event the event to publish
      * @return this bus instance
@@ -85,7 +86,9 @@ public interface EventBus extends Lifecycle {
     EventBus removeAsyncSubscriber(EventHandler subscriber);
 
     /**
-     * Add a synchronous subscriber/consumer
+     * Add a synchronous subscriber/consumer<br>
+     * Synchronous subscribers are called in the order specified by {@link EventHandlerOrder} (lowest first), and in the order
+     * they were added within the same order
      *
      * @param subscriber the subscriber to add
      * @return this bus instance

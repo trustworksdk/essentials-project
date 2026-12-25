@@ -65,6 +65,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
    - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
    - [2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-a-typed-decider-eventsourced-aggregates-spring-boot-starter-postgresql-event-store)
+   - [2.20 Order the synchronous subscribers of an event bus (`reactive`)](#220-order-the-synchronous-subscribers-of-an-event-bus-reactive)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -801,6 +802,16 @@ decider state class declared with `@AggregateClosingBooksPolicy`.
 deprecated (§3); move to `ClosingBooksDeciderCommandHandler`. `EventStreamDecider` and Kotlin deciders are not covered
 yet.
 
+### 2.20 Order the synchronous subscribers of an event bus (`reactive`)
+
+`@EventHandlerOrder` on an `EventHandler` class decides when `LocalEventBus`, and so `EventStoreEventBus`, calls it among
+the synchronous subscribers. It works as `@InterceptorOrder` does for interceptors: the lowest value runs first and the
+default is 10. Handlers with the same order run in the order they were added. It is inherited, so it is also found on a
+CGLIB-proxied Spring bean. Asynchronous subscribers are not ordered.
+
+**What changes for you:** nothing until you use the annotation; unannotated subscribers keep running in the order they
+were added.
+
 ---
 
 ## 3. Bug fixes
@@ -824,6 +835,7 @@ yet.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-12** — the reactive reference documents `@EventHandlerOrder` (§2.20).
 - **0.61.1-10** — the event-log reference and trap `ESS-152`: a view fed by several aggregate types can lose writes
   when its handlers read and save whole rows (§5).
 - **0.61.1-9** — the eventsourced-aggregates reference documents closing the books with a typed `Decider` (§2.19).

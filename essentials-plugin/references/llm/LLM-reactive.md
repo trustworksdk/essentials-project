@@ -59,6 +59,7 @@ Base package: `dk.trustworks.essentials.reactive`
 | `CommandBusInterceptorChain` | `.command.interceptor` | Interceptor chain interface |
 | **Spring Integration** |                        | |
 | `ReactiveHandlersBeanPostProcessor` | `.spring`              | Auto-register Spring beans as handlers |
+| `EventHandlerOrder` | .                      | Annotation ordering sync event handlers |
 | `AsyncEventHandler` | `.spring`              | Annotation marking async event handlers |
 
 ---
@@ -170,6 +171,25 @@ public class OrderEventHandler extends AnnotatedEventHandler {
 @Retention(RetentionPolicy.RUNTIME)
 public @interface Handler {}
 ```
+
+### Ordering synchronous event handlers
+
+`@EventHandlerOrder` (package `dk.trustworks.essentials.reactive`) orders **synchronous** subscribers, as
+`@InterceptorOrder` does for interceptors. **Lower value = higher priority (runs first)**, default `10`.
+
+```java
+@EventHandlerOrder(1)   // Runs FIRST
+public class StockProjection extends AnnotatedEventHandler { ... }
+
+@EventHandlerOrder(20)  // Runs after every handler with the default order 10
+public class AuditHandler implements EventHandler { ... }
+```
+
+- Handlers with the same order, including lambdas and unannotated handlers, run in the order they were added.
+- Each handler finishes with the published event before the next one starts; an exception stops the ones after it.
+- Read from the class of the added subscriber and inherited by subclasses, so it works on CGLIB-proxied Spring beans. Not
+  on a JDK interface proxy, nor on the target object passed to `new AnnotatedEventHandler(target)`.
+- ⚠️ No effect on async subscribers. Spring's `@Order` and `@InterceptorOrder` have no effect on event handlers.
 
 ### Sync vs Async Handlers
 
@@ -704,6 +724,7 @@ public class OrderCommandHandler extends AnnotatedCommandHandler {
 - ⚠️ Sync event handler exceptions **propagate to caller and roll back** the publishing `UnitOfWork`.
 - ⚠️ Async event handler exceptions go to `OnErrorHandler` - **no automatic retry**.
 - ⚠️ `@AsyncEventHandler` annotation only works with `ReactiveHandlersBeanPostProcessor` in Spring context. Manual registration uses `addAsyncSubscriber()`.
+- ⚠️ Sync event handler order: **lower `@EventHandlerOrder` = runs first**, default 10, ties in registration order ([Ordering synchronous event handlers](#ordering-synchronous-event-handlers)).
 - ⚠️ Interceptor order: **lower `@InterceptorOrder` = higher priority** (runs first). Default order is 10.
 - ⚠️ `CommandBusInterceptorChain.setCommand` cannot change which handler runs - a command the matched handler cannot take fails with `ClassCastException` before `handle(...)` ([Replacing the command](#replacing-the-command)).
 - ⚠️ `AnnotatedEventHandler`/`AnnotatedCommandHandler` use reflection - consider performance for high-throughput scenarios.
