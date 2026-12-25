@@ -853,6 +853,7 @@ were added.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-13** — the `mongodb.version` stack pin moves to 5.17.0 (§7).
 - **0.61.1-12** — the reactive reference documents `@EventHandlerOrder` (§2.20), and the postgresql-event-store reference
   what `BeforeCommit` subscribers receive when a subscriber appends events (§1.1.4).
 - **0.61.1-10** — the event-log reference and trap `ESS-152`: a view fed by several aggregate types can lose writes
@@ -995,4 +996,9 @@ Not published; listed because they are the reference for how to use the framewor
 
 ## 7. Build and tooling
 
-None so far.
+- **MongoDB Java driver 5.17.0** (was 5.13.0) is what Essentials builds and tests against, for four CVEs:
+  CVE-2026-118581 (NoSQL injection through a malformed raw BSON document, fixed in 5.14.0), CVE-2026-129933 (NUL
+  characters in SASL PLAIN credentials) and CVE-2026-129931 (credentials in connection-string parse errors), both fixed
+  in 5.15.0, and CVE-2026-141347 (POJO decoding loads a class named by the document, fixed in 5.16.0). The driver is
+  `provided` scope, so **this does not change the version your application runs**: with Spring Boot, set the
+  `mongodb.version` property to 5.16.0 or later.

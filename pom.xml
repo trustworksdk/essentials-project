@@ -128,10 +128,10 @@
         <!-- Jackson 2, for the third-party code that still runs on it (swagger, avro, the generated admin client);
              no Essentials persistence path uses it. See the import in dependencyManagement. -->
         <jackson2-bom.version>2.22.4</jackson2-bom.version>
-        <!-- Held ahead of the Spring Boot BOM (5.8.1 at spring-boot 4.1.2) for CVE-2026-18710 / -88032 / -88033;
-             5.11.1 is the lowest release outside all three ranges; 5.13.0 is taken as the newest 5.x. See the import
-             in dependencyManagement. -->
-        <mongodb-driver-bom.version>5.13.0</mongodb-driver-bom.version>
+        <!-- Held ahead of the Spring Boot BOM (5.8.1 at spring-boot 4.1.2) for the CVEs listed at the import in
+             dependencyManagement; 5.16.0 is the lowest release outside all their ranges, and the newest 5.x is
+             taken. -->
+        <mongodb-driver-bom.version>5.17.0</mongodb-driver-bom.version>
         <!-- Newest release; the floor is assertj-core's own 1.18.3, which is what Spring Boot's management
              was pulling back down. Take the plain version, never the `-jdk5` line Central reports as
              <latest> — that is the legacy Java 5 build, not a newer release. -->
@@ -305,13 +305,20 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
-            <!-- MongoDB Java driver, held ahead of the Spring Boot BOM for three CVEs, none of which Essentials'
-                 own code reaches - it uses only the sync driver, never GridFS, client-side encryption or a proxy:
+            <!-- MongoDB Java driver, held ahead of the Spring Boot BOM for seven CVEs, none of which Essentials'
+                 own code reaches - it uses only the sync driver, never GridFS, client-side encryption, a proxy,
+                 raw BSON documents or the driver's POJO codec, and it neither builds connection strings nor
+                 configures credentials (the consumer's application does):
                    CVE-2026-18710 (JAVA-6266, fixed 5.9.2)  ProxySettings.toString() prints the SOCKS5 password,
                                   and the driver logs MongoClientSettings at INFO when a client is created.
                    CVE-2026-88032 (JAVA-6276, fixed 5.11.1) use-after-free in the reactive-streams driver's
                                   client-side encryption when an operation is cancelled.
                    CVE-2026-88033 (JAVA-6283, fixed 5.11.1) GridFS file ids not matched with $eq.
+                   CVE-2026-118581 (fixed 5.14.0) a raw BSON document's declared size is not checked against its
+                                  length, so untrusted bytes can add fields to the surrounding command.
+                   CVE-2026-129933 (JAVA-6305, fixed 5.15.0) NUL characters accepted in SASL PLAIN credentials.
+                   CVE-2026-129931 (JAVA-6297, fixed 5.15.0) credentials printed in connection-string parse errors.
+                   CVE-2026-141347 (JAVA-6267, fixed 5.16.0) POJO decoding loads any class a document names.
                  The driver is provided scope everywhere, so a consumer's Boot picks the version they run; this is
                  what we build and test against. spring-data-mongodb 5.1.x documents 5.6 as its minimum driver and
                  5.2 moves to 5.11.1 itself, and the driver lists no breaking changes after 5.5.

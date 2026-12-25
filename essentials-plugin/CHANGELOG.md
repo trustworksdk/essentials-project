@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-13 — targets Essentials 0.61.1
+
+- **Stack pins** — `mongodb.version` 5.17.0 (was 5.13.0), the MongoDB Java driver Essentials now builds and tests
+  against. Driver releases before 5.16.0 are affected by CVE-2026-141347, and those before 5.15.0 also by
+  CVE-2026-129931 and CVE-2026-129933; 5.8.0 up to 5.14.0 by CVE-2026-118581. New Mongo projects start on 5.17.0.
+
 ## 0.61.1-12 — targets Essentials 0.61.1
 
 - **Event bus subscribers** — the reactive reference documents `@EventHandlerOrder`, which orders synchronous event

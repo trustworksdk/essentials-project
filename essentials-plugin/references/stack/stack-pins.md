@@ -28,7 +28,7 @@ in every project generated afterwards — and in every golden under `tests/golde
 | PostgreSQL image | postgres:18.4 | Docker Compose and the Testcontainers base (`IntegrationTestBase`); the tag Essentials' own integration tests use |
 | MongoDB image | mongo:8.2 | Docker Compose and the Testcontainers base, both run as a replica set |
 | Jackson 3 (`jackson-bom.version`) | *Boot-managed 3.1.x* | **Not a pin: never set it.** Spring Boot manages Jackson 3 (`jackson-bom.version`, and its `tools.jackson:jackson-bom` import); Essentials 0.60.x is built and tested on the 3.1.x it manages, and this row names that minor for `stack-lint` (`s3.1-jackson3-override`). Do not override it to 3.2.x: Jackson 3.2 reads a primitive record component absent from the document as `0`/`false` even with `FAIL_ON_NULL_FOR_PRIMITIVES` enabled, so Essentials' wire-format check stops reporting that drift (S3.1). Move this row when the Spring Boot pin moves to a line that manages a newer minor |
-| `mongodb.version` | 5.13.0 | The MongoDB Java driver, `mongo` profile only: set above Spring Boot's managed driver, as Essentials itself builds and tests against it, for CVE-2026-18710, CVE-2026-88032 and CVE-2026-88033 (S11 — Boot reads this property for its `mongodb-driver-bom` import) |
+| `mongodb.version` | 5.17.0 | The MongoDB Java driver, `mongo` profile only: set above Spring Boot's managed driver, as Essentials itself builds and tests against it, for the driver CVEs listed at the `mongodb-driver-bom` import in the Essentials root `pom.xml`, the latest of them fixed in 5.16.0 (S11 — Boot reads this property for its `mongodb-driver-bom` import) |
 
 ### Build plugins
 
