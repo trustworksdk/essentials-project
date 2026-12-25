@@ -244,6 +244,29 @@ class EventLogEventStoreIT extends AbstractProcessorIT {
         }
     }
 
+    @Test
+    void events_a_sync_subscriber_appends_before_the_commit_are_themselves_published_before_the_commit() {
+        var store    = adapter(Set.of());
+        var stages   = new CopyOnWriteArrayList<String>();
+        var orderId  = id("appended-by-caller");
+        var followUp = id("appended-by-subscriber");
+        store.localEventBus().addSyncSubscriber(event -> {
+            if (event instanceof PersistedEvents persisted) {
+                persisted.events.forEach(e -> stages.add(persisted.commitStage + ":" + e.aggregateId() + ":" + e.eventOrder()));
+                if (persisted.commitStage == CommitStage.BeforeCommit && persisted.events.stream().anyMatch(e -> e.aggregateId().equals(orderId))) {
+                    store.appendToStream(ORDERS_TYPE, followUp, orderEvents(followUp));
+                }
+            }
+        });
+
+        uowFactory.usingUnitOfWork(work -> store.appendToStream(ORDERS_TYPE, orderId, orderEvents(orderId)));
+
+        assertThat(stages).containsExactly("BeforeCommit:" + orderId + ":0", "BeforeCommit:" + orderId + ":1",
+                                           "BeforeCommit:" + followUp + ":0", "BeforeCommit:" + followUp + ":1",
+                                           "AfterCommit:" + orderId + ":0", "AfterCommit:" + orderId + ":1",
+                                           "AfterCommit:" + followUp + ":0", "AfterCommit:" + followUp + ":1");
+    }
+
     // ---- interceptors ----
 
     @Test

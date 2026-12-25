@@ -76,21 +76,39 @@ public class SpringTransactionAwareEventStoreUnitOfWorkFactory
         unitOfWork.afterCommitEventsPersisted.clear();
     }
 
+    /**
+     * Events a callback appends directly to the event store register no resource with the unit of work, so the commit can't
+     * see them. They are passed to the callbacks in a further round here, until a round persists no new events
+     * (the same as {@code EventStoreManagedUnitOfWork#beforeCommitting} on the JDBI path)
+     */
     @Override
     protected void beforeCommitAfterCallingLifecycleCallbackResources(SpringTransactionAwareEventStoreUnitOfWork unitOfWork) {
         log.trace("Calling PersistedEventsCommitLifecycleCallback#beforeCommit prior to committing the Spring Transaction-Aware UnitOfWork: {}", unitOfWork.info());
+        var round = 0;
+        do {
+            if (++round > PersistedEventsCommitLifecycleCallback.MAX_BEFORE_COMMIT_ROUNDS) {
+                throw new UnitOfWorkException(msg("New events were still being persisted after {} rounds of beforeCommit PersistedEvents - does a synchronous event subscriber react to its own events?",
+                                                  PersistedEventsCommitLifecycleCallback.MAX_BEFORE_COMMIT_ROUNDS));
+            }
+            beforeCommitRound(unitOfWork);
+        } while (!unitOfWork.beforeCommitEventsPersisted.isEmpty());
+    }
+
+    private void beforeCommitRound(SpringTransactionAwareEventStoreUnitOfWork unitOfWork) {
+        // Moved on before the callbacks run, so that only events persisted during this round are left for the next
+        var events = List.copyOf(unitOfWork.beforeCommitEventsPersisted);
+        unitOfWork.beforeCommitEventsPersisted.clear();
+        unitOfWork.afterCommitEventsPersisted.addAll(events);
         for (var callback : persistedEventsLifecycleCallbacks) {
             try {
-                log.trace("BeforeCommit PersistedEvents for {} with {} persisted events", callback.getClass().getName(), unitOfWork.beforeCommitEventsPersisted.size());
-                callback.beforeCommit(unitOfWork, unitOfWork.beforeCommitEventsPersisted);
+                log.trace("BeforeCommit PersistedEvents for {} with {} persisted events", callback.getClass().getName(), events.size());
+                callback.beforeCommit(unitOfWork, events);
             } catch (RuntimeException e) {
                 UnitOfWorkException unitOfWorkException = new UnitOfWorkException(msg("{} failed during beforeCommit PersistedEvents", callback.getClass().getName()), e);
                 unitOfWorkException.fillInStackTrace();
                 throw unitOfWorkException;
             }
         }
-        unitOfWork.afterCommitEventsPersisted.addAll(unitOfWork.beforeCommitEventsPersisted);
-        unitOfWork.beforeCommitEventsPersisted.clear();
     }
 
     /**

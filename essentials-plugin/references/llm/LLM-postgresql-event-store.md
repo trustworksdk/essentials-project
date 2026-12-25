@@ -1495,16 +1495,32 @@ var eventStore = PostgresqlEventStore.<SeparateTablePerAggregateEventStreamConfi
                                      .setEventStoreEventBus(eventBus)
                                      .build();
 
-// Sync subscribers (BEFORE commit)
-eventBus.addSyncSubscriber(events ->
-    events.forEach(e -> updateProjection(e)));
-
-// Async subscribers (AFTER commit)
-eventBus.addAsyncSubscriber(events ->
-    events.forEach(e -> sendNotification(e)));
+// Sync and async subscribers receive a PersistedEvents for EVERY commit stage - filter on commitStage
+eventBus.addSyncSubscriber(event -> {        // on the committing thread, inside the transaction at BeforeCommit
+    if (event instanceof PersistedEvents persisted && persisted.commitStage == CommitStage.BeforeCommit) {
+        persisted.events.forEach(e -> updateProjection(e));
+    }
+});
+eventBus.addAsyncSubscriber(event -> {
+    if (event instanceof PersistedEvents persisted && persisted.commitStage == CommitStage.AfterCommit) {
+        persisted.events.forEach(e -> sendNotification(e));
+    }
+});
 ```
 
 **CommitStage**: `Flush` (with interceptor), `BeforeCommit`, `AfterCommit`, `AfterRollback`.
+
+**Order**: sync subscribers run one at a time, lowest `@EventHandlerOrder` first
+([LLM-reactive.md](./LLM-reactive.md#ordering-synchronous-event-handlers)). An exception at `BeforeCommit` stops the
+subscribers after it and rolls the transaction back.
+
+**Events appended by a `BeforeCommit` subscriber** (also an `InTransactionEventProcessor` handler) are saved in the same
+transaction and published at `BeforeCommit` themselves, in a new round to all subscribers. That holds for a direct
+`appendToStream` as well as for repositories and deciders that append at commit. So:
+- `BeforeCommit` can be published several times per commit, each time with only the events not published there before, and
+  the list can be empty. `AfterCommit` is published once, with all of them.
+- ⚠️ Never append unconditionally: check the event types first. A subscriber that directly appends in reaction to its own events fails
+  the commit with a `UnitOfWorkException` after 1000 rounds; one that does so through a repository never finishes.
 
 ## Event Causation
 

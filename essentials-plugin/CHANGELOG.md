@@ -6,7 +6,9 @@ targets, with a `-N` suffix for plugin-only releases.
 ## 0.61.1-12 — targets Essentials 0.61.1
 
 - **Event bus subscribers** — the reactive reference documents `@EventHandlerOrder`, which orders synchronous event
-  handlers. No skill, rule or script changed.
+  handlers. The postgresql-event-store reference corrects its `EventStoreEventBus` example (every subscriber receives
+  every commit stage), and says that events a `BeforeCommit` subscriber appends are published at `BeforeCommit` in a
+  further round. No skill, rule or script changed.
 
 ## 0.61.1-10 — targets Essentials 0.61.1
 

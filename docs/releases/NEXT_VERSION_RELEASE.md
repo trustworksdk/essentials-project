@@ -174,6 +174,24 @@ and the count query runs once per scrape.
 **What to do:** nothing. If a test asserted a gauge's value immediately after an enqueue, build the interceptor with
 `Duration.ZERO` as the refresh interval so every gauge read counts the queue.
 
+#### 1.1.4 Events appended by a `BeforeCommit` subscriber are published at `BeforeCommit` too (`postgresql-event-store`, `spring-postgresql-event-store`)
+
+A synchronous `EventStoreEventBus` subscriber, or an `InTransactionEventProcessor` handler, can append events while the
+unit of work is committing. When it called `EventStore.appendToStream` directly, those events were saved and published
+at `AfterCommit`, but never at `BeforeCommit`, so state written inside the transaction silently missed them. Events
+appended through an aggregate repository or a decider `CommandHandler` were published. Now both are: after the
+subscribers have run, any events they appended are published at `BeforeCommit` in a further round, until a round appends
+none. This applies to the JDBI and the Spring unit of work, and so to both event store engines.
+
+**What changes for you:** a `BeforeCommit` subscriber now receives events that it, or another subscriber, appended
+directly. To observe it: append from a `BeforeCommit` subscriber and record what is published - before, the new event
+appears only at `AfterCommit`; now also at `BeforeCommit`.
+
+**What to do:** check that subscribers which append directly do so only for the event types they react to. One that
+appends on every publication, or in reaction to its own events, now fails the commit with a `UnitOfWorkException`
+("New events were still being persisted after 1000 rounds of beforeCommit PersistedEvents"). Remove any workaround that
+handled such events at `AfterCommit`, or they are handled twice.
+
 ---
 
 ## 2. New features
@@ -835,7 +853,8 @@ were added.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
-- **0.61.1-12** — the reactive reference documents `@EventHandlerOrder` (§2.20).
+- **0.61.1-12** — the reactive reference documents `@EventHandlerOrder` (§2.20), and the postgresql-event-store reference
+  what `BeforeCommit` subscribers receive when a subscriber appends events (§1.1.4).
 - **0.61.1-10** — the event-log reference and trap `ESS-152`: a view fed by several aggregate types can lose writes
   when its handlers read and save whole rows (§5).
 - **0.61.1-9** — the eventsourced-aggregates reference documents closing the books with a typed `Decider` (§2.19).

@@ -68,12 +68,33 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
         return numberOfEventsPersisted;
     }
 
+    /**
+     * Events a callback appends directly to the event store register no resource with the unit of work, so {@link #commit()}
+     * can't see them. They are passed to the callbacks in a further round here, until a round persists no new events
+     */
     @Override
     protected void beforeCommitting() {
+        var round = 0;
+        do {
+            if (++round > PersistedEventsCommitLifecycleCallback.MAX_BEFORE_COMMIT_ROUNDS) {
+                var tooManyRounds = new UnitOfWorkException(msg("New events were still being persisted after {} rounds of beforeCommit PersistedEvents - does a synchronous event subscriber react to its own events?",
+                                                                PersistedEventsCommitLifecycleCallback.MAX_BEFORE_COMMIT_ROUNDS));
+                rollback(tooManyRounds);
+                throw tooManyRounds;
+            }
+            beforeCommittingRound();
+        } while (!beforeCommitEventsPersisted.isEmpty());
+    }
+
+    private void beforeCommittingRound() {
+        // Moved on before the callbacks run, so that only events persisted during this round are left for the next
+        var events = List.copyOf(beforeCommitEventsPersisted);
+        beforeCommitEventsPersisted.clear();
+        afterCommitEventsPersisted.addAll(events);
         for (PersistedEventsCommitLifecycleCallback callback : lifecycleCallbacks) {
             try {
-                log.trace("BeforeCommit PersistedEvents for {} with {} persisted events", callback.getClass().getName(), beforeCommitEventsPersisted.size());
-                callback.beforeCommit(this, beforeCommitEventsPersisted);
+                log.trace("BeforeCommit PersistedEvents for {} with {} persisted events", callback.getClass().getName(), events.size());
+                callback.beforeCommit(this, events);
             } catch (RuntimeException e) {
                 UnitOfWorkException unitOfWorkException = new UnitOfWorkException(msg("{} failed during beforeCommit PersistedEvents", callback.getClass().getName()), e);
                 unitOfWorkException.fillInStackTrace();
@@ -81,8 +102,6 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
                 throw unitOfWorkException;
             }
         }
-        afterCommitEventsPersisted.addAll(beforeCommitEventsPersisted);
-        beforeCommitEventsPersisted.clear();
     }
 
 
