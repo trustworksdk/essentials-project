@@ -66,6 +66,7 @@ remove it, instead of keeping it because nobody can tell._
    - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
    - [2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-a-typed-decider-eventsourced-aggregates-spring-boot-starter-postgresql-event-store)
    - [2.20 Order the synchronous subscribers of an event bus (`reactive`)](#220-order-the-synchronous-subscribers-of-an-event-bus-reactive)
+   - [2.21 Savepoints on the unit of work (`foundation`, `postgresql-event-store`, `spring-postgresql-event-store`)](#221-savepoints-on-the-unit-of-work-foundation-postgresql-event-store-spring-postgresql-event-store)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -829,6 +830,28 @@ CGLIB-proxied Spring bean. Asynchronous subscribers are not ordered.
 
 **What changes for you:** nothing until you use the annotation; unannotated subscribers keep running in the order they
 were added.
+
+### 2.21 Savepoints on the unit of work (`foundation`, `postgresql-event-store`, `spring-postgresql-event-store`)
+
+`HandleAwareUnitOfWork`, and so `EventStoreUnitOfWork`, has `savepoint(name)`, `rollbackToSavepoint(name)` and
+`releaseSavepoint(name)`. A savepoint taken on the JDBI `Handle` only rolls the database back: the unit of work still
+holds the aggregates a repository registered and the events appended after the savepoint, so the commit persisted the
+aggregates' changes and published the events, although their rows were gone. `rollbackToSavepoint` on the unit of work
+also takes those back: resources registered since the savepoint are unregistered (none of their lifecycle callbacks
+run), and events persisted since are published at neither `BeforeCommit` nor `AfterCommit`. Savepoints nest. All four
+Essentials implementations support them (`GenericHandleAwareUnitOfWork`, `EventStoreManagedUnitOfWork` and the two
+Spring ones); on another implementation the default methods throw `UnsupportedOperationException`.
+
+Not restored: a resource registered before the savepoint and changed after it. An aggregate loaded before the savepoint
+keeps the events applied to it, and they are persisted at commit.
+
+The durable workflow engine (unreleased) now takes its transition and activity savepoints this way. Before, a
+transactional activity that appended an event or changed an aggregate and then threw had the event published, or the
+aggregate's change persisted, by the transition that recorded the failure, and a transition retried after a lost
+optimistic append published the events of the lost try as well.
+
+**What changes for you:** nothing unless you take savepoints yourself. If you call `handle.savepoint(...)` around code
+that appends events or uses a repository, switch to the unit of work's methods.
 
 ---
 

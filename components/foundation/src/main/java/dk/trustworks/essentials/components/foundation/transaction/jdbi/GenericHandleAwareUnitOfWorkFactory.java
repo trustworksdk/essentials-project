@@ -120,6 +120,10 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
          * {@link #commit()} can tell that a pass registered new resources and make another
          */
         private long             lifecycleCallbackResourceRegistrations;
+        /**
+         * The resources registered since each open {@link #savepoint(String)}
+         */
+        private final SavepointJournal<LifecycleCallbackResources.Registration> resourcesRegisteredSinceSavepoint = new SavepointJournal<>();
 
         public GenericHandleAwareUnitOfWork(GenericHandleAwareUnitOfWorkFactory<?> unitOfWorkFactory) {
             this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory instance provided");
@@ -155,6 +159,7 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
                 log.error("Failed to close JDBI handle", e);
             } finally {
                 unitOfWorkLifecycleCallbackResources.clear();
+                resourcesRegisteredSinceSavepoint.clear();
                 afterClosingHandle();
             }
         }
@@ -315,7 +320,26 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
             List<Object> resources = unitOfWorkLifecycleCallbackResources.computeIfAbsent((UnitOfWorkLifecycleCallback<Object>) associatedUnitOfWorkCallback, callback -> new LinkedList<>());
             resources.add(resource);
             lifecycleCallbackResourceRegistrations++;
+            resourcesRegisteredSinceSavepoint.record(new LifecycleCallbackResources.Registration((UnitOfWorkLifecycleCallback<Object>) associatedUnitOfWorkCallback, resource));
             return resource;
+        }
+
+        @Override
+        public void savepoint(String name) {
+            handle().savepoint(name);
+            resourcesRegisteredSinceSavepoint.savepoint(name);
+        }
+
+        @Override
+        public void rollbackToSavepoint(String name) {
+            handle().rollbackToSavepoint(name);
+            LifecycleCallbackResources.unregister(unitOfWorkLifecycleCallbackResources, resourcesRegisteredSinceSavepoint.rollbackTo(name));
+        }
+
+        @Override
+        public void releaseSavepoint(String name) {
+            handle().release(name);
+            resourcesRegisteredSinceSavepoint.release(name);
         }
 
         private static Map<UnitOfWorkLifecycleCallback<Object>, List<Object>> snapshotOf(Map<UnitOfWorkLifecycleCallback<Object>, List<Object>> callbackResources) {

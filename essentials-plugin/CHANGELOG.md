@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-14 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-foundation.md` documents the unit of work's savepoints (`HandleAwareUnitOfWork.savepoint`,
+  `rollbackToSavepoint`, `releaseSavepoint`): a rollback to one also unregisters the resources registered and drops
+  the events persisted since, which a savepoint on the JDBI `Handle` does not.
+
 ## 0.61.1-13 — targets Essentials 0.61.1
 
 - **Stack pins** — `mongodb.version` 5.17.0 (was 5.13.0), the MongoDB Java driver Essentials now builds and tests

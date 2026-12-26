@@ -96,8 +96,11 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
 - `WorkflowJson.mapper()` serializes the history (class names for `Object` payloads, G28); the persistent engine compares
   requests with `RequestEquality.json` (G4), and so does a live shadow (`fromHistory`, G114); only a shadow from an input
   (`ShadowRun.of`) keeps `typeNameAndEquals()`.
-- Every persistent transition runs in a savepoint and locks its `wf_instance_heads` row first (G25). JDBI forgets a
-  savepoint once rolled back to it: never `release` after `rollbackToSavepoint`. Queue messages are plain `Message`s,
+- Every persistent transition runs in a savepoint and locks its `wf_instance_heads` row first (G25). The transition's and the
+  activity's savepoints are taken on the unit of work (`unitOfWork.savepoint(...)`), never on the JDBI handle: only
+  then does a rollback also drop the events appended and the aggregates registered since
+  (`TransactionalActivityRollbackIT`). A savepoint is forgotten once rolled back to: never `releaseSavepoint` after
+  `rollbackToSavepoint`. Queue messages are plain `Message`s,
   not `OrderedMessage`s (G26). The crash-point seams are `persistence.TransitionSeams` (package-private).
 - ITs (`*IT`, Docker): `TransitionCrashPointIT` is the phase-3 gate, `ExternalActivityIT` (on `ExternalFlow`) phase 4's;
   phase 5's are `CompensationAndCancelIT`, `WorkflowLimits*IT` and `RollbackOnlyActivityIT` (on `PhaseFiveFlow`, one

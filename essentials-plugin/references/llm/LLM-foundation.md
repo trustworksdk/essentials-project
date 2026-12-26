@@ -88,7 +88,8 @@ public interface UnitOfWork {
     UnitOfWorkStatus status();
 
     // Every resource registered via registerLifecycleCallbackForResource(...), across all callbacks - in-memory
-    // state the UnitOfWork may act on at commit, which rolling back to a savepoint does not undo.
+    // state the UnitOfWork may act on at commit, which rolling back to a savepoint on the JDBI Handle does not undo
+    // (HandleAwareUnitOfWork.rollbackToSavepoint does, see below).
     // The default throws UnsupportedOperationException. All Essentials implementations override it.
     List<Object> getAllUnitOfWorkLifecycleCallbackResources();
 
@@ -98,6 +99,24 @@ public interface UnitOfWork {
     // UnsupportedOperationException - callers must read that as "pending changes". All Essentials implementations
     // override it. ViewEventProcessor uses it to decide whether a failed direct handler can be queued.
     boolean hasLifecycleCallbackResourcesWithPendingChanges();
+}
+
+// dk.trustworks.essentials.components.foundation.transaction.jdbi.HandleAwareUnitOfWork (also EventStoreUnitOfWork)
+public interface HandleAwareUnitOfWork extends UnitOfWork {
+    Handle handle();
+
+    // Savepoints the UnitOfWork knows about. Use these, never handle().savepoint(...), when the code between the
+    // savepoint and a rollback to it may load/save aggregates through a repository or append events:
+    // rollbackToSavepoint rolls the database back AND unregisters the resources registered since the savepoint (their
+    // lifecycle callbacks never run, so a repository appends nothing for them) AND, on an EventStoreUnitOfWork, drops
+    // the events persisted since it, so they are published at neither BeforeCommit nor AfterCommit.
+    // A Handle savepoint only rolls the database back: the commit would still persist and publish them.
+    // Not restored: a resource registered BEFORE the savepoint and changed after it (an aggregate loaded earlier keeps
+    // its applied events). The savepoint is gone after a rollback to it - don't release it. Savepoints nest.
+    // The defaults throw UnsupportedOperationException. All Essentials implementations override them.
+    void savepoint(String name);            // name is used as an SQL identifier: pass a constant
+    void rollbackToSavepoint(String name);
+    void releaseSavepoint(String name);
 }
 
 // dk.trustworks.essentials.components.foundation.transaction.UnitOfWorkLifecycleCallback<RESOURCE_TYPE>

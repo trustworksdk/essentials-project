@@ -889,10 +889,12 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var view = tx.view;
         var definition = definitionOf(name, run.workflowId(), view);
         CausationContext.where(tx.eventIdOf(scheduled)).run(() -> {
-            var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
+            // The unit of work's savepoint, not the handle's: a rollback to it must also take back the events the activity
+            // appended and the aggregates it registered, or the transition's commit would publish and persist them
+            var unitOfWork = unitOfWorkFactory.getRequiredUnitOfWork();
             Object result = null;
             Exception failure = null;
-            handle.savepoint(ACTIVITY_SAVEPOINT);
+            unitOfWork.savepoint(ACTIVITY_SAVEPOINT);
             try {
                 @SuppressWarnings("unchecked")
                 var executable = (Activity<Object, Object>) activity.activity();
@@ -905,8 +907,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 // TRANSITION_SAVEPOINT also releases this nested one, and its rollback rolls this one back. A failure
                 // above still rolls back to it alone (G49).
             } catch (Exception e) {
-                // JDBI forgets a savepoint once rolled back to; PostgreSQL drops it at commit
-                handle.rollbackToSavepoint(ACTIVITY_SAVEPOINT);
+                // A savepoint is forgotten once rolled back to; PostgreSQL drops it at commit
+                unitOfWork.rollbackToSavepoint(ACTIVITY_SAVEPOINT);
                 failure = e;
             }
             seams.reached(TransitionSeams.Point.ACTIVITY_EXECUTED);
@@ -1285,9 +1287,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * Retried on a lost optimistic append; every failure rolls back to the savepoint before it propagates.
      */
     private <R> R transition(WorkflowName type, WorkflowId id, boolean insertHead, Optional<Integer> expectedGeneration, Function<Tx, R> body) {
-        var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
+        var unitOfWork = unitOfWorkFactory.getRequiredUnitOfWork();
+        var handle = unitOfWork.handle();
         for (int attempt = 1; ; attempt++) {
-            handle.savepoint(TRANSITION_SAVEPOINT);
+            // The unit of work's savepoint: a try that is rolled back must not leave its events to be published
+            unitOfWork.savepoint(TRANSITION_SAVEPOINT);
             try {
                 var tx = new Tx();
                 tx.at = clock.instant();
@@ -1331,11 +1335,11 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     enqueueEffects(type, id, tx);
                     seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
                 }
-                handle.release(TRANSITION_SAVEPOINT);
+                unitOfWork.releaseSavepoint(TRANSITION_SAVEPOINT);
                 countAfterCommit(type, tx);
                 return result;
             } catch (ConcurrentHistoryAppendException e) {
-                rollBack(handle);
+                rollBack(unitOfWork);
                 if (attempt >= maxTransitionAttempts) {
                     metrics.transition(type, MicrometerWorkflowMeters.TRANSITION_FAILED);
                     throw e;
@@ -1343,7 +1347,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 metrics.transitionRetry(type);
                 log.debug("Transition of {}/{} lost its optimistic append (attempt {} of {}); retrying", type, id, attempt, maxTransitionAttempts);
             } catch (RuntimeException | Error e) {
-                rollBack(handle);
+                rollBack(unitOfWork);
                 metrics.transition(type, e instanceof WorkflowLimitExceededException ? MicrometerWorkflowMeters.TRANSITION_LIMIT
                                          : e instanceof VersionMissingException ? MicrometerWorkflowMeters.TRANSITION_IGNORED
                                          : MicrometerWorkflowMeters.TRANSITION_FAILED);
@@ -1409,9 +1413,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         unitOfWorkFactory.getRequiredUnitOfWork().registerLifecycleCallbackForResource(counts, metersCallback);
     }
 
-    private static void rollBack(org.jdbi.v3.core.Handle handle) {
+    private static void rollBack(EventStoreUnitOfWork unitOfWork) {
         try {
-            handle.rollbackToSavepoint(TRANSITION_SAVEPOINT);
+            unitOfWork.rollbackToSavepoint(TRANSITION_SAVEPOINT);
         } catch (RuntimeException e) {
             log.debug("Rolling back to savepoint {} failed: {}", TRANSITION_SAVEPOINT, e.toString());
         }

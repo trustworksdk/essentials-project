@@ -18,7 +18,7 @@ package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.s
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.PersistedEvent;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
-import dk.trustworks.essentials.components.foundation.transaction.UnitOfWorkException;
+import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.components.foundation.transaction.spring.*;
 import org.jdbi.v3.core.*;
 import org.slf4j.*;
@@ -145,6 +145,7 @@ public class SpringTransactionAwareEventStoreUnitOfWorkFactory
         private              Handle handle;
         List<PersistedEvent> beforeCommitEventsPersisted = new ArrayList<>();
         List<PersistedEvent> afterCommitEventsPersisted = new ArrayList<>();
+        private final SavepointJournal<PersistedEvent> eventsPersistedSinceSavepoint = new SavepointJournal<>();
         private long         numberOfEventsPersisted;
 
         public SpringTransactionAwareEventStoreUnitOfWork(SpringTransactionAwareUnitOfWorkFactory<PlatformTransactionManager, SpringTransactionAwareEventStoreUnitOfWork> unitOfWorkFactory) {
@@ -180,6 +181,7 @@ public class SpringTransactionAwareEventStoreUnitOfWorkFactory
                 log.error("Failed to close JDBI handle", e);
             } finally {
                 handle = null;
+                eventsPersistedSinceSavepoint.clear();
             }
         }
 
@@ -188,6 +190,32 @@ public class SpringTransactionAwareEventStoreUnitOfWorkFactory
             requireNonNull(eventsPersistedInThisUnitOfWork, "No eventsPersistedInThisUnitOfWork provided");
             this.beforeCommitEventsPersisted.addAll(eventsPersistedInThisUnitOfWork);
             numberOfEventsPersisted += eventsPersistedInThisUnitOfWork.size();
+            eventsPersistedInThisUnitOfWork.forEach(eventsPersistedSinceSavepoint::record);
+        }
+
+        @Override
+        public void savepoint(String name) {
+            handle().savepoint(name);
+            savepointTaken(name);
+            eventsPersistedSinceSavepoint.savepoint(name);
+        }
+
+        /**
+         * Also takes back the events persisted since the savepoint: their rows are gone, so they are published neither
+         * before nor after the commit
+         */
+        @Override
+        public void rollbackToSavepoint(String name) {
+            handle().rollbackToSavepoint(name);
+            rolledBackToSavepoint(name);
+            SavepointRollbacks.removeRolledBack(eventsPersistedSinceSavepoint.rollbackTo(name), beforeCommitEventsPersisted, afterCommitEventsPersisted);
+        }
+
+        @Override
+        public void releaseSavepoint(String name) {
+            handle().release(name);
+            savepointReleased(name);
+            eventsPersistedSinceSavepoint.release(name);
         }
 
         @Override

@@ -17,6 +17,7 @@
 package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction;
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.PersistedEvent;
+import dk.trustworks.essentials.components.foundation.transaction.SavepointJournal;
 import dk.trustworks.essentials.components.foundation.transaction.UnitOfWorkException;
 import dk.trustworks.essentials.components.foundation.transaction.jdbi.GenericHandleAwareUnitOfWorkFactory;
 import org.slf4j.*;
@@ -36,6 +37,7 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
     private final List<PersistedEvent>                         beforeCommitEventsPersisted;
     private final List<PersistedEvent>                         afterCommitEventsPersisted;
     private       long                                         numberOfEventsPersisted;
+    private final SavepointJournal<PersistedEvent>             eventsPersistedSinceSavepoint = new SavepointJournal<>();
 
     public EventStoreManagedUnitOfWork(GenericHandleAwareUnitOfWorkFactory<?> unitOfWorkFactory, List<PersistedEventsCommitLifecycleCallback> lifecycleCallbacks) {
         super(unitOfWorkFactory);
@@ -49,6 +51,29 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
         requireNonNull(eventsPersistedInThisUnitOfWork, "No eventsPersistedInThisUnitOfWork provided");
         this.beforeCommitEventsPersisted.addAll(eventsPersistedInThisUnitOfWork);
         numberOfEventsPersisted += eventsPersistedInThisUnitOfWork.size();
+        eventsPersistedInThisUnitOfWork.forEach(eventsPersistedSinceSavepoint::record);
+    }
+
+    @Override
+    public void savepoint(String name) {
+        super.savepoint(name);
+        eventsPersistedSinceSavepoint.savepoint(name);
+    }
+
+    /**
+     * Also takes back the events persisted since the savepoint: their rows are gone, so they are published neither
+     * before nor after the commit
+     */
+    @Override
+    public void rollbackToSavepoint(String name) {
+        super.rollbackToSavepoint(name);
+        SavepointRollbacks.removeRolledBack(eventsPersistedSinceSavepoint.rollbackTo(name), beforeCommitEventsPersisted, afterCommitEventsPersisted);
+    }
+
+    @Override
+    public void releaseSavepoint(String name) {
+        super.releaseSavepoint(name);
+        eventsPersistedSinceSavepoint.release(name);
     }
 
     @Override
@@ -61,6 +86,11 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
     public void removeFlushedEventPersisted(PersistedEvent eventPersistedToRemoveFromThisUnitOfWork) {
         requireNonNull(eventPersistedToRemoveFromThisUnitOfWork, "No eventPersistedToRemoveFromThisUnitOfWork provided");
         this.beforeCommitEventsPersisted.remove(eventPersistedToRemoveFromThisUnitOfWork);
+    }
+
+    @Override
+    protected void afterClosingHandle() {
+        eventsPersistedSinceSavepoint.clear();
     }
 
     @Override
