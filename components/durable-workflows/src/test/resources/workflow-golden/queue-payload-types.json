@@ -1,0 +1,6 @@
+{
+  "RunActivity" : "dk.trustworks.essentials.components.workflows.persistence.RunActivity",
+  "FireTimer" : "dk.trustworks.essentials.components.workflows.persistence.FireTimer",
+  "Resume" : "dk.trustworks.essentials.components.workflows.persistence.Resume",
+  "ActivityDeadline" : "dk.trustworks.essentials.components.workflows.persistence.ActivityDeadline"
+}

@@ -897,6 +897,31 @@ Not published; listed because they are the reference for how to use the framewor
   those orders and retries them by itself until the fault is switched off; *Fail - terminal* throws
   `ParkEventException`, so they stay parked until an operator retries or discards them in the admin console (§2.12).
 
+- `essentials-trading-demo` load driver: in a fault run with trading sessions, the steady-state check
+  (`booked p99 under 10 s outside bursts, and from 30 s after each`) no longer fails on the burst the fault hit. When no
+  10 s bucket lies outside the bursts, the check falls back to "every burst recovered within 30 s"; that fallback now
+  skips a burst whose window or 30 s recovery overlaps the fault window plus 30 s, as the bucket check already did,
+  since the fault's own recovery check judges it. Before: an F-3 run killed 9 s into an opening burst reported
+  `steadyState.passed: false` on that burst's 44 s recovery while the F-3 check passed. After: the burst is listed under
+  `steadyState.excludedBursts` and the remaining bursts decide. If every burst is excluded the check fails, with
+  `judgedBy` saying nothing was judged.
+
+- `essentials-trading-demo` load driver: two checks no longer fail on measurement artifacts.
+  F-4 on the exchange (`every instrument quoted again within 30 s of the exchange answering (or of its market
+  opening)`): the restarted exchange simulator resumes its virtual clock from its last stored event, so when no order
+  reached it between the session's open and the stop, it comes back at an earlier simulated time with its market closed
+  (seen: Monday 09:30 New York back to Sunday 19:00, about 36 real seconds at 1440x) and quotes nothing new until it
+  opens. The driver now reads the exchange's clock (`GET /api/clock`) before the stop and after the restart, logs a
+  rewind (`the exchange's clock REWOUND: ...`), and measures from the later of the exchange answering and its market's
+  next open. Before: the check failed at about 36 s. After: the report's `faults.evidence` shows `clockBeforeStop`,
+  `clockAfterRestart`, `clockRewound`, `nextMarketOpen`, `quotesDueFrom` and `quotesBackSecondsAfterDue`, and the check
+  passes when quotes return within 30 s of the market opening.
+  Steady state (`booked p99 under 10 s outside bursts, and from 30 s after each`): a burst's recovery is judged only by
+  the booked buckets inside its own session. Before: when the session's last bucket had no booking (its orders missed
+  the close), the next booked bucket was the next session's, and the burst reported a recovery of 249 s, past a weekend.
+  After: a burst whose session closed with no booked bucket over 10 s after its end counts as recovered and is listed
+  under `steadyState.recoveredBySessionClose`.
+
 - **New example: `essentials-webshop-demo`, a Kotlin webshop on the new event store engine.** Three bounded contexts
   (`sales`, `shipping`, `payment`) written as `kotlin-eventsourcing` deciders, with JPA read models, a payment
   automation that holds and captures funds through a simulated card gateway (webhook into an `Inbox`, reconciliation
@@ -912,6 +937,34 @@ Not published; listed because they are the reference for how to use the framewor
   change (seen as an order's payment status staying `NOT_REQUIRED` after its hold was placed). With the version
   check the stale write fails and its page is retried. A view of your own with the same shape needs the same - see
   `LLM-traps.md` `ESS-152`.
+- **The trading demo's `run-instance.sh` and `run-faults.sh` start on macOS again.** macOS ships bash 3.2, which treats
+  an empty array as unbound under `set -u`: `run-instance.sh` stopped with `COMPOSE_FLAGS[@]: unbound variable` whenever
+  neither `simulators` nor `observability` was among its profiles, and `run-faults.sh` would stop the same way with a
+  single instance. Both now expand those arrays in a form bash 3.2 accepts.
+- **`essentials-trading-demo`: under the `event-log,workflows` profiles every real order runs on a durable workflow.**
+  `application-workflows.yml` now sets `trading-demo.orders.execution: workflow`, and each placed order starts one
+  `OrderExecution` workflow (workflow id = order id) whose activities do the real work: submit the order to the
+  configured exchange (the exchange-simulator under `simulators`, the stub otherwise), cancel it there when the customer,
+  the end of the day or an operator asks, book each fill on the account and release what is left of the hold or
+  reservation once the order has closed. The two processors that did this work, `ExchangeOrderRouter` and
+  `OrderLedgerProcessor`, are not started under that property; without it, and on the classic engine, nothing changes.
+  Before, the profile's only workflow, `OrderLifecycle`, ran stub steps beside the real order flow, so a simulator fault
+  never reached a workflow. Now an exchange outage (`run-faults.sh F-4`) shows as `submit` retries on the admin
+  console's *Workflows* page, where *Retry step now* starts the next attempt at once, and an order the exchange cannot be
+  reached for within the retry budget (`trading-demo.orders.execution-workflow.*`) is rejected `EXCHANGE_UNAVAILABLE`
+  and its hold released, as before. The budget depends on the order type: a limit order is resubmitted for about
+  2 minutes (`submit-*`: 2 s doubling to 30 s, 8 attempts), a market order for about 1.75 s (`market-submit-*`:
+  250 ms doubling to 2 s, 4 attempts), the same as `ExchangeOrderRouter`: a market order submitted late fills at a
+  price the customer never saw. A retried limit order that reaches the exchange after its session closed is rejected
+  `MARKET_CLOSED` by the exchange, as any order placed then, and its hold released; the workflow does not hold it for
+  the next session. Which fault shows which action:
+  `_durable_workflows/CLAUDE.md`, "Try the failure actions". The workflow's queue, `wf:OrderExecution`, runs 16
+  handlers per instance (`essentials.workflows.types.OrderExecution.parallel-consumers: 16` in
+  `application-workflows.yml`), as `ExchangeOrderRouter` ran 16 inbox consumers: with the default 4 a step waited
+  about 1 s in the queue under load before it ran, so an order reached the exchange about 1 s after it was placed. It
+  fits the `compose` profile's 60-connection pool, since the router's and the ledger's inbox consumers do not run under
+  this profile. Throughput under the load driver with the workflow is not measured yet. `OrderLifecycle` and phase
+  11's performance gate are unchanged.
 
 ---
 

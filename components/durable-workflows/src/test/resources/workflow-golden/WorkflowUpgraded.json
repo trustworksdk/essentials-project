@@ -1,0 +1,20 @@
+{
+  "eventName" : "wf.WorkflowUpgraded",
+  "payload" : {
+    "from" : {
+      "name" : "OrderLifecycle",
+      "version" : 1
+    },
+    "to" : {
+      "name" : "OrderLifecycle",
+      "version" : 2
+    },
+    "stepIds" : {
+      "renamed" : {
+        "reserve-stock" : "reserve"
+      },
+      "dropped" : [ "fraud-check" ]
+    },
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
+}

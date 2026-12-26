@@ -79,7 +79,7 @@ if [[ "${PG_DIRECT:-auto}" != "0" ]]; then
     for profile in ${COMPOSE_PROFILES//,/ }; do
         COMPOSE_FLAGS+=(--profile "$profile")
     done
-    if docker compose -f examples/essentials-trading-demo/compose.yml "${COMPOSE_FLAGS[@]}" up -d --wait >&2; then
+    if docker compose -f examples/essentials-trading-demo/compose.yml ${COMPOSE_FLAGS[@]+"${COMPOSE_FLAGS[@]}"} up -d --wait >&2; then
         PG_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' essentials-trading-demo-postgresql 2>/dev/null || true)"
         # macOS has no `timeout`; there Docker Desktop keeps container IPs inside its VM anyway, so the published port it is
         if [[ -n "$PG_IP" ]] && command -v timeout >/dev/null && timeout 2 bash -c "</dev/tcp/${PG_IP}/5432" 2>/dev/null; then

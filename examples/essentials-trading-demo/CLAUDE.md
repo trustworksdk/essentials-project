@@ -38,6 +38,12 @@ and the operator page `/ops` (phase 8, `simulators` profile only): play a tradin
 speed, skip to the open or close, advance business days through every close) and run background traffic. Log in as
 `operator@demo.local` / `operator-demo-password`. `_`-prefixed, excluded from slice enumeration. Has its own `CLAUDE.md`.
 
+`_durable_workflows/` is not a slice: durable workflows' E2 (one `OrderLifecycle` workflow per order, fed by the order
+flow) and its hand-written baseline, phase 11's performance gate. Profiles `event-log,workflows`. Own `CLAUDE.md`,
+which also walks through a version upgrade from the console ("Try an upgrade": `OrderLifecycle` v1 to v2). The same
+profiles hand the real order flow to the `OrderExecution` workflow (`orders/CLAUDE.md`, "Order flow on a durable
+workflow"); "Try the failure actions" there lists which fault shows which console action.
+
 `_customer_ui/` is not a slice either: the customer's browser UI (phase 7) at `/app` - Portfolio, Trade, Funding -
 Thymeleaf shells whose scripts call the customer JSON API. Log in as `alice@demo.local` / `alice-demo-password`: her account
 `ACC-ALICE-1` is opened and funded with 100,000 USD at startup (`_demo_harness/DemoAccountsSeeder`). Own `CLAUDE.md`.
@@ -47,6 +53,12 @@ Thymeleaf shells whose scripts call the customer JSON API. Log in as `alice@demo
 - **The session cookie is per instance**: `TRADING_DEMO_SESSION_<instance-id>` (or `_<port>`), not `JSESSIONID`
   (`application.yml`). Browsers share cookies across ports, so with one name two local instances logged each other out
   in the same browser. Anything that picks the session cookie by name must match the prefix (`BrokerageHttp`).
+- **Environment variables for `trading-demo.*` start with `TRADINGDEMO_`, not `TRADING_DEMO_`.** Spring Boot's relaxed
+  binding removes the dash from the prefix when it maps a property name to an environment variable, so
+  `trading-demo.orders.execution-workflow.submit-attempts` is `TRADINGDEMO_ORDERS_EXECUTIONWORKFLOW_SUBMITATTEMPTS`. A
+  variable spelled `TRADING_DEMO_...` binds to nothing and is ignored without a warning. With `run-faults.sh` (which
+  starts the instance with plain `java`) the simplest way to override a property is a system property, for example
+  `JAVA_TOOL_OPTIONS="-Dtrading-demo.orders.execution-workflow.submit-attempts=4" ./run-faults.sh F-4`.
 
 - **Event-type FQCNs changed in the slice refactor.** Essentials persists the concrete class name; no
   upcasting is provided. An existing demo database is unreadable — `docker compose down -v` first.
