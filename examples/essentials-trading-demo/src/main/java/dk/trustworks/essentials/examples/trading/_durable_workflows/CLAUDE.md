@@ -47,8 +47,12 @@ orders start on version 1, so there is always something to upgrade:
 
 `OrderExecution` (one per real order, `orders/CLAUDE.md`) is the workflow whose steps meet the simulators' faults; E2
 only runs stub steps. Run `EXTRA_PROFILES=event-log,workflows ./run-faults.sh <fault>` (its instance on port 8080), then
-open *Workflows*, Type `OrderExecution`. What each fault is expected to show (reasoned from the retry schedules, not yet
-measured in a fault run). The `submit` rows are about `LIMIT` orders: a `MARKET` order gets only the short budget
+open *Workflows*, Type `OrderExecution`. What each fault is expected to show. F-4 runs on the exchange (2026-12-25 and 2026-12-26) confirmed
+these outcomes: `LIMIT` orders' `submit` retried across the outage, `MARKET` orders were rejected `EXCHANGE_UNAVAILABLE`
+after the ~1.75 s budget, retried `LIMIT` orders were rejected `MARKET_CLOSED` when the restarted exchange's clock
+rewound, and all 30 638 `OrderExecution` instances ended `COMPLETED`, none in any other status, with 0 dead letters on `wf:OrderExecution` (all 12 checks
+passed). Not yet seen in any run: *Upgrade all* reporting an instance busy, a cancel given up after its 10 attempts,
+and a `FAILED` instance; those rows are reasoned from the retry schedules. The `submit` rows are about `LIMIT` orders: a `MARKET` order gets only the short budget
 (250 ms doubling, 4 attempts, about 1.75 s; `market-submit-*`) and is rejected `EXCHANGE_UNAVAILABLE` long before you
 can press anything, so to try *Retry step now* place a limit order while the exchange is down:
 

@@ -104,6 +104,7 @@ for about 1.75 s and is then rejected `EXCHANGE_UNAVAILABLE`, because a market o
 the customer never saw. To watch retries, place a limit order while the exchange is down. The profile also runs phase 11's performance gate beside it (`OrderLifecycle`, a stub workflow
 per order, and its hand-written baseline). Which fault produces which action on that page:
 `src/main/java/dk/trustworks/essentials/examples/trading/_durable_workflows/CLAUDE.md`, "Try the failure actions".
+How to try and test all of this - the console tour, an upgrade, faults and the automated tests: [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md), section 5 "Testing the workflow engine".
 
 or `mvn -q -pl examples/essentials-trading-demo -Dspring-boot.run.profiles=compose spring-boot:run`. Log in as
 `operator@demo.local` / `operator-demo-password` (seeded; `alice@demo.local` / `alice-demo-password` is a customer).
