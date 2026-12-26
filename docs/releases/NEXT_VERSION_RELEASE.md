@@ -15,7 +15,8 @@ remove it, instead of keeping it because nobody can tell._
 
 **So far:**
 
-- Shard-owned queues: `purgeQueue` inside a unit of work commits or rolls back with it (§1.1.1).
+- Shard-owned queues: `deleteMessage`, `acknowledgeMessageAsHandled` and `purgeQueue` inside a unit of work or
+  Spring transaction commit or roll back with it (§1.1.1).
 - Shard-owned queues: an `IllegalArgumentException` or another permanent error is dead-lettered on its first
   delivery, as on `PostgresqlDurableQueues`, instead of being retried until the policy runs out (§1.1.2).
 - Durable queues: the Micrometer queue-size gauges are read when the meter registry reads them, at most once a second
@@ -80,24 +81,38 @@ None so far.
 
 ### 1.1 ⚠️ Silent behaviour changes
 
-#### 1.1.1 A shard-owned `purgeQueue` inside a unit of work commits or rolls back with it (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
+#### 1.1.1 Shard-owned `deleteMessage`, `acknowledgeMessageAsHandled` and `purgeQueue` commit or roll back with the caller's transaction (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
 
-`ShardOwnedDurableQueues.purgeQueue` used to delete the queue's messages on a connection of its own, committed at once,
-even when called inside a `UnitOfWork`. Now, inside a unit of work that carries a JDBC connection (a
-`HandleAwareUnitOfWork`, such as the JDBI and Spring-aware factories' units of work), it deletes them on that unit of
-work's connection, so the purge commits with the caller's work, or is undone when that work rolls back - as
-`PostgresqlDurableQueues.purgeQueue` and the shard-owned enqueue already do. Outside a unit of work nothing changes: the
-purge commits on its own connection. The shard-owned admin API (`ShardOwnedQueuesApi.purgeQueue`) is unaffected. The
-engine SPI gains `MessageQueue.purge(Connection)` (`PostgresqlMessageQueue` implements it; the default throws
-`UnsupportedOperationException`).
+`ShardOwnedDurableQueues` used to remove messages on a connection of its own, committed at once, even when called
+inside a `UnitOfWork` or a Spring transaction. That applied to `deleteMessage`, to `acknowledgeMessageAsHandled` (which
+on this engine deletes the message by id) and to `purgeQueue`. Now each joins a unit of work or plain Spring
+transaction (`@Transactional`, `TransactionTemplate`) in progress, the way the shard-owned enqueue already does. The
+removal runs on that unit of work's connection (a `HandleAwareUnitOfWork`, such as the JDBI and Spring-aware
+factories' units of work), so it commits with the caller's work, or is undone when that work rolls back - as on
+`PostgresqlDurableQueues`.
 
-**What changes for you:** a purge you call inside a unit of work - `Inbox.deleteAllMessages()`,
-`Outbox.deleteAllMessages()`, a classic processor reset that purges its queue, your own code - is no longer kept if
-that unit of work then rolls back, and its rows stay locked until the unit of work ends. This is what made
+Outside any transaction the end state does not change: a unit of work is started for the removal and committed. A
+`ShardOwnedDurableQueues` built without a `UnitOfWorkFactory`, or with one whose unit of work carries no JDBC
+connection, still commits each removal on its own connection. Unlike `PostgresqlDurableQueues.deleteMessage`, which
+throws when no unit of work is active, the shard-owned delete never requires one. Acknowledgements a consumer makes
+while delivering are unaffected; they are flushed on the owning consumer's connection, as before. The shard-owned admin
+API (`ShardOwnedQueuesApi.deleteMessage`, `purgeQueue`) is unaffected. The engine SPI gains
+`MessageQueue.deleteMessage(Connection, MessageId)` and `MessageQueue.purge(Connection)` (`PostgresqlMessageQueue`
+implements both; the defaults throw `UnsupportedOperationException`).
+
+**How to observe it:** in `unitOfWorkFactory.usingUnitOfWork(uow -> { durableQueues.deleteMessage(id); throw new
+RuntimeException(); })`, before this change `durableQueues.getQueuedMessage(id)` returned empty afterwards and the
+message was never delivered; now it still returns the message, and the message is delivered.
+
+**What changes for you:** a removal you make inside a unit of work or Spring transaction - `deleteMessage`,
+`acknowledgeMessageAsHandled`, `Inbox.deleteAllMessages()`, `Outbox.deleteAllMessages()`, a classic processor reset
+that purges its queue, your own code - is no longer kept if that work then rolls back. The removed rows stay locked
+until the transaction ends, so a consumer acknowledging the same message waits for it. This is what made
 `EventLogPartitionedViewProcessor.rebuild()` atomic (§2.5).
 
-**What to do:** nothing, unless you relied on a purge inside a unit of work surviving that unit of work's rollback;
-then call it outside the unit of work.
+**What to do:** nothing, unless you relied on such a removal surviving a rollback; then make it outside the
+transaction. If you deleted messages in a separate transaction to work around this, you can now delete them in the
+transaction that decides to.
 
 #### 1.1.2 Shard-owned queues dead-letter permanent errors on the first delivery, as `PostgresqlDurableQueues` does (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
 
@@ -845,6 +860,8 @@ deprecated (§3); move to `ClosingBooksDeciderCommandHandler`.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-12** — the postgresql-queue-shard-owned reference says that a shard-owned `deleteMessage`,
+  `acknowledgeMessageAsHandled` and `purgeQueue` join the caller's transaction (§1.1.1).
 - **0.61.1-11** — the eventsourced-aggregates and Kotlin event-sourcing references document closing the books for
   `EventStreamDecider`s and Kotlin deciders (§2.19).
 - **0.61.1-10** — the event-log reference and trap `ESS-152`: a view fed by several aggregate types can lose writes

@@ -349,6 +349,21 @@ public interface MessageQueue extends Lifecycle, AutoCloseable {
     boolean deleteMessage(MessageId messageId) throws SQLException;
 
     /**
+     * As {@link #deleteMessage(MessageId)}, but on the caller's connection: the delete commits or rolls back with the
+     * caller's transaction, which is neither committed nor rolled back here.
+     * <p>
+     * The deleted row stays locked until the caller's transaction ends. An owner acknowledging the same message in that
+     * time waits for it, so keep such a transaction short.
+     *
+     * @param connection the caller's connection, in a transaction
+     * @return false if it was already gone, or is not visible to the caller's transaction
+     * @throws UnsupportedOperationException (the default) for an implementation that cannot delete on a given connection
+     */
+    default boolean deleteMessage(Connection connection, MessageId messageId) throws SQLException {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " cannot delete on the caller's connection");
+    }
+
+    /**
      * Make a message deliverable again after {@code delay}, resetting its attempt count.
      * <p>
      * For an operator releasing a message stuck behind a long backoff. Same race as
