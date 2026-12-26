@@ -4,6 +4,8 @@ Phase 11 of `docs/plans/durable-workflows-implementation-plan.md` (the performan
 durable workflows engine, beside a hand-written reactor-plus-queue baseline doing the same steps. `_`-prefixed, outside
 slice enumeration like `_demo_harness/`. Every bean carries `@WorkflowGate`: built only with `trading-demo.engine=event-log`
 and `essentials.workflows.enabled=true`, i.e. profiles `event-log,workflows` (`application-workflows.yml`).
+Same profiles also hand the **real** order flow to `OrderExecution` (`orders/external_systems/exchange`, own docs in
+`orders/CLAUDE.md`), a slice-owned workflow, not part of the gate: its activities call the real exchange and ledger.
 Console page *Workflows* (`/essentials/admin`, operator) from the `-durable-workflows-admin(-ui)` starters: inert
 without those profiles (API conditional on `EventLogDurableWorkflows` bean). `OrderWorkflowsIT` asserts API + nav entry.
 
@@ -41,6 +43,26 @@ orders start on version 1, so there is always something to upgrade:
 `OrderLifecycleUpgradeIT` runs the same sequence through `DurableWorkflows` (check, shadow preview, nothing written,
 `upgradeAll` agrees with the check, the upgraded orders settle or expire on v2).
 
+## Try the failure actions
+
+`OrderExecution` (one per real order, `orders/CLAUDE.md`) is the workflow whose steps meet the simulators' faults; E2
+only runs stub steps. Run `EXTRA_PROFILES=event-log,workflows ./run-faults.sh <fault>` (its instance on port 8080), then
+open *Workflows*, Type `OrderExecution`. What each fault is expected to show (reasoned from the retry schedules, not yet
+measured in a fault run). The `submit` rows are about `LIMIT` orders: a `MARKET` order gets only the short budget
+(250 ms doubling, 4 attempts, about 1.75 s; `market-submit-*`) and is rejected `EXCHANGE_UNAVAILABLE` long before you
+can press anything, so to try *Retry step now* place a limit order while the exchange is down:
+
+| Fault | What the instances show | Action to try |
+|---|---|---|
+| F-4 (`docker restart` of the exchange) | step `submit` (or `cancel`) with attempts > 1, the last error (`ExchangeUnavailableException`) and the next attempt's time; status `RUNNING` | *Retry step now* on a `LIMIT` order's instance once the exchange is back: the next attempt runs at once instead of after its back-off (2 s doubling to 30 s) |
+| F-4 `--fault-duration=PT30S` | as above, longer; an attempt blocked inside the exchange call is in flight | *Retry step now*; an in-flight attempt is what *Upgrade all* reports as busy - `OrderExecution` has one version, so try that on `OrderLifecycle` (see "Try an upgrade") |
+| F-4 longer than the submit budget (~2 min for a `LIMIT` order, ~1.75 s for a `MARKET` order, `trading-demo.orders.execution-workflow.*`) | step `reject-unreachable`, order `REJECTED` `EXCHANGE_UNAVAILABLE`, hold released, instance `COMPLETED` | none: the rejection is the designed outcome |
+| F-4 when the restarted exchange comes back with its market closed (the simulator resumes its clock at its last stored event, which can be before the session's open - `_demo_harness/CLAUDE.md`) | a `LIMIT` order's retried `submit` completes, but the exchange rejects the order `MARKET_CLOSED`: order `REJECTED`, hold released, instance `COMPLETED`. The workflow does not hold the order for the next session | none: the rejection is the designed outcome (the customer places it again when the market is open) |
+| F-4 `--fault-duration=PT10M` with cancels pending | step `cancel` runs out of the default schedule (10 attempts, ~8.5 min) and is given up (`ActivityFailed` in the timeline), the instance keeps waiting; the order stays open at the exchange until it fills or expires there, and its close releases the hold | *Cancel…* again does nothing more (one cancel step per instance); the customer's cancel is the same |
+| none of the faults | `FAILED` comes from a booking or the release running out of retries (default schedule, ~8.5 min of ledger failures), or a submission failing with anything but `ExchangeUnavailableException`; nothing is released behind it | none resumes a `FAILED` instance (*Resume* is for `DIVERGED`); its order is an operator case |
+| F-3 (`kill -9` of the instance) | an attempt that was running when the process died is retried once its lease (1 min) runs out | *Retry step now* to skip the wait |
+| F-1, F-2 (damaged, duplicated, late webhooks) | instances wait longer in `WAITING_SIGNAL`: fills and closes reach the workflow only after the reports inbox recorded them; a duplicated fill is booked once | none; *Cancel…* on a resting order's instance asks the exchange to cancel it (as the customer's cancel does), the instance shows `CANCELLING` until the order closes and its hold is released |
+
 ## Gotchas
 
 - **The gate measures version 1's step names**: `GateMeasurements` accepts `submit-to-exchange` beside `submit`, but
@@ -56,7 +78,12 @@ orders start on version 1, so there is always something to upgrade:
   order's inbox key. `OrderWorkflowFeed` dates `closesAt`/`settlesAt` from the persisted event's timestamp (read back by
   the forwarded event id), never `Instant.now()`; `GateModes.order(..., Duration, Duration)` is for one-shot starts only.
 - **Pool:** the default Hikari pool (10) is exhausted with the engine and the baseline beside the demo's processors
-  (`OrderWorkflowsIT` sets 40); the `compose` profile's 60 is enough.
+  (`OrderWorkflowsIT` sets 40); the `compose` profile's 60 is enough. `wf:OrderExecution` runs **16** handlers
+  (`essentials.workflows.types.OrderExecution.parallel-consumers` in `application-workflows.yml`; every other type, E2's
+  `OrderLifecycle` included, keeps the default 4): at 4 the queue handled ~450 claims/s against ~500/s scheduled, and a
+  step waited p50 ~0.8-1 s before it ran (investigation 2026-12-25). Each handler holds a connection only while it
+  handles a message. The 12 extra fit the budget because under this profile the router's and the ledger's 16 + 16
+  inbox consumers are not built (`trading-demo.orders.execution=workflow`); the ITs keep their 40.
 - Business clock compresses only the input dates; the engine's timers run on the real clock, so lateness is real time.
 - Tests: `OrderWorkflowsIT` (smoke, `-Ddemo.its`); `OrderLifecycleUpgradeIT` (the upgrade, `-Ddemo.its`); `WorkflowPerformanceGateIT` = the gate (`-Ddemo.its -Dbenchmark.run=true`,
   skipped by `-Dloadtest.skip=true`; sizes `-Dworkflows.gate.burst|rounds|waiting|probes`; numbers in `GATE` log lines).

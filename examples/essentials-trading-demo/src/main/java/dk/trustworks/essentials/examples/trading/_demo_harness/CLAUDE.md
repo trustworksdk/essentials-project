@@ -379,6 +379,13 @@ every check passed; the full report goes to `target/load-driver/load-<run>.json`
   state on that burst's 44 s recovery while the fault check passed). With no bucket outside and every burst excluded
   nothing was judged, and the check fails (`judgedBy` says so). The report's `steadyState` also gives each burst's
   recovery, excluded ones included: seconds from its end to the first bucket back under 10 s.
+  A burst is judged only by the booked buckets inside its own session - from its end to the session's close, which
+  the driver records when it sees the session close (`LoadDriver.burstRecovery`). A burst whose session closed with no
+  booked bucket over 10 s after its end counts as recovered and is listed under `recoveredBySessionClose`. Before,
+  the search ran past the close: when the session's last bucket had no booking (the orders of its last second missed
+  the close, as under the `OrderExecution` workflow's ~1 s placed → submitted lag), the next booked bucket was the next
+  session's, and an F-4 workflow run of 2026-12-25 reported a 249 s recovery across a weekend. A burst whose close the
+  driver never saw (the run ended first) is judged open-ended, as before. Tests: `LoadDriverSteadyStateTest`.
 - **Design §5's stores** are sampled at the start, every `store-sample-every-days` closes (default 10; 0 = start and end
   only) and at the end, off the pacing loop; the report's `storeSizes` holds the series and the log ranks the top 15
   tables by growth per business day. "Grows without bound" is judged from the series, not a pass check.
@@ -443,8 +450,22 @@ every check passed; the full report goes to `target/load-driver/load-<run>.json`
   `fault window open (F-4 <target>)`, on which `run-faults.sh` restarts that simulator's container - `docker restart`,
   or with `--fault-duration=PT<n>S` `docker stop`, n seconds, `docker start`. The driver times the outage from the
   simulator's `/health`. Its checks: the simulator went down, came back, booked p99 under 10 s from 30 s to 2 minutes
-  after, and for the exchange every instrument quoted again within 30 s. A plain restart lasts as long as the
-  container's shutdown: the exchange ignores SIGTERM (Docker's 10 s stop timeout), the gateway stops in 0.2 s.
+  after, and for the exchange every instrument quoted again within 30 s of the later of the exchange answering and its
+  market's next open. A plain restart lasts as long as the container's shutdown: the exchange ignores SIGTERM
+  (Docker's 10 s stop timeout), the gateway stops in 0.2 s.
+- **The restarted exchange simulator can come back at an earlier simulated time, with its market closed.** It saves
+  its virtual clock (sqlite table `virtual_clock`) only on reset, recover and a clock change, and on start resumes
+  from its last stored event. The fault opens at the session's open; when no order reached the exchange in the
+  fraction of a second before the stop (the `OrderExecution` workflow submits about 1 s after placement, the router
+  within milliseconds), its last event was the previous evening's settlement, and the 2026-12-25 workflow run came
+  back at Sunday 19:00 New York instead of Monday 09:30: market closed for about 36 real seconds at 1440x, no fresh
+  quote, retried limit orders rejected `MARKET_CLOSED`. For F-4 on the exchange the driver therefore reads
+  `GET /api/clock` at every health poll before the stop and once after the restart, logs a rewind
+  (`the exchange's clock REWOUND: ...`), and measures the quote check from the later of the exchange answering and its
+  market's next open (`LoadDriver.quotesDueFrom`, `nextTradingOpen`; tests `LoadDriverQuotesDueTest`). The report's
+  `faults.evidence` carries `clockBeforeStop`, `clockAfterRestart`, `clockRewound`, `clockRewoundSimulatedSeconds`,
+  `marketOpenAtRestart`, `nextMarketOpen`, `quotesDueFrom` and `quotesBackSecondsAfterDue`. A simulator issue for the
+  clock is drafted, not filed.
 - **`./run-faults.sh <none|F-1|F-2|F-3|F-4|F-5> [driver arguments]`** runs one fault on a database (`trading_faults`) and
   simulators of its own: recreates the exchange and gateway containers with their two volumes only (never `down -v`),
   recreates the database and its CDC slot, starts one instance with plain `java` from `target/classes` (C2, not

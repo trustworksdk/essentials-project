@@ -31,10 +31,16 @@
 #      10 s later, appending to the same log. For F-4 it restarts the simulator when the driver prints its `fault window open` line: `docker restart`, or with
 #      --fault-duration=PT<n>S `docker stop`, n seconds, `docker start`. A plain restart is as long as the container's
 #      shutdown: the exchange ignores SIGTERM (10 s, Docker's stop timeout), the gateway stops in a fraction of a second.
+#      The restarted exchange resumes its virtual clock from its last stored event, not from where it stopped (the
+#      simulator saves its clock only on reset, recover and clock changes), so when no order reached it between the
+#      session's open and the stop it comes back at an earlier simulated time, with its market closed, until the
+#      session opens again. The driver reads the clock across the restart and measures the quote check from that open
+#      (_demo_harness/CLAUDE.md).
 #   5. stops the instance. The exit code is the driver's: 0 only if every check passed.
 #
-# EXTRA_PROFILES=event-log,workflows adds those Spring profiles (durable workflows' E2 on every order, phase 11) and,
-# after the driver, waits for the last settlements and logs stuck workflow instances and the workflow queues' dead letters.
+# EXTRA_PROFILES=event-log,workflows adds those Spring profiles (durable workflows' E2 on every order, phase 11, and the
+# real order flow on the OrderExecution workflow, so the fault reaches its steps) and, after the driver, waits for the
+# last settlements and logs stuck workflow instances and the workflow queues' dead letters.
 #
 # Needs PostgreSQL and the simulator images (compose `simulators` profile) and a compiled module
 # (`mvn -pl examples/essentials-trading-demo compile`). Logs and the driver's output land in target/faults/.
@@ -201,9 +207,9 @@ log "key-order warnings: $ordering, on our own keys: $ours"
 if [[ ${EXTRA_PROFILES:-} == *workflows* ]]; then
   log "workflows: waiting ${WORKFLOWS_SETTLE_WAIT:-200} s for the last settlements"
   sleep "${WORKFLOWS_SETTLE_WAIT:-200}"
-  log "workflows: instances by status: $($PSQL -d $DB -c "select status || ' ' || count(*) from wf_instances group by status order by 1" | tr '\n' ';')"
-  log "workflows: stuck (not ended): $($PSQL -d $DB -c "select count(*) from wf_instances where status not in ('COMPLETED', 'FAILED', 'TERMINATED')")"
-  log "workflows: dead letters: $($PSQL -d $DB -c "select r.queue_name || ' ' || count(d.id) from shard_queue_registry r left join shard_queue_dead_letter d on d.queue_id = r.queue_id where r.queue_name in ('wf:OrderLifecycle', 'wfgate-baseline') group by r.queue_name" | tr '\n' ';')"
+  log "workflows: instances by status: $($PSQL -d $DB -c "select type_name || ' ' || status || ' ' || count(*) from wf_instances group by type_name, status order by 1" | tr '\n' ';')"
+  log "workflows: stuck (not ended): $($PSQL -d $DB -c "select count(*) from wf_instances where type_name = 'OrderLifecycle' and status not in ('COMPLETED', 'FAILED', 'TERMINATED')") (OrderLifecycle; an OrderExecution waits as long as its order is open)"
+  log "workflows: dead letters: $($PSQL -d $DB -c "select r.queue_name || ' ' || count(d.id) from shard_queue_registry r left join shard_queue_dead_letter d on d.queue_id = r.queue_id where r.queue_name in ('wf:OrderLifecycle', 'wf:OrderExecution', 'wfgate-baseline') group by r.queue_name" | tr '\n' ';')"
 fi
 log "driver exit $status; report target/load-driver/load-$RUN.json"
 exit "$status"

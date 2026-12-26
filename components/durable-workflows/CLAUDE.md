@@ -70,6 +70,16 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `WorkflowUpgradeIT.a_message_of_a_missing_version_waits_beyond_the_redelivery_cap_and_never_dead_letters`).
 - A rollback-only attempt holds a second pooled connection while it runs (its own unit of work on a virtual thread):
   size test pools for two connections per parallel consumer.
+- A closed step's lease row is **closed, not deleted** (`ActivityLeases.close`, column `closed`): it stays until the
+  instance stops (`deleteInstance`) or a later scheduling of the same step id claims it (the claim reopens it with no
+  checkpoint). A due `ActivityDeadline` reads the row first without a lock (`ActivityLeases.find`,
+  `ActivityAttempts.attemptClosed`): closed, fenced or another attempt's row is acknowledged with no transition. No
+  row at all still goes the locked way and times a current attempt out (G39). Every other lease statement (`renew`,
+  `lock`, `fence`) skips closed rows, so they act as absent; keep it so for any new one. Tests:
+  `ExternalActivityEngineTest`, `ExternalActivityIT` (`a_finished_attempts_deadline_finds_its_row_closed...`,
+  `a_current_attempt_whose_lease_row_is_missing_still_times_out`).
+- `Builder.setParallelConsumers(WorkflowName, int)` overrides the handler count of one type's `wf:<name>` queue;
+  `start()` refuses an override for an unregistered type (`EventLogDurableWorkflowsIT`).
 - External activities run with no unit of work: a heartbeat and the completion each take a connection only for their own
   statement. Lease SQL lives only in `ActivityLeases`. `stop()` waits up to the shutdown grace period (G45); test
   engines use 1 s (`AbstractWorkflowIT`), so a test must release every latch an activity waits on.

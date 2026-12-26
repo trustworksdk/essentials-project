@@ -109,6 +109,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private final Clock                                                  clock;
     private final RedeliveryPolicy                                       redeliveryPolicy;
     private final int                                                    parallelConsumers;
+    private final Map<WorkflowName, Integer>                             parallelConsumersPerType;
     private final int                                                    maxTransitionAttempts;
     private final TransitionLoop                                         loop;
     private final TransitionLimits                                       limits;
@@ -139,6 +140,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         this.clock = requireNonNull(builder.clock, "No clock provided");
         this.redeliveryPolicy = requireNonNull(builder.redeliveryPolicy, "No redeliveryPolicy provided");
         this.parallelConsumers = builder.parallelConsumers;
+        this.parallelConsumersPerType = Map.copyOf(builder.parallelConsumersPerType);
         this.maxTransitionAttempts = builder.maxTransitionAttempts;
         this.executor = new ActivityExecutor(builder.maxConcurrentActivities);
         this.workerId = requireNonNull(builder.workerId, "No workerId provided");
@@ -222,6 +224,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             return;
         }
         checkMissingVersions();
+        checkParallelConsumersPerType();
         executor.start();
         for (var type : registry.types()) {
             if (consumers.containsKey(type.name())) {
@@ -233,7 +236,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                                                .setConsumerName("workflows-" + name)
                                                                                .setQueueName(queueName(name))
                                                                                .setRedeliveryPolicy(redeliveryPolicy)
-                                                                               .setParallelConsumers(parallelConsumers)
+                                                                               .setParallelConsumers(parallelConsumersFor(name))
                                                                                .setQueueMessageHandler(message -> handle(name, message))
                                                                                .build()));
         }
@@ -243,6 +246,24 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         metrics.start();
         started = true;
         log.info("Started durable workflows for {}", consumers.keySet());
+    }
+
+    /**
+     * @return the handlers of {@code wf:<name>}: the type's {@link Builder#setParallelConsumers(WorkflowName, int)}
+     * override, else {@link Builder#setParallelConsumers(int)}
+     */
+    int parallelConsumersFor(WorkflowName name) {
+        return parallelConsumersPerType.getOrDefault(name, parallelConsumers);
+    }
+
+    /** A per-type handler count for a type that is not registered is a typo: refused, so it never silently does nothing */
+    private void checkParallelConsumersPerType() {
+        var registered = registry.types().stream().map(WorkflowType::name).collect(java.util.stream.Collectors.toSet());
+        var unknown = parallelConsumersPerType.keySet().stream().filter(n -> !registered.contains(n)).map(WorkflowName::toString).sorted().toList();
+        if (!unknown.isEmpty()) {
+            throw new IllegalArgumentException("parallelConsumers is set for workflow types that are not registered: " + unknown + "; registered: " +
+                                               registered.stream().map(WorkflowName::toString).sorted().toList());
+        }
     }
 
     /**
@@ -1121,11 +1142,21 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
-     * The deadline check (G39): a current, claimed attempt whose lease and start-to-close timeout have not run out
+     * The deadline check (G39): first, without a lock, the step's lease row ({@link ActivityAttempts#attemptClosed}); a
+     * closed attempt's deadline is acknowledged with no transition. Then a current, claimed attempt whose lease and
+     * start-to-close timeout have not run out
      * gets its deadline message queued again for the new deadline; one that has run out is fenced and recorded as a
      * timeout, which follows the step's retry schedule.
      */
     private void activityDeadline(WorkflowName name, ActivityDeadline queued, long order) {
+        // Cheap check first: most deadlines come due long after their attempt finished. A closed, fenced or taken-over
+        // lease row means there is nothing to time out, so neither the head row nor the history is touched. No row at
+        // all goes the locked way below, unchanged (G39)
+        var queuedKey = new ActivityLeases.Key(name, queued.workflowId(), queued.generation(), queued.stepId());
+        if (ActivityAttempts.attemptClosed(ActivityLeases.find(unitOfWorkFactory.getRequiredUnitOfWork().handle(), queuedKey), queued.attempt())) {
+            log.debug("Ignoring {} of {}: its lease row shows the attempt has closed", queued, name);
+            return;
+        }
         transition(name, queued.workflowId(), false, Optional.of(queued.generation()), tx -> {
             if (tx.ignored) {
                 return null;
@@ -1387,7 +1418,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
-     * Deletes the lease rows the transition made obsolete: a closed step's, or every row of an instance that stopped.
+     * Ends the lease rows the transition made obsolete: a closed step's row is closed (kept for its deadline's cheap
+     * check, {@link ActivityLeases#close}), every row of an instance that stopped is deleted.
      * Only for an instance with a claimed attempt, so a workflow of transactional activities issues no statement.
      */
     private void dropLeases(WorkflowName type, WorkflowId id, Tx tx) {
@@ -1406,7 +1438,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 default -> null;
             };
             if (closed != null && tx.view.started(closed).isPresent()) {
-                ActivityLeases.delete(handle, new ActivityLeases.Key(type, id, tx.generation, closed));
+                ActivityLeases.close(handle, new ActivityLeases.Key(type, id, tx.generation, closed));
             }
         }
     }
@@ -1834,6 +1866,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         private RedeliveryPolicy                                                redeliveryPolicy      = RedeliveryPolicy.exponentialBackoff(Duration.ofMillis(200), Duration.ofMillis(200), 2.0,
                                                                                                                          Duration.ofSeconds(30), 20);
         private int                                                             parallelConsumers     = DEFAULT_PARALLEL_CONSUMERS;
+        private final Map<WorkflowName, Integer>                                parallelConsumersPerType = new HashMap<>();
         private int                                                             maxTransitionAttempts = DEFAULT_MAX_TRANSITION_ATTEMPTS;
         private SchemaOwnership                                                 schemaOwnership       = SchemaOwnership.COMPONENT;
         private DeterminismVerification                                         determinism           = DeterminismVerification.off();
@@ -1892,11 +1925,33 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             return this;
         }
 
+        /**
+         * @param parallelConsumers handlers of each workflow type's queue ({@code wf:<name>}) per engine, 1 or more;
+         *                          {@value #DEFAULT_PARALLEL_CONSUMERS} by default. A type can override it with
+         *                          {@link #setParallelConsumers(WorkflowName, int)}
+         */
         public Builder setParallelConsumers(int parallelConsumers) {
             if (parallelConsumers < 1) {
                 throw new IllegalArgumentException("parallelConsumers must be 1 or higher");
             }
             this.parallelConsumers = parallelConsumers;
+            return this;
+        }
+
+        /**
+         * Overrides {@link #setParallelConsumers(int)} for one workflow type's queue ({@code wf:<name>}), e.g. a type
+         * that runs far more transitions per second than the others. {@link EventLogDurableWorkflows#start()} refuses an override for a type
+         * the registry does not register.
+         *
+         * @param type              the workflow type name (all its versions share the queue)
+         * @param parallelConsumers handlers of that queue per engine, 1 or more
+         */
+        public Builder setParallelConsumers(WorkflowName type, int parallelConsumers) {
+            requireNonNull(type, "No type provided");
+            if (parallelConsumers < 1) {
+                throw new IllegalArgumentException("parallelConsumers of " + type + " must be 1 or higher");
+            }
+            this.parallelConsumersPerType.put(type, parallelConsumers);
             return this;
         }
 

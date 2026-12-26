@@ -51,9 +51,17 @@ public class EssentialsDurableWorkflowsProperties {
     private List<String> definitions = new ArrayList<>();
 
     /**
-     * Parallel consumers of each workflow type's queue ({@code wf:<name>}) per application instance.
+     * Parallel consumers of each workflow type's queue ({@code wf:<name>}) per application instance. A type can
+     * override it with {@code types.<WorkflowName>.parallel-consumers}.
      */
     private int parallelConsumers = 4;
+
+    /**
+     * Settings per workflow type, keyed by the workflow type name (all versions of a type share its queue), e.g.
+     * {@code essentials.workflows.types.OrderExecution.parallel-consumers=16}. A type not listed uses the global
+     * settings; the engine refuses to start with a type listed here that no definition registers.
+     */
+    private Map<String, TypeSettings> types = new LinkedHashMap<>();
 
     /**
      * Attempts of one transition that hits a concurrent append before the queue message is redelivered.
@@ -144,6 +152,14 @@ public class EssentialsDurableWorkflowsProperties {
 
     public void setParallelConsumers(int parallelConsumers) {
         this.parallelConsumers = parallelConsumers;
+    }
+
+    public Map<String, TypeSettings> getTypes() {
+        return types;
+    }
+
+    public void setTypes(Map<String, TypeSettings> types) {
+        this.types = types;
     }
 
     public int getMaxTransitionAttempts() {
@@ -270,6 +286,7 @@ public class EssentialsDurableWorkflowsProperties {
                 "enabled=" + enabled +
                 ", definitions=" + definitions +
                 ", parallelConsumers=" + parallelConsumers +
+                ", types=" + types +
                 ", maxTransitionAttempts=" + maxTransitionAttempts +
                 ", maxConcurrentActivities=" + maxConcurrentActivities +
                 ", backpressureDelay=" + backpressureDelay +
@@ -285,6 +302,30 @@ public class EssentialsDurableWorkflowsProperties {
                 ", instancesGaugeRefreshInterval=" + instancesGaugeRefreshInterval +
                 ", activityTokens=" + activityTokens +
                 '}';
+    }
+
+    /**
+     * {@code essentials.workflows.types.<WorkflowName>.*}: settings of one workflow type that override the global ones.
+     */
+    public static class TypeSettings {
+        /**
+         * Parallel consumers of this type's queue ({@code wf:<name>}) per application instance; the global
+         * {@code parallel-consumers} when not set.
+         */
+        private Integer parallelConsumers;
+
+        public Integer getParallelConsumers() {
+            return parallelConsumers;
+        }
+
+        public void setParallelConsumers(Integer parallelConsumers) {
+            this.parallelConsumers = parallelConsumers;
+        }
+
+        @Override
+        public String toString() {
+            return "TypeSettings{parallelConsumers=" + parallelConsumers + '}';
+        }
     }
 
     public static class InstancesView {

@@ -236,6 +236,110 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         assertThat(leaseRow(id)).isEmpty();
     }
 
+    private Optional<Boolean> leaseClosed(WorkflowId id) {
+        return jdbi.withHandle(h -> h.createQuery("SELECT closed FROM wf_activity_leases WHERE type_name = :type AND workflow_id = :id")
+                                     .bind("type", NAME.toString())
+                                     .bind("id", id.toString())
+                                     .mapTo(Boolean.class)
+                                     .findOne());
+    }
+
+    @Test
+    void a_finished_attempts_deadline_finds_its_row_closed_and_is_acknowledged_without_a_transition() {
+        var workflows = startWorkflows(ExternalFlow.registry());
+        var headLocks = new AtomicInteger();
+        workflows.seams(point -> {
+            if (point == TransitionSeams.Point.HEAD_LOCKED) {
+                headLocks.incrementAndGet();
+            }
+        });
+        // the deadline comes due 300 ms after the claim, after the attempt finished; the instance then waits for a signal
+        var id = start(new Input(newKey("finished"), false, 300, 60_000, 3), (request, ctx) -> WAIT_FOR_SIGNAL);
+        awaitHistory(id, has(ActivityCompleted.class, 1));
+        var historySize = history(NAME, id).size();
+        assertThat(leaseClosed(id)).as("the step closed: its row is closed, not deleted").contains(true);
+        // the deadline message is acknowledged in the same transaction that handles it
+        await().atMost(WAIT).until(() -> queued(NAME) == 0);
+        assertThat(headLocks).as("start, claim and completion lock the head row; the deadline does not").hasValue(3);
+        assertThat(history(NAME, id)).hasSize(historySize);
+        assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.WAITING_SIGNAL);
+
+        workflows.signal(NAME, id, "done");
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        assertThat(leaseRow(id)).as("the closed row goes when the instance stops").isEmpty();
+        assertThat(deadLetters(NAME)).isZero();
+    }
+
+    @Test
+    void a_late_async_result_after_the_step_closed_is_ignored_with_the_row_closed() throws Exception {
+        startWorkflows(ExternalFlow.registry());
+        var begun = new LinkedBlockingQueue<Integer>();
+        var id = startAsync(new Input(newKey("async-closed"), true, 60_000, 60_000, 3), (request, ctx) -> begun.add(ctx.attempt()));
+        assertThat(begun.poll(WAIT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(1);
+        awaitHistory(id, has(ActivityStarted.class, 1));
+        workflows.completeActivity(new ActivityToken(NAME, id, 0, STEP, 1), WAIT_FOR_SIGNAL);
+        assertThat(leaseClosed(id)).contains(true);
+
+        var size = history(NAME, id).size();
+        workflows.completeActivity(new ActivityToken(NAME, id, 0, STEP, 1), "again");
+        assertThat(history(NAME, id)).hasSize(size + 1).last().isInstanceOf(FactIgnored.class);
+        workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 1), Failure.of(new IllegalStateException("late")));
+        assertThat(history(NAME, id)).hasSize(size + 2).last().isInstanceOf(FactIgnored.class);
+        assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.WAITING_SIGNAL);
+        assertThat(leaseClosed(id)).contains(true);
+    }
+
+    @Test
+    void a_current_attempt_whose_lease_row_is_missing_still_times_out() throws Exception {
+        startWorkflows(ExternalFlow.registry());
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var id = start(new Input(newKey("missing-row"), false, 1_000, 60_000, 3), (request, ctx) -> {
+            if (ctx.attempt() == 1) {
+                running.countDown();
+                awaitLatch(release);
+                return "late";
+            }
+            return "attempt " + ctx.attempt();
+        });
+        awaitLatch(running);
+        awaitHistory(id, has(ActivityStarted.class, 1));
+        // G39: a current attempt with no row at all goes the locked way and times out
+        jdbi.useHandle(h -> h.createUpdate("DELETE FROM wf_activity_leases WHERE type_name = :type AND workflow_id = :id")
+                             .bind("type", NAME.toString()).bind("id", id.toString()).execute());
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        release.countDown();
+        assertThat(HistoryView.of(history(NAME, id)).result()).contains("attempt 2");
+        assertThat(attemptFailures(id)).singleElement().satisfies(f -> {
+            assertThat(f.attempt()).isEqualTo(1);
+            assertThat(f.failure().timedOut()).isTrue();
+        });
+        assertThat(deadLetters(NAME)).isZero();
+    }
+
+    @Test
+    void a_live_attempt_past_its_lease_still_times_out_and_the_next_attempt_runs() {
+        startWorkflows(ExternalFlow.registry());
+        var release = new CountDownLatch(1);
+        var id = start(new Input(newKey("live"), false, 300, 60_000, 3), (request, ctx) -> {
+            if (ctx.attempt() == 1) {
+                // runs on with no heartbeat until attempt 2 has been claimed
+                awaitLatch(release);
+                return "late";
+            }
+            release.countDown();
+            return "attempt " + ctx.attempt();
+        });
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        assertThat(HistoryView.of(history(NAME, id)).result()).contains("attempt 2");
+        assertThat(attemptFailures(id)).singleElement().satisfies(f -> {
+            assertThat(f.attempt()).isEqualTo(1);
+            assertThat(f.failure().timedOut()).isTrue();
+            assertThat(f.failure().message()).contains("lease ran out");
+        });
+        assertThat(deadLetters(NAME)).isZero();
+    }
+
     @Test
     void a_worker_killed_after_its_claim_times_out_and_the_next_attempt_runs() {
         var workflows = startWorkflows(ExternalFlow.registry());

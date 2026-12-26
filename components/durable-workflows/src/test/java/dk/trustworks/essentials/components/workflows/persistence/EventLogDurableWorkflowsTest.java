@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.Set;
 
-import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.*;
 
 class EventLogDurableWorkflowsTest {
     @Test
@@ -35,6 +35,15 @@ class EventLogDurableWorkflowsTest {
     }
 
     @Test
+    void a_per_type_parallel_consumers_override_is_validated_and_kept_beside_the_default() {
+        var builder = EventLogDurableWorkflows.builder().setParallelConsumers(6);
+        assertThatThrownBy(() -> builder.setParallelConsumers(WorkflowName.of("Busy"), 0)).isInstanceOf(IllegalArgumentException.class)
+                                                                                        .hasMessageContaining("Busy");
+        assertThatThrownBy(() -> builder.setParallelConsumers(null, 2)).hasMessageContaining("No type provided");
+        assertThat(builder.setParallelConsumers(WorkflowName.of("Busy"), 16)).isSameAs(builder);
+    }
+
+    @Test
     void names_follow_the_workflow_type() {
         assertThat(EventLogDurableWorkflows.queueName(WorkflowName.of("OrderLifecycle")).toString()).isEqualTo("wf:OrderLifecycle");
         assertThat(EventLogHistoryStore.aggregateType(WorkflowName.of("OrderLifecycle")).toString()).isEqualTo("wf_OrderLifecycle");
@@ -43,7 +52,7 @@ class EventLogDurableWorkflowsTest {
     @Test
     void the_schema_contributor_creates_the_heads_leases_and_instances_tables_safely() {
         var changes = new DurableWorkflowsSchemaContributor().contribute(dk.trustworks.essentials.components.foundation.schema.SchemaContext.empty());
-        assertThat(changes).hasSize(6);
+        assertThat(changes).hasSize(7);
         assertThat(changes.get(0).objectName()).isEqualTo("wf_instance_heads");
         assertThat(changes.get(0).statements()).allSatisfy(s -> assertThat(s).contains("IF NOT EXISTS").contains("PRIMARY KEY (type_name, workflow_id)"));
         assertThat(changes.get(1).objectName()).isEqualTo("wf_activity_leases");
@@ -58,6 +67,8 @@ class EventLogDurableWorkflowsTest {
         assertThat(changes.get(3).statements()).allSatisfy(s -> assertThat(s).contains("IF NOT EXISTS")
                                                                              .contains("PRIMARY KEY (type_name, workflow_id, generation)")
                                                                              .contains("state        JSONB NOT NULL"));
+        assertThat(changes.get(6).objectName()).isEqualTo("wf_activity_leases");
+        assertThat(changes.get(6).statements()).allSatisfy(s -> assertThat(s).contains("ADD COLUMN IF NOT EXISTS closed BOOLEAN NOT NULL DEFAULT FALSE"));
         assertThat(changes.subList(4, 6)).allSatisfy(change -> assertThat(change.statements()).allSatisfy(s -> assertThat(s).contains("CREATE INDEX IF NOT EXISTS")
                                                                                                                          .doesNotContain("business_key")));
     }

@@ -38,6 +38,8 @@ import static dk.trustworks.essentials.components.workflows.Effects.*;
 public final class ExternalFlow implements WorkflowDefinition<ExternalFlow.Input, ExternalFlow.Input> {
     public static final WorkflowName NAME = WorkflowName.of("ExternalFlow");
     public static final StepId       STEP = StepId.of("x");
+    /** A step result that keeps the instance running after the step closed, until a signal completes it */
+    public static final String       WAIT_FOR_SIGNAL = "wait-for-signal";
 
     public record Input(String key, boolean async, long leaseMillis, long startToCloseMillis, int maxAttempts) {
     }
@@ -83,7 +85,9 @@ public final class ExternalFlow implements WorkflowDefinition<ExternalFlow.Input
     public List<Effect> decide(Input input, Fact fact, Instant at) {
         return switch (fact) {
             case Started _ -> List.of(schedule(STEP.toString(), input.async() ? new RunAsync(input.key()) : new Run(input.key()), options(input)));
+            case ActivityCompleted(var step, var result) when WAIT_FOR_SIGNAL.equals(result) -> List.of();
             case ActivityCompleted(var step, var result) -> List.of(complete(result));
+            case SignalReceived(var signal) -> List.of(complete(signal));
             case ActivityFailed(var step, var failure) -> List.of(fail("step " + step + " failed: " + failure.message()));
             default -> List.of();
         };

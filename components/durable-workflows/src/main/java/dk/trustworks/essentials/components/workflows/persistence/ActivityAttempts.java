@@ -97,6 +97,20 @@ final class ActivityAttempts {
     }
 
     /**
+     * The cheap check of a due {@code ActivityDeadline}, from the step's lease row read without a lock. The transition
+     * that closes the step closes the row; a later attempt's claim takes the row over; a failed attempt's row is fenced
+     * together with its recorded failure. So a closed row, a row of another attempt or a fenced row each mean the
+     * attempt has closed, and its deadline has nothing to do. No row at all, or a row of {@code attempt} with a lease,
+     * goes on to the full, locked deadline check (G39), which still decides a completion racing the deadline and still
+     * times out a current attempt whose row is missing.
+     *
+     * @return true when the deadline of {@code attempt} can be acknowledged without a transition
+     */
+    static boolean attemptClosed(Optional<ActivityLeases.Lease> lease, int attempt) {
+        return lease.isPresent() && (lease.get().closed() || lease.get().attempt() != attempt || lease.get().leaseUntil() == null);
+    }
+
+    /**
      * Fencing by attempt (decision G37) for an open step of a running instance.
      *
      * @return why a result of {@code attempt} is ignored: it is not the current attempt, or the current attempt has not

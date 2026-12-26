@@ -38,9 +38,11 @@ final class ActivityLeases {
     }
 
     /**
-     * @param leaseUntil null when the attempt is fenced (timed out or failed)
+     * @param leaseUntil null when the attempt is fenced (timed out or failed) or the row is closed
+     * @param closed     the step closed with this attempt: kept only so that the attempt's deadline is acknowledged
+     *                   cheaply; no reader but {@link #find} sees a closed row
      */
-    record Lease(int attempt, Instant leaseUntil) {
+    record Lease(int attempt, Instant leaseUntil, boolean closed) {
     }
 
     private static final String WHERE_KEY = " WHERE type_name = :type AND workflow_id = :id AND generation = :generation AND step_id = :step";
@@ -49,7 +51,9 @@ final class ActivityLeases {
     }
 
     /**
-     * Claims the step for {@code attempt}: inserts the row, or takes over an existing one and keeps its checkpoint.
+     * Claims the step for {@code attempt}: inserts the row, or takes over an existing one and keeps its checkpoint. A
+     * closed row (a former scheduling of the same step id) is taken over as if it were absent: open again, with no
+     * checkpoint.
      *
      * @return the step's checkpoint as JSON; empty when no attempt stored one
      */
@@ -57,7 +61,9 @@ final class ActivityLeases {
         return handle.createQuery("INSERT INTO " + ACTIVITY_LEASES_TABLE + " (type_name, workflow_id, generation, step_id, attempt, worker, lease_until)" +
                                           " VALUES (:type, :id, :generation, :step, :attempt, :worker, :leaseUntil)" +
                                           " ON CONFLICT (type_name, workflow_id, generation, step_id) DO UPDATE" +
-                                          " SET attempt = EXCLUDED.attempt, worker = EXCLUDED.worker, lease_until = EXCLUDED.lease_until" +
+                                          " SET attempt = EXCLUDED.attempt, worker = EXCLUDED.worker, lease_until = EXCLUDED.lease_until," +
+                                          " checkpoint = CASE WHEN " + ACTIVITY_LEASES_TABLE + ".closed THEN NULL ELSE " + ACTIVITY_LEASES_TABLE + ".checkpoint END," +
+                                          " closed = FALSE" +
                                           " RETURNING checkpoint::text")
                      .bind("type", key.type().toString())
                      .bind("id", key.workflowId().toString())
@@ -79,7 +85,7 @@ final class ActivityLeases {
     static boolean renew(Handle handle, Key key, int attempt, Instant leaseUntil, String checkpointJson) {
         return bindKey(handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE +
                                                    " SET lease_until = GREATEST(lease_until, :leaseUntil), checkpoint = COALESCE(CAST(:checkpoint AS JSONB), checkpoint)" +
-                                                   WHERE_KEY + " AND attempt = :attempt AND lease_until IS NOT NULL"), key)
+                                                   WHERE_KEY + " AND attempt = :attempt AND lease_until IS NOT NULL AND NOT closed"), key)
                        .bind("attempt", attempt)
                        .bind("leaseUntil", Timestamp.from(leaseUntil))
                        .bind("checkpoint", checkpointJson)
@@ -87,13 +93,27 @@ final class ActivityLeases {
     }
 
     /**
-     * Locks the step's row for a deadline check.
+     * Reads the step's row without locking it, closed or not: the cheap check of a due {@code ActivityDeadline}, before
+     * its transition locks the head row and loads the history.
      */
-    static Optional<Lease> lock(Handle handle, Key key) {
-        return bindKey(handle.createQuery("SELECT attempt, lease_until FROM " + ACTIVITY_LEASES_TABLE + WHERE_KEY + " FOR UPDATE"), key)
+    static Optional<Lease> find(Handle handle, Key key) {
+        return bindKey(handle.createQuery("SELECT attempt, lease_until, closed FROM " + ACTIVITY_LEASES_TABLE + WHERE_KEY), key)
                        .map((rs, ctx) -> {
                            var leaseUntil = rs.getTimestamp("lease_until");
-                           return new Lease(rs.getInt("attempt"), leaseUntil == null ? null : leaseUntil.toInstant());
+                           return new Lease(rs.getInt("attempt"), leaseUntil == null ? null : leaseUntil.toInstant(), rs.getBoolean("closed"));
+                       })
+                       .findOne();
+    }
+
+    /**
+     * Locks the step's row for a deadline check. A closed row is not returned: to this check it is as absent as the
+     * deleted row it replaces.
+     */
+    static Optional<Lease> lock(Handle handle, Key key) {
+        return bindKey(handle.createQuery("SELECT attempt, lease_until FROM " + ACTIVITY_LEASES_TABLE + WHERE_KEY + " AND NOT closed FOR UPDATE"), key)
+                       .map((rs, ctx) -> {
+                           var leaseUntil = rs.getTimestamp("lease_until");
+                           return new Lease(rs.getInt("attempt"), leaseUntil == null ? null : leaseUntil.toInstant(), false);
                        })
                        .findOne();
     }
@@ -103,14 +123,24 @@ final class ActivityLeases {
      */
     static void fence(Handle handle, Key key, int attempt, String checkpointJson) {
         bindKey(handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE + " SET lease_until = NULL, checkpoint = COALESCE(CAST(:checkpoint AS JSONB), checkpoint)" +
-                                            WHERE_KEY + " AND attempt = :attempt"), key)
+                                            WHERE_KEY + " AND attempt = :attempt AND NOT closed"), key)
                 .bind("attempt", attempt)
                 .bind("checkpoint", checkpointJson)
                 .execute();
     }
 
     /**
-     * Deletes the row of a step that has closed.
+     * Closes the row of a step that has closed, in the transition that closes it, instead of deleting it: the attempt's
+     * {@code ActivityDeadline} still comes due and then finds the row closed, which {@link #find} reads without the head
+     * lock or the history. The row goes when the instance stops ({@link #deleteInstance}) or a later scheduling of the
+     * same step id claims it ({@link #claim}).
+     */
+    static void close(Handle handle, Key key) {
+        bindKey(handle.createUpdate("UPDATE " + ACTIVITY_LEASES_TABLE + " SET closed = TRUE, lease_until = NULL, checkpoint = NULL" + WHERE_KEY), key).execute();
+    }
+
+    /**
+     * Deletes the row of a step an upgrade dropped.
      */
     static void delete(Handle handle, Key key) {
         bindKey(handle.createUpdate("DELETE FROM " + ACTIVITY_LEASES_TABLE + WHERE_KEY), key).execute();

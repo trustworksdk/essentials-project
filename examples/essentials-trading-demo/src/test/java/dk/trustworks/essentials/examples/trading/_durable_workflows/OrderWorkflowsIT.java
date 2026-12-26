@@ -106,14 +106,14 @@ class OrderWorkflowsIT {
         assertThat(result.state()).as("%s", result).isEqualTo("COMPLETED");
 
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
-            assertThat(count("SELECT count(*) FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%'")).isEqualTo(result.placed());
-            assertThat(count("SELECT count(*) FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' AND status <> 'COMPLETED'")).isZero();
+            assertThat(count("SELECT count(*) FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' AND type_name = 'OrderLifecycle'")).isEqualTo(result.placed());
+            assertThat(count("SELECT count(*) FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' AND type_name = 'OrderLifecycle' AND status <> 'COMPLETED'")).isZero();
         });
         assertThat(count("SELECT count(*) FROM wf_instances WHERE status = 'FAILED'")).isZero();
 
         // A resting order keeps filling after its process settled on the compressed clock: that fill is dropped, not
         // refused (a refusal dead-letters the feed's message and blocks the order's key)
-        var ended = jdbc.queryForObject("SELECT workflow_id FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' LIMIT 1", String.class);
+        var ended = jdbc.queryForObject("SELECT workflow_id FROM wf_instances WHERE workflow_id NOT LIKE 'GATE-%' AND type_name = 'OrderLifecycle' LIMIT 1", String.class);
         modes.side(StepJournal.Mode.E2).fill(ended, new TradingMessages.Fill("late-fill", 1, new BigDecimal("100.00")));
 
         // The console's Workflows page and the admin API behind it list the instances

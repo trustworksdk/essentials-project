@@ -56,6 +56,41 @@ class EventLogDurableWorkflowsIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void a_per_type_parallel_consumers_override_reaches_that_types_queue_and_an_unregistered_type_is_refused() {
+        var consumed = new java.util.concurrent.ConcurrentHashMap<String, Integer>();
+        var real = durableQueues;
+        var recording = (dk.trustworks.essentials.components.foundation.messaging.queue.DurableQueues) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[]{dk.trustworks.essentials.components.foundation.messaging.queue.DurableQueues.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("consumeFromQueue") && args.length == 1 &&
+                        args[0] instanceof dk.trustworks.essentials.components.foundation.messaging.queue.operations.ConsumeFromQueue operation) {
+                        consumed.put(operation.queueName.toString(), operation.getParallelConsumers());
+                    }
+                    try {
+                        return method.invoke(real, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        var registry = TestFlow.registry().register(new ExternalFlow()).registerActivity(new ExternalFlow.ExternalActivity());
+        var workflows = startWorkflows(registry, b -> b.setDurableQueues(recording).setParallelConsumers(3).setParallelConsumers(ExternalFlow.NAME, 7));
+        assertThat(consumed).containsEntry(EventLogDurableWorkflows.queueName(ExternalFlow.NAME).toString(), 7)
+                            .containsEntry(EventLogDurableWorkflows.queueName(NAME).toString(), 3);
+        assertThat(workflows.parallelConsumersFor(ExternalFlow.NAME)).isEqualTo(7);
+        workflows.stop();
+
+        var refused = EventLogDurableWorkflows.builder()
+                                              .setRegistry(TestFlow.registry())
+                                              .setEventStore(eventStore)
+                                              .setDurableQueues(durableQueues)
+                                              .setParallelConsumers(WorkflowName.of("NotRegistered"), 2)
+                                              .setShutdownGracePeriod(Duration.ofSeconds(1))
+                                              .build();
+        assertThatThrownBy(refused::start).isInstanceOf(IllegalArgumentException.class)
+                                          .hasMessageContaining("NotRegistered")
+                                          .hasMessageContaining(NAME.toString());
+    }
+
+    @Test
     void start_is_idempotent_by_id_and_input() {
         var workflows = startWorkflows(TestFlow.registry());
         var id = newId();

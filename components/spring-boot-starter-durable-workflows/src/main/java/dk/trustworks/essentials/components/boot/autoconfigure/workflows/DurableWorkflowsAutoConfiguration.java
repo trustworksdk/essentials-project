@@ -237,6 +237,11 @@ public class DurableWorkflowsAutoConfiguration {
                                               .setDeterminismVerification(properties.toDeterminismVerification())
                                               .setInstancesView(properties.getInstancesView().isEnabled())
                                               .setInstancesGaugeRefreshInterval(properties.getInstancesGaugeRefreshInterval());
+        properties.getTypes().forEach((typeName, settings) -> {
+            if (settings != null && settings.getParallelConsumers() != null) {
+                builder.setParallelConsumers(WorkflowName.of(typeName.trim()), settings.getParallelConsumers());
+            }
+        });
         if (properties.getWorkerId() != null && !properties.getWorkerId().isBlank()) {
             builder.setWorkerId(properties.getWorkerId());
         }

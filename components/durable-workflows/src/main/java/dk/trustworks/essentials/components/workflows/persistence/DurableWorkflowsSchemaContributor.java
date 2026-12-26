@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.foundation.schema.*;
 
 import java.util.List;
 
+import static dk.trustworks.essentials.components.foundation.postgresql.PostgresqlSchemaStatements.addColumnUnlessPresent;
 import static dk.trustworks.essentials.components.foundation.postgresql.PostgresqlSchemaStatements.createIndexUnlessPresent;
 
 /**
@@ -33,8 +34,9 @@ import static dk.trustworks.essentials.components.foundation.postgresql.Postgres
  *     <li>{@value #ACTIVITY_LEASES_TABLE} (decision G34): one row per claimed step of an external or asynchronous
  *     activity, primary key ({@code type_name}, {@code workflow_id}, {@code generation}, {@code step_id}), holding the
  *     current attempt, its worker, its lease ({@code NULL} once fenced) and the step's latest checkpoint, which
- *     survives the step's attempts. Written by the claim, a heartbeat and a deadline check; deleted when the step
- *     closes or the instance stops.</li>
+ *     survives the step's attempts. Written by the claim, a heartbeat and a deadline check; closed ({@code closed})
+ *     when the step closes, so its attempt's deadline is acknowledged without a transition; deleted when the instance
+ *     stops.</li>
  *     <li>{@value #INSTANCES_TABLE}: the instances view, one row per instance, primary key ({@code type_name},
  *     {@code workflow_id}), written only by {@link WorkflowInstancesView}. Indexed for listing by type, version and
  *     status and by status alone; {@code business_key} is deliberately not indexed (decision P2).</li>
@@ -129,6 +131,14 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
                                                createIndexUnlessPresent(INSTANCES_TABLE,
                                                                         INSTANCES_TABLE + "_status",
                                                                         "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_status ON " + INSTANCES_TABLE + " (status, updated_at)"))
-                                   .describedAs("Durable workflows: lists of every workflow type by status"));
+                                   .describedAs("Durable workflows: lists of every workflow type by status"),
+                       // Its own change, so the table's change keeps its checksum. Only when missing: ADD COLUMN IF NOT EXISTS
+                       // alone locks the table exclusively on every start (PostgresqlSchemaStatements)
+                       SchemaChange.repeatable("activity-leases-closed-column",
+                                               ACTIVITY_LEASES_TABLE,
+                                               addColumnUnlessPresent(ACTIVITY_LEASES_TABLE,
+                                                                      "closed",
+                                                                      "ALTER TABLE " + ACTIVITY_LEASES_TABLE + " ADD COLUMN IF NOT EXISTS closed BOOLEAN NOT NULL DEFAULT FALSE"))
+                                   .describedAs("Durable workflows: a closed step's lease row, kept until the instance stops so its deadline is acknowledged cheaply"));
     }
 }

@@ -43,6 +43,21 @@ class ExternalActivityEngineTest {
     record Progress(int done) {}
 
     @Test
+    void a_deadline_is_cheap_only_for_a_closed_fenced_or_taken_over_lease_row() {
+        // closed with the step
+        assertThat(ActivityAttempts.attemptClosed(Optional.of(new ActivityLeases.Lease(1, null, true)), 1)).isTrue();
+        // the row was taken over by a later attempt's claim
+        assertThat(ActivityAttempts.attemptClosed(Optional.of(new ActivityLeases.Lease(2, AT, false)), 1)).isTrue();
+        // fenced together with the attempt's recorded failure
+        assertThat(ActivityAttempts.attemptClosed(Optional.of(new ActivityLeases.Lease(1, null, false)), 1)).isTrue();
+        // no row: the full, locked check decides, and times out a current attempt (G39)
+        assertThat(ActivityAttempts.attemptClosed(Optional.empty(), 1)).isFalse();
+        // the attempt's own live lease: the full, locked check decides (G39)
+        assertThat(ActivityAttempts.attemptClosed(Optional.of(new ActivityLeases.Lease(1, AT, false)), 1)).isFalse();
+        assertThat(ActivityAttempts.attemptClosed(Optional.of(new ActivityLeases.Lease(1, AT.minusSeconds(60), false)), 1)).as("a lease that ran out is still open").isFalse();
+    }
+
+    @Test
     void a_thrown_failure_is_non_retryable_by_instance() {
         var retry = RetrySchedule.defaults();
         var withBase = new RetrySchedule(Duration.ofSeconds(1), 2.0, Duration.ofMinutes(1), 5, Set.of(Base.class));

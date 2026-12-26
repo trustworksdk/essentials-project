@@ -408,6 +408,7 @@ class DurableWorkflowsAutoConfigurationTest {
     @Test
     void properties_are_bound() {
         runner.withPropertyValues("essentials.workflows.parallel-consumers=7",
+                                  "essentials.workflows.types.GreetingFlow.parallel-consumers=16",
                                   "essentials.workflows.max-concurrent-activities=9",
                                   "essentials.workflows.snapshot-every=0",
                                   "essentials.workflows.max-history-events=500",
@@ -424,6 +425,8 @@ class DurableWorkflowsAutoConfigurationTest {
               .run(ctx -> {
                   var p = ctx.getBean(EssentialsDurableWorkflowsProperties.class);
                   assertThat(p.getParallelConsumers()).isEqualTo(7);
+                  assertThat(p.getTypes()).containsOnlyKeys("GreetingFlow");
+                  assertThat(p.getTypes().get("GreetingFlow").getParallelConsumers()).isEqualTo(16);
                   assertThat(p.getMaxConcurrentActivities()).isEqualTo(9);
                   assertThat(p.getSnapshotEvery()).isZero();
                   assertThat(p.getMaxHistoryEvents()).isEqualTo(500);
@@ -488,6 +491,7 @@ class DurableWorkflowsAutoConfigurationTest {
                                         "essentials.workflows.activity-tokens.keys.k1=" + SECRET,
                                         "essentials.workflows.activity-tokens.accept-unsigned=true",
                                         "essentials.workflows.parallel-consumers=7",
+                                        "essentials.workflows.types.GreetingFlow.parallel-consumers=16",
                                         "essentials.workflows.max-transition-attempts=5",
                                         "essentials.workflows.max-concurrent-activities=9",
                                         "essentials.workflows.backpressure-delay=2s",
@@ -514,6 +518,7 @@ class DurableWorkflowsAutoConfigurationTest {
                     });
         }
         verify(builder).setSchemaOwnership(SchemaMode.VALIDATE.schemaOwnership());
+        verify(builder).setParallelConsumers(WorkflowName.of("GreetingFlow"), 16);
         verify(builder).setMaxTransitionAttempts(5);
         verify(builder).setMaxConcurrentActivities(9);
         verify(builder).setBackpressureDelay(Duration.ofSeconds(2));
@@ -550,6 +555,7 @@ class DurableWorkflowsAutoConfigurationTest {
         assertThat(p.getMaxConcurrentActivities()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_MAX_CONCURRENT_ACTIVITIES);
         assertThat(p.getBackpressureDelay()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_BACKPRESSURE_DELAY);
         assertThat(p.getShutdownGracePeriod()).isEqualTo(EventLogDurableWorkflows.Builder.DEFAULT_SHUTDOWN_GRACE_PERIOD);
+        assertThat(p.getTypes()).as("no type overrides the global settings by default").isEmpty();
         assertThat(p.getActivityTokens().isEnabled()).isTrue();
         assertThat(p.toDeterminismVerification().appliesTo(WorkflowName.of("GreetingFlow"))).isFalse();
     }
@@ -576,6 +582,9 @@ class DurableWorkflowsAutoConfigurationTest {
         properties.setEnabled(true);
         properties.setDefinitions(List.of("com.example.FlowA", "com.example.FlowB"));
         properties.setParallelConsumers(9);
+        var busy = new EssentialsDurableWorkflowsProperties.TypeSettings();
+        busy.setParallelConsumers(16);
+        properties.setTypes(Map.of("Busy", busy));
         properties.setMaxTransitionAttempts(7);
         properties.setMaxConcurrentActivities(64);
         properties.setBackpressureDelay(Duration.ofMillis(123));
@@ -601,6 +610,7 @@ class DurableWorkflowsAutoConfigurationTest {
         assertThat(properties.toString()).contains("enabled=true",
                                                    "definitions=[com.example.FlowA, com.example.FlowB]",
                                                    "parallelConsumers=9",
+                                                   "types={Busy=TypeSettings{parallelConsumers=16}}",
                                                    "maxTransitionAttempts=7",
                                                    "maxConcurrentActivities=64",
                                                    "backpressureDelay=PT0.123S",
@@ -710,7 +720,8 @@ class DurableWorkflowsAutoConfigurationTest {
             assertThat(in).as("META-INF/spring-configuration-metadata.json (needs -proc:full)").isNotNull();
             var json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             assertThat(json).contains("essentials.workflows.activity-tokens.keys", "essentials.workflows.definitions",
-                                      "essentials.workflows.instances-view.enabled", "essentials.workflows.verify-determinism");
+                                      "essentials.workflows.instances-view.enabled", "essentials.workflows.verify-determinism",
+                                      "essentials.workflows.types");
         }
     }
 }

@@ -24,6 +24,10 @@ schema harness and `LifecycleManager`. Never declare those beans again here.
   binds no JDBI `Handle` either, so the view writes through the page's `connection()`, never `context.handle()`;
   `DurableWorkflowsStarterIT` asserts the `wf_instances` row.
   It is an Essentials `Lifecycle`: the `LifecycleManager` starts and stops it - no `@Bean(initMethod)` here.
+- Per-type settings: `essentials.workflows.types.<WorkflowName>.parallel-consumers` (`TypeSettings`, a map keyed by
+  the workflow type name) overrides the global `parallel-consumers` for that type's queue through
+  `Builder.setParallelConsumers(WorkflowName, int)`; a name no definition registers fails the engine's start. The
+  metadata lists `essentials.workflows.types` as a map; its value properties are documented on `TypeSettings`.
 - `DurableWorkflowsSchemaContributor` bean, applied by the harness outside `create` mode.
 - Activity tokens: signing is ON by default. `ActivityTokens.toActivityTokenKeys()` throws (context refuses to start)
   without a key unless `essentials.workflows.activity-tokens.enabled=false`. Never log or `toString()` a secret; only

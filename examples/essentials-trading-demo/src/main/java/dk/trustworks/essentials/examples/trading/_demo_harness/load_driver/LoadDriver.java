@@ -56,9 +56,32 @@ public final class LoadDriver {
     }
 
     /**
-     * A business day's open burst, on the driver's clock: from the open to {@code burst-fraction} of a business day later.
+     * A business day's open burst, on the driver's clock: from the open to {@code burst-fraction} of a business day later,
+     * and when its session closed ({@code null} until the driver saw it close).
      */
-    record Burst(Instant open, Instant end) {
+    record Burst(Instant open, Instant end, Instant sessionClose) {
+        Burst(Instant open, Instant end) {
+            this(open, end, null);
+        }
+
+        Burst closedAt(Instant sessionClose) {
+            return new Burst(open, end, sessionClose);
+        }
+    }
+
+    /**
+     * A reading of the exchange's virtual clock: its simulated time, its speed (simulated seconds per real second) and
+     * when, on the driver's clock, it was read.
+     */
+    record ClockReading(Instant now, double speed, Instant readAt) {
+    }
+
+    /**
+     * How a burst recovered: {@code seconds} after its end the first booked bucket inside its session came in under 10 s
+     * ({@code null} when none did), whether that counts as recovered, and whether it counts only because its session
+     * closed with no booked bucket over 10 s after its end.
+     */
+    record BurstRecovery(Long seconds, boolean recovered, boolean bySessionClose) {
     }
 
     private final LoadDriverSettings       settings;
@@ -87,6 +110,8 @@ public final class LoadDriver {
     private volatile Instant               faultClosed;
     private volatile Instant               targetDown;  // F-4: when the restarted simulator stopped answering
     private volatile Instant               quotesBack;  // F-4 on the exchange: every instrument quoted again after it
+    private volatile ClockReading          clockBeforeStop;   // F-4 on the exchange: its clock, last read while it answered
+    private volatile ClockReading          clockAfterRestart; // F-4 on the exchange: its clock, first read after it came back
 
     LoadDriver(LoadDriverSettings settings) {
         this.settings = settings;
@@ -165,13 +190,20 @@ public final class LoadDriver {
                     } else if (settings.fault().equals("F-3")) {
                         faultOpened = Instant.now();
                         log("fault window open (F-3 instance %d): kill it now; %s", settings.faultInstance(), progress());
-                        watchOutage("instance " + settings.faultInstance(), settings.baseUrls().get(settings.faultInstance() - 1) + "/actuator/health");
+                        watchOutage("instance " + settings.faultInstance(), settings.baseUrls().get(settings.faultInstance() - 1) + "/actuator/health", false);
                     }
                 }
             }
             if (faultClosed != null && !faultLoggedClosed && Instant.now().isAfter(faultClosed)) {
                 faultLoggedClosed = true;
                 log("fault window closed (%s); %s", settings.fault(), progress());
+            }
+            if (wasOpen && !open && !bursts.isEmpty()) {
+                // The session closed: the burst it opened is judged only by what was booked before this
+                var last = bursts.size() - 1;
+                if (bursts.get(last).sessionClose() == null) {
+                    bursts.set(last, bursts.get(last).closedAt(Instant.now()));
+                }
             }
             wasOpen = open;
             var inBurst = dayStarted >= 0 && (now - dayStarted) / 1e6 < settings.burstFraction() * dayMillis;
@@ -251,6 +283,67 @@ public final class LoadDriver {
         clockReading = Instant.parse(clock.path("now").asString());
         clockSpeed = clock.path("speed").asDouble(1);
         clockReadAt = System.nanoTime();
+    }
+
+    /**
+     * One reading of the exchange's clock ({@code GET /api/clock}), or {@code null} when it does not answer.
+     */
+    private ClockReading exchangeClock() {
+        try {
+            var answer = http.plainGet("EXCHANGE_CLOCK", settings.exchangeUrl() + "/api/clock");
+            if (!answer.ok()) {
+                return null;
+            }
+            var clock = http.json(answer);
+            return new ClockReading(Instant.parse(clock.path("now").asString()), clock.path("speed").asDouble(1), Instant.now());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * The first simulated instant from {@code simNow} on at which the market is open - inside a business day before its
+     * cutoff and, unless {@code session} is {@code none}, inside the session's hours: {@code simNow} itself when it is
+     * open then, {@code null} when the calendar has no open within two weeks.
+     */
+    static Instant nextTradingOpen(Instant simNow, ZoneId zone, Map<LocalDate, Instant> cutoffs, String session) {
+        var today = simNow.atZone(zone).toLocalDate();
+        for (var day = today; !day.isAfter(today.plusDays(14)); day = day.plusDays(1)) {
+            var cutoff = cutoffs.get(day);
+            if (cutoff == null) {
+                continue;
+            }
+            Instant opens;
+            Instant closes;
+            if (session.equals("none")) {
+                opens = day.atStartOfDay(zone).toInstant();
+                closes = cutoff;
+            } else {
+                var hours      = session.split("-");
+                var sessionEnd = day.atTime(LocalTime.parse(hours[1])).atZone(zone).toInstant();
+                opens = day.atTime(LocalTime.parse(hours[0])).atZone(zone).toInstant();
+                closes = sessionEnd.isBefore(cutoff) ? sessionEnd : cutoff;
+            }
+            if (simNow.isBefore(closes) && opens.isBefore(closes)) {
+                return simNow.isAfter(opens) ? simNow : opens;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * F-4 on the exchange: from when, on the driver's clock, its quotes can be expected again - the later of when it
+     * answered again and when its market next opens ({@code nextOpen}, simulated), converted with the clock reading taken
+     * after the restart. A restarted exchange simulator resumes its clock from its last stored event, so it can come back
+     * at an earlier simulated time, with its market closed - and a closed market quotes nothing new before it opens.
+     * Without a reading after the restart: when it answered again.
+     */
+    static Instant quotesDueFrom(Instant answeredAt, ClockReading after, Instant nextOpen) {
+        if (after == null || nextOpen == null || !nextOpen.isAfter(after.now())) {
+            return answeredAt;
+        }
+        var opensAt = after.readAt().plusNanos((long) (Duration.between(after.now(), nextOpen).toNanos() / after.speed()));
+        return opensAt.isAfter(answeredAt) ? opensAt : answeredAt;
     }
 
     /**
@@ -681,9 +774,12 @@ public final class LoadDriver {
             checks.put("simulator came back", faultClosed != null);
             checks.put("booked p99 under 10 s from 30 s to 2 min after it came back", (Boolean) faultEvidence.get("recovered"));
             if (settings.faultTarget().equals("exchange")) {
-                // Without quotes market buys are refused and limits are not placed: the run goes on at a fraction of its rate
-                checks.put("every instrument quoted again within 30 s of the exchange answering",
-                           quotesBack != null && Duration.between(faultClosed, quotesBack).toSeconds() <= 30);
+                // Without quotes market buys are refused and limits are not placed: the run goes on at a fraction of its rate.
+                // Measured from the later of the exchange answering and its market's next open: the restarted simulator can
+                // resume its clock at an earlier simulated time with its market closed, and a closed market quotes nothing new
+                var due = quotesDue();
+                checks.put("every instrument quoted again within 30 s of the exchange answering (or of its market opening)",
+                           quotesBack != null && due != null && Duration.between(due, quotesBack).toSeconds() <= 30);
             }
         }
 
@@ -718,9 +814,9 @@ public final class LoadDriver {
             log("stage %-18s p50 %8.0f ms  p99 %8.0f ms  max %8.0f ms", stage.getKey(), stage.getValue().path("p50Ms").asDouble(),
                 stage.getValue().path("p99Ms").asDouble(), stage.getValue().path("maxMs").asDouble());
         }
-        log("steady state: %d buckets outside bursts, %s over 10 s; burst recovery (s after its end) max %s, per burst %s; judged by %s, bursts left to the fault check %s",
+        log("steady state: %d buckets outside bursts, %s over 10 s; burst recovery (s after its end) max %s, per burst %s; recovered by session close %s; judged by %s, bursts left to the fault check %s",
             steady.get("bucketsChecked"), steady.get("violations"), steady.get("maxRecoverySeconds"), steady.get("recoverySeconds"),
-            steady.get("judgedBy"), steady.get("excludedBursts"));
+            steady.get("recoveredBySessionClose"), steady.get("judgedBy"), steady.get("excludedBursts"));
         logStoreGrowth();
         if (!queueSamples.isEmpty()) {
             @SuppressWarnings("unchecked")
@@ -745,8 +841,8 @@ public final class LoadDriver {
      * Design §4: order end to end ({@code OrderPlaced} to {@code TradeBooked}) p99 under 10 s outside the open bursts, and
      * back under it within 30 s after each. Every 10 s placement bucket with a booking is checked, except those from one
      * bucket before a burst's open to 30 s after its end - and, in a fault run, the fault window and 30 s after it, which
-     * the fault's own recovery check covers. A burst's recovery is how long after its end the first bucket placed came in
-     * under 10 s again. When no bucket lies outside the bursts - a short session at a fast clock - every burst must have
+     * the fault's own recovery check covers. A burst's recovery is how long after its end the first bucket placed inside
+     * its own session came in under 10 s again ({@link #burstRecovery}). When no bucket lies outside the bursts - a short session at a fast clock - every burst must have
      * recovered within 30 s instead, except a burst whose window or 30 s recovery overlaps the fault window and 30 s after
      * it: the fault's own recovery check judges that one, and the report lists it under {@code excludedBursts}.
      */
@@ -783,12 +879,15 @@ public final class LoadDriver {
         var judged          = 0;
         var judgedRecovered = 0;
         var excludedBursts  = new ArrayList<String>();
+        var bySessionClose  = new ArrayList<String>();
         for (var burst : bursts) {
-            var seconds = buckets.stream()
-                                 .filter(b -> !b.getKey().isBefore(burst.end()) && b.getValue() < 10_000)
-                                 .findFirst()
-                                 .map(b -> Duration.between(burst.end(), b.getKey()).toSeconds());
-            seconds.ifPresent(recovery::add);
+            var outcome = burstRecovery(burst, buckets);
+            if (outcome.seconds() != null) {
+                recovery.add(outcome.seconds());
+            }
+            if (outcome.bySessionClose()) {
+                bySessionClose.add(burst.open().toString());
+            }
             // A burst the fault hit - its window or the 30 s it has to recover overlaps the fault window and 30 s after
             // it, as the bucket exclusion above - is the fault's recovery check's to judge, not this one's
             if (inFaultWindow(burst.open().minusSeconds(10), burst.end().plusSeconds(30), faultOpened, faultClosed)) {
@@ -796,7 +895,7 @@ public final class LoadDriver {
                 continue;
             }
             judged++;
-            if (seconds.isPresent() && seconds.get() <= 30) {
+            if (outcome.recovered()) {
                 judgedRecovered++;
             }
         }
@@ -816,7 +915,31 @@ public final class LoadDriver {
         evidence.put("excludedBursts", excludedBursts);
         evidence.put("maxRecoverySeconds", recovery.stream().mapToLong(Long::longValue).max().orElse(-1));
         evidence.put("recoverySeconds", recovery);
+        evidence.put("recoveredBySessionClose", bySessionClose);
         return evidence;
+    }
+
+    /**
+     * A burst's recovery, judged only by the booked buckets inside its own session - from its end to its session's close
+     * (open-ended while the driver has not seen the session close). Recovered when the first of them under 10 s came
+     * within 30 s of its end; and when its session closed with none of them over 10 s - none booked at all, say, because
+     * the orders of the session's last seconds missed the close - since then nothing in its session shows it did not.
+     * Looking past the close would judge the burst by a bucket of the next session, possibly a weekend later.
+     */
+    static BurstRecovery burstRecovery(Burst burst, List<Map.Entry<Instant, Double>> buckets) {
+        var inSession = buckets.stream()
+                               .filter(b -> !b.getKey().isBefore(burst.end()) && (burst.sessionClose() == null || b.getKey().isBefore(burst.sessionClose())))
+                               .toList();
+        var seconds = inSession.stream()
+                               .filter(b -> b.getValue() < 10_000)
+                               .findFirst()
+                               .map(b -> Duration.between(burst.end(), b.getKey()).toSeconds())
+                               .orElse(null);
+        if (seconds != null) {
+            return new BurstRecovery(seconds, seconds <= 30, false);
+        }
+        var bySessionClose = burst.sessionClose() != null && inSession.stream().noneMatch(b -> b.getValue() >= 10_000);
+        return new BurstRecovery(null, bySessionClose, bySessionClose);
     }
 
     /**
@@ -977,24 +1100,35 @@ public final class LoadDriver {
         faultOpened = Instant.now();
         var health = (settings.faultTarget().equals("exchange") ? settings.exchangeUrl() : settings.gatewayUrl()) + "/health";
         log("fault window open (F-4 %s): restart the %s now; %s", settings.faultTarget(), settings.faultTarget(), progress());
-        watchOutage(settings.faultTarget(), health);
+        watchOutage(settings.faultTarget(), health, settings.faultTarget().equals("exchange"));
     }
 
     /**
      * Times an outage the run script causes (F-3, F-4) from a health endpoint, polled every 200 ms: {@code targetDown}
-     * at the first failed answer, {@code faultClosed} - the window's end - at the first good one after it.
+     * at the first failed answer, {@code faultClosed} - the window's end - at the first good one after it. With
+     * {@code watchClock} (F-4 on the exchange) it also reads the exchange's clock at every poll before it goes down and
+     * once after it comes back ({@link #readClockAfterRestart}).
      */
-    private void watchOutage(String what, String health) {
+    private void watchOutage(String what, String health, boolean watchClock) {
         Thread.ofPlatform().daemon().name("load-driver-outage-watch").start(() -> {
             var deadline = System.nanoTime() + Duration.ofMinutes(5).toNanos();
             while (System.nanoTime() < deadline) {
                 var up = http.plainGet("FAULT_HEALTH", health).ok();
+                if (up && targetDown == null && watchClock) {
+                    var reading = exchangeClock();
+                    if (reading != null) {
+                        clockBeforeStop = reading;
+                    }
+                }
                 if (!up && targetDown == null) {
                     targetDown = Instant.now();
                     log("fault %s: the %s stopped answering", settings.fault(), what);
                 } else if (up && targetDown != null) {
                     faultClosed = Instant.now();
                     log("fault %s: the %s answers again after %.1f s", settings.fault(), what, Duration.between(targetDown, faultClosed).toMillis() / 1000.0);
+                    if (watchClock) {
+                        readClockAfterRestart();
+                    }
                     return;
                 }
                 try {
@@ -1008,7 +1142,37 @@ public final class LoadDriver {
     }
 
     /**
-     * The restart's times, and the recovery from the moment the simulator answered again.
+     * Reads the exchange's clock once it answers again (retrying for up to 10 s: its API can lag its health), and logs a
+     * rewind - a simulated time before the last one read before the stop.
+     */
+    private void readClockAfterRestart() {
+        var until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (clockAfterRestart == null && System.nanoTime() < until) {
+            clockAfterRestart = exchangeClock();
+            if (clockAfterRestart == null) {
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }
+        var before = clockBeforeStop;
+        var after  = clockAfterRestart;
+        if (after == null) {
+            log("fault F-4: could not read the exchange's clock after it came back");
+        } else if (before != null && after.now().isBefore(before.now())) {
+            var rewound = Duration.between(after.now(), before.now()).toMillis() / 1000.0;
+            log("fault F-4: the exchange's clock REWOUND: it resumed at %s, %.0f simulated s (%.1f real s at speed %.0f) before the %s it showed before the stop",
+                after.now(), rewound, rewound / after.speed(), after.speed(), before.now());
+        } else {
+            log("fault F-4: the exchange's clock resumed at %s (last read before the stop: %s)", after.now(), before == null ? "never" : before.now());
+        }
+    }
+
+    /**
+     * The restart's times, and the recovery from the moment the simulator answered again. F-4 on the exchange adds its
+     * clock across the restart and from when its quotes were due again ({@link #quotesDue()}).
      */
     private Map<String, Object> simulatorRestartEvidence(JsonNode server) {
         var evidence = new LinkedHashMap<String, Object>();
@@ -1020,8 +1184,35 @@ public final class LoadDriver {
         evidence.put("up", String.valueOf(faultClosed));
         evidence.put("downSeconds", targetDown == null || faultClosed == null ? -1 : Duration.between(targetDown, faultClosed).toMillis() / 1000.0);
         evidence.put("quotesBack", String.valueOf(quotesBack));
+        if (settings.fault().equals("F-4") && settings.faultTarget().equals("exchange")) {
+            var before  = clockBeforeStop;
+            var after   = clockAfterRestart;
+            var rewound = before != null && after != null && after.now().isBefore(before.now());
+            var nextOpen = after == null ? null : nextTradingOpen(after.now(), calendarZone, cutoffs, settings.session());
+            var due     = quotesDue();
+            evidence.put("clockBeforeStop", before == null ? "never read" : before.now() + " (read at " + before.readAt() + ")");
+            evidence.put("clockAfterRestart", after == null ? "never read" : after.now() + " (read at " + after.readAt() + ")");
+            evidence.put("clockRewound", rewound);
+            evidence.put("clockRewoundSimulatedSeconds", rewound ? Duration.between(after.now(), before.now()).toSeconds() : 0);
+            evidence.put("marketOpenAtRestart", after != null && after.now().equals(nextOpen));
+            evidence.put("nextMarketOpen", String.valueOf(nextOpen));
+            evidence.put("quotesDueFrom", String.valueOf(due));
+            evidence.put("quotesBackSecondsAfterDue", quotesBack == null || due == null ? -1 : Duration.between(due, quotesBack).toMillis() / 1000.0);
+        }
         recovery(server, evidence);
         return evidence;
+    }
+
+    /**
+     * F-4 on the exchange: from when every instrument must be quoted again ({@link #quotesDueFrom}), or {@code null}
+     * when the exchange never answered again.
+     */
+    private Instant quotesDue() {
+        if (faultClosed == null) {
+            return null;
+        }
+        var after = clockAfterRestart;
+        return quotesDueFrom(faultClosed, after, after == null ? null : nextTradingOpen(after.now(), calendarZone, cutoffs, settings.session()));
     }
 
     /**
