@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-12 — targets Essentials 0.61.1
+
+- **Shard-owned queues: removals join the caller's transaction** — the postgresql-queue-shard-owned reference says that
+  `ShardOwnedDurableQueues.deleteMessage`, `acknowledgeMessageAsHandled` and `purgeQueue` run on the caller's
+  `UnitOfWork` or Spring transaction and roll back with it, and that the removed row stays locked until it ends.
+
 ## 0.61.1-11 — targets Essentials 0.61.1
 
 - **Closing the books for EventStreamDeciders and Kotlin deciders** — the eventsourced-aggregates reference documents

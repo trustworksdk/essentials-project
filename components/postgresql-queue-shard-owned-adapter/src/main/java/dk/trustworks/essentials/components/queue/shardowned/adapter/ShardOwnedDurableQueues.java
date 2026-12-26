@@ -73,6 +73,11 @@ import static dk.trustworks.essentials.shared.interceptor.InterceptorChain.newIn
  * transaction the enqueue committed on its own and survived a rollback. Outside any transaction the factory starts a
  * unit of work and commits it. Built without a {@link UnitOfWorkFactory}, every enqueue commits on its own, and the
  * builder says so once at WARN.
+ * <p>
+ * The removals - {@code deleteMessage}, {@code acknowledgeMessageAsHandled} (a delete here) and {@code purgeQueue} -
+ * join the caller's transaction the same way and commit or roll back with it. Up to 0.61.1 each committed on a
+ * connection of its own, so a removal made in work that then rolled back was kept. The removed rows stay locked until
+ * the caller's transaction ends.
  *
  * <h2>Queue entry ids carry the queue name</h2>
  * See {@link QueueEntryIdCodec}. Ids minted here look like {@code orders:u-3-1042}, and an id from a
@@ -801,6 +806,13 @@ public class ShardOwnedDurableQueues implements DurableQueues {
         return Optional.of(QueueEntryIdCodec.decode(queueEntryId).queueName());
     }
 
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Joins a unit of work or plain Spring transaction in progress, as an enqueue does: the delete commits or rolls back
+     * with the caller's work. Outside any transaction a unit of work is started for it and committed. Built without a
+     * {@link UnitOfWorkFactory}, or with one whose unit of work carries no JDBC connection, it commits on its own.
+     */
     @Override
     public boolean deleteMessage(DeleteMessage operation) {
         requireNonNull(operation, "No operation provided");
@@ -811,10 +823,16 @@ public class ShardOwnedDurableQueues implements DurableQueues {
                 .proceed();
     }
 
+    /**
+     * Deletes in the caller's transaction, the way {@link #doQueueMessages} enqueues: see {@link #inCallersTransaction}.
+     */
     private boolean doDeleteMessage(QueueEntryId queueEntryId) {
-        var decoded = QueueEntryIdCodec.decode(queueEntryId);
-        return onQueue(decoded.queueName(), "delete message '" + queueEntryId + "'",
-                       () -> resolve(decoded.queueName()).deleteMessage(decoded.messageId()));
+        var decoded   = QueueEntryIdCodec.decode(queueEntryId);
+        var queue     = resolve(decoded.queueName());
+        var messageId = decoded.messageId();
+        return inCallersTransaction(decoded.queueName(), "delete message '" + queueEntryId + "'",
+                                    connection -> queue.deleteMessage(connection, messageId),
+                                    () -> queue.deleteMessage(messageId));
     }
 
     /**
@@ -824,6 +842,8 @@ public class ShardOwnedDurableQueues implements DurableQueues {
      * {@link QueueEntryId} has no session — but the effect a caller wants from acknowledging is that
      * the message is gone and will not be delivered again, and deleting it by primary key is exactly
      * that. Any row lease still held simply lapses over an absent row.
+     * <p>
+     * Like {@link #deleteMessage(DeleteMessage)}, the delete joins a unit of work or Spring transaction in progress.
      */
     @Override
     public boolean acknowledgeMessageAsHandled(AcknowledgeMessageAsHandled operation) {
@@ -1092,10 +1112,9 @@ public class ShardOwnedDurableQueues implements DurableQueues {
     }
 
     /**
-     * Removes the queue's messages - both lanes and the dead letters. Inside a {@link UnitOfWork} that is a
-     * {@link HandleAwareUnitOfWork} the removal runs on that unit of work's connection, so it commits or rolls back with
-     * the caller's work, as {@code PostgresqlDurableQueues} does; with no unit of work in progress (or one that carries no
-     * JDBC connection) it commits on its own connection, as before.
+     * Removes the queue's messages - both lanes and the dead letters. Joins a unit of work or plain Spring transaction in
+     * progress, so the removal commits or rolls back with the caller's work, as {@code PostgresqlDurableQueues} does; see
+     * {@link #inCallersTransaction}.
      */
     @Override
     public int purgeQueue(PurgeQueue operation) {
@@ -1104,12 +1123,10 @@ public class ShardOwnedDurableQueues implements DurableQueues {
                                                interceptors,
                                                (interceptor, interceptorChain) -> interceptor.intercept(operation, interceptorChain),
                                                () -> {
-                                                   var queue      = resolve(operation.getQueueName());
-                                                   var unitOfWork = unitOfWorkFactory == null ? Optional.<UnitOfWork>empty() : unitOfWorkFactory.getCurrentUnitOfWork().map(UnitOfWork.class::cast);
-                                                   var purged = onQueue(operation.getQueueName(), "purge '" + operation.getQueueName() + "'",
-                                                                        () -> unitOfWork.isPresent() && unitOfWork.get() instanceof HandleAwareUnitOfWork handleAware
-                                                                              ? queue.purge(handleAware.handle().getConnection())
-                                                                              : queue.purge());
+                                                   var queue  = resolve(operation.getQueueName());
+                                                   var purged = inCallersTransaction(operation.getQueueName(), "purge '" + operation.getQueueName() + "'",
+                                                                                     queue::purge,
+                                                                                     queue::purge);
                                                    return (int) Math.min(Integer.MAX_VALUE, purged);
                                                })
                 .proceed();
@@ -1386,6 +1403,35 @@ public class ShardOwnedDurableQueues implements DurableQueues {
         }
     }
 
+    /**
+     * Runs a removal ({@code deleteMessage}, {@code acknowledgeMessageAsHandled}, {@code purgeQueue}) in the caller's
+     * transaction, on that unit of work's own connection, so it commits or rolls back with the caller's work.
+     * <p>
+     * {@code withUnitOfWork}, not {@code getCurrentUnitOfWork()}, for the reason {@link #doQueueMessages} gives: it joins an
+     * Essentials {@code UnitOfWork} already bound <em>and</em> a plain Spring transaction nothing has bound one to yet.
+     * Outside any transaction it starts a unit of work and commits it, which leaves the same state as the own-connection
+     * autocommit did. With no {@link UnitOfWorkFactory}, or a unit of work that is not a {@link HandleAwareUnitOfWork},
+     * {@code onOwnConnection} runs and commits on its own.
+     * <p>
+     * Unlike {@code PostgresqlDurableQueues}, whose delete requires a unit of work, this never throws for the lack of one.
+     */
+    private <T> T inCallersTransaction(QueueName queueName, String what, SqlFunction<java.sql.Connection, T> onCallersConnection, SqlSupplier<T> onOwnConnection) {
+        if (unitOfWorkFactory == null) {
+            return onQueue(queueName, what, onOwnConnection);
+        }
+        try {
+            return unitOfWorkFactory.withUnitOfWork(unitOfWork -> unitOfWork instanceof HandleAwareUnitOfWork handleAwareUnitOfWork
+                                                                  ? onQueue(queueName, what, () -> onCallersConnection.apply(handleAwareUnitOfWork.handle().getConnection()))
+                                                                  : onQueue(queueName, what, onOwnConnection));
+        } catch (UnitOfWorkException e) {
+            // withUnitOfWork wraps whatever the work threw; callers keep getting the queue-naming DurableQueueException.
+            if (e.getCause() instanceof DurableQueueException durableQueueException) {
+                throw durableQueueException;
+            }
+            throw e;
+        }
+    }
+
     private static void runOnQueue(QueueName queueName, String what, SqlRunnable work) {
         onQueue(queueName, what, () -> {
             work.run();
@@ -1411,6 +1457,11 @@ public class ShardOwnedDurableQueues implements DurableQueues {
     @FunctionalInterface
     private interface SqlSupplier<T> {
         T get() throws SQLException;
+    }
+
+    @FunctionalInterface
+    private interface SqlFunction<A, T> {
+        T apply(A argument) throws SQLException;
     }
 
     @FunctionalInterface
