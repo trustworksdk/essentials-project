@@ -134,12 +134,15 @@ public final class LoadDriver {
         setUpPopulation();
         skipToTheLatestClose();
         sampleStores("start");
-        if (settings.fault().equals("F-1")) {
-            // From the first order on, so every flow's deliveries are damaged; cleared only after the drain
-            faults.applyDeliveryFaults(SimulatorFaults.deliveryFaultPolicy(Math.abs((long) settings.runToken().hashCode())));
-            log("fault F-1: delivery faults on every webhook subscription of both simulators");
-        } else if (settings.fault().equals("F-2")) {
-            faults.findSubscriptions(); // before the window, so a failure to reach the simulators stops the run early
+        switch (settings.fault()) {
+            case DELIVERY_FAULTS -> {
+                // From the first order on, so every flow's deliveries are damaged; cleared only after the drain
+                faults.applyDeliveryFaults(SimulatorFaults.deliveryFaultPolicy(Math.abs((long) settings.runToken().hashCode())));
+                log("fault F-1: delivery faults on every webhook subscription of both simulators");
+            }
+            case WEBHOOK_OUTAGE -> faults.findSubscriptions(); // before the window, so a failure to reach the simulators stops the run early
+            case NONE, INSTANCE_KILL, SIMULATOR_RESTART, RECONCILIATION_BREAKS -> {
+            }
         }
         scheduler.scheduleAtFixedRate(this::refreshQuotes, 0, 1, TimeUnit.SECONDS);
         if (settings.queueSampleMillis() > 0) {
@@ -183,14 +186,17 @@ public final class LoadDriver {
                 var opened = Instant.now();
                 bursts.add(new Burst(opened, opened.plusMillis((long) (settings.burstFraction() * dayMillis))));
                 if (faultOpened == null && closes == settings.faultAtDay() - 1) {
-                    if (settings.fault().equals("F-2")) {
-                        openWebhookOutage();
-                    } else if (settings.fault().equals("F-4")) {
-                        openSimulatorRestart();
-                    } else if (settings.fault().equals("F-3")) {
-                        faultOpened = Instant.now();
-                        log("fault window open (F-3 instance %d): kill it now; %s", settings.faultInstance(), progress());
-                        watchOutage("instance " + settings.faultInstance(), settings.baseUrls().get(settings.faultInstance() - 1) + "/actuator/health", false);
+                    switch (settings.fault()) {
+                        case WEBHOOK_OUTAGE -> openWebhookOutage();
+                        case SIMULATOR_RESTART -> openSimulatorRestart();
+                        case INSTANCE_KILL -> {
+                            faultOpened = Instant.now();
+                            log("fault window open (F-3 instance %d): kill it now; %s", settings.faultInstance(), progress());
+                            watchOutage("instance " + settings.faultInstance(), settings.baseUrls().get(settings.faultInstance() - 1) + "/actuator/health", false);
+                        }
+                        case NONE, DELIVERY_FAULTS, RECONCILIATION_BREAKS -> {
+                            // no window: these faults run for the whole run or not at all
+                        }
                     }
                 }
             }
@@ -243,16 +249,19 @@ public final class LoadDriver {
         var missing   = http.json(http.operatorGet("REPORT", base() + "/api/admin/reconciliation/missing-statements"));
         Map<String, Object> faultEvidence = null;
         ReconciliationBreaks.Result breaks = null;
-        if (settings.fault().equals("F-1")) {
-            faults.clearDeliveryFaults();
-            faultEvidence = faults.evidence();
-        } else if (settings.fault().equals("F-2")) {
-            faultEvidence = webhookOutageEvidence(report);
-        } else if (settings.fault().equals("F-4") || settings.fault().equals("F-3")) {
-            faultEvidence = simulatorRestartEvidence(report);
-        } else if (settings.fault().equals("F-5")) {
-            breaks = new ReconciliationBreaks(http, base(), settings.exchangeUrl(), settings.gatewayUrl()).compare(lastClosed);
-            faultEvidence = breaks.evidence();
+        switch (settings.fault()) {
+            case DELIVERY_FAULTS -> {
+                faults.clearDeliveryFaults();
+                faultEvidence = faults.evidence();
+            }
+            case WEBHOOK_OUTAGE -> faultEvidence = webhookOutageEvidence(report);
+            case INSTANCE_KILL, SIMULATOR_RESTART -> faultEvidence = restartEvidence(report);
+            case RECONCILIATION_BREAKS -> {
+                breaks = new ReconciliationBreaks(http, base(), settings.exchangeUrl(), settings.gatewayUrl()).compare(lastClosed);
+                faultEvidence = breaks.evidence();
+            }
+            case NONE -> {
+            }
         }
         return report(report, openCases, missing, faultEvidence, breaks, loadSeconds);
     }
@@ -753,33 +762,41 @@ public final class LoadDriver {
         checks.put("driver never saturated", stats.counter("skipped:driver-saturated") == 0);
         var steady = outsideBursts(server);
         checks.put("booked p99 under 10 s outside bursts, and from 30 s after each", (Boolean) steady.get("passed"));
-        if (settings.fault().equals("F-1")) {
-            // A fault run proves nothing unless the faults happened
-            for (var kind : List.of("duplicate", "missing", "null", "held")) {
-                checks.put("fault " + kind + " injected", SimulatorFaults.total(faultEvidence, kind) > 0);
+        switch (settings.fault()) {
+            case DELIVERY_FAULTS -> {
+                // A fault run proves nothing unless the faults happened
+                for (var kind : List.of("duplicate", "missing", "null", "held")) {
+                    checks.put("fault " + kind + " injected", SimulatorFaults.total(faultEvidence, kind) > 0);
+                }
             }
-        } else if (settings.fault().equals("F-2")) {
-            checks.put("webhook outage opened", faultOpened != null);
-            checks.put("webhooks refused during the outage", ((Number) faultEvidence.get("refused")).longValue() > 0);
-            checks.put("simulators saw the refusals", ((Number) faultEvidence.get("answered503")).longValue() > 0);
-            // Deliveries the simulators gave up on can only arrive through catch-up: needs simulators/compose.outage.yml
-            checks.put("simulators dead-lettered deliveries", ((Number) faultEvidence.get("dead")).longValue() > 0);
-            checks.put("booked p99 under 10 s from 30 s to 2 min after the outage", (Boolean) faultEvidence.get("recovered"));
-        } else if (settings.fault().equals("F-3")) {
-            checks.put("instance went down", targetDown != null);
-            checks.put("instance came back", faultClosed != null);
-            checks.put("booked p99 under 10 s from 30 s to 2 min after it came back", (Boolean) faultEvidence.get("recovered"));
-        } else if (settings.fault().equals("F-4")) {
-            checks.put("simulator went down", targetDown != null);
-            checks.put("simulator came back", faultClosed != null);
-            checks.put("booked p99 under 10 s from 30 s to 2 min after it came back", (Boolean) faultEvidence.get("recovered"));
-            if (settings.faultTarget().equals("exchange")) {
-                // Without quotes market buys are refused and limits are not placed: the run goes on at a fraction of its rate.
-                // Measured from the later of the exchange answering and its market's next open: the restarted simulator can
-                // resume its clock at an earlier simulated time with its market closed, and a closed market quotes nothing new
-                var due = quotesDue();
-                checks.put("every instrument quoted again within 30 s of the exchange answering (or of its market opening)",
-                           quotesBack != null && due != null && Duration.between(due, quotesBack).toSeconds() <= 30);
+            case WEBHOOK_OUTAGE -> {
+                checks.put("webhook outage opened", faultOpened != null);
+                checks.put("webhooks refused during the outage", ((Number) faultEvidence.get("refused")).longValue() > 0);
+                checks.put("simulators saw the refusals", ((Number) faultEvidence.get("answered503")).longValue() > 0);
+                // Deliveries the simulators gave up on can only arrive through catch-up: needs simulators/compose.outage.yml
+                checks.put("simulators dead-lettered deliveries", ((Number) faultEvidence.get("dead")).longValue() > 0);
+                checks.put("booked p99 under 10 s from 30 s to 2 min after the outage", (Boolean) faultEvidence.get("recovered"));
+            }
+            case INSTANCE_KILL -> {
+                checks.put("instance went down", targetDown != null);
+                checks.put("instance came back", faultClosed != null);
+                checks.put("booked p99 under 10 s from 30 s to 2 min after it came back", (Boolean) faultEvidence.get("recovered"));
+            }
+            case SIMULATOR_RESTART -> {
+                checks.put("simulator went down", targetDown != null);
+                checks.put("simulator came back", faultClosed != null);
+                checks.put("booked p99 under 10 s from 30 s to 2 min after it came back", (Boolean) faultEvidence.get("recovered"));
+                if (settings.exchangeRestart()) {
+                    // Without quotes market buys are refused and limits are not placed: the run goes on at a fraction of its rate.
+                    // Measured from the later of the exchange answering and its market's next open: the restarted simulator can
+                    // resume its clock at an earlier simulated time with its market closed, and a closed market quotes nothing new
+                    var due = quotesDue();
+                    checks.put("every instrument quoted again within 30 s of the exchange answering (or of its market opening)",
+                               quotesBack != null && due != null && Duration.between(due, quotesBack).toSeconds() <= 30);
+                }
+            }
+            case NONE, RECONCILIATION_BREAKS -> {
+                // F-5's checks come from ReconciliationBreaks, above
             }
         }
 
@@ -1100,7 +1117,7 @@ public final class LoadDriver {
         faultOpened = Instant.now();
         var health = (settings.faultTarget().equals("exchange") ? settings.exchangeUrl() : settings.gatewayUrl()) + "/health";
         log("fault window open (F-4 %s): restart the %s now; %s", settings.faultTarget(), settings.faultTarget(), progress());
-        watchOutage(settings.faultTarget(), health, settings.faultTarget().equals("exchange"));
+        watchOutage(settings.faultTarget(), health, settings.exchangeRestart());
     }
 
     /**
@@ -1174,9 +1191,9 @@ public final class LoadDriver {
      * The restart's times, and the recovery from the moment the simulator answered again. F-4 on the exchange adds its
      * clock across the restart and from when its quotes were due again ({@link #quotesDue()}).
      */
-    private Map<String, Object> simulatorRestartEvidence(JsonNode server) {
+    private Map<String, Object> restartEvidence(JsonNode server) {
         var evidence = new LinkedHashMap<String, Object>();
-        evidence.put("target", settings.fault().equals("F-3") ? "instance " + settings.faultInstance() + " of " + settings.baseUrls().size() : settings.faultTarget());
+        evidence.put("target", settings.fault() == Fault.INSTANCE_KILL ? "instance " + settings.faultInstance() + " of " + settings.baseUrls().size() : settings.faultTarget());
         evidence.put("placementsRetried", stats.counter("placement-retried:no-answer"));
         evidence.put("skippedInWindow", stats.counter("skipped:driver-saturated-in-fault-window"));
         evidence.put("windowOpened", String.valueOf(faultOpened));
@@ -1184,7 +1201,7 @@ public final class LoadDriver {
         evidence.put("up", String.valueOf(faultClosed));
         evidence.put("downSeconds", targetDown == null || faultClosed == null ? -1 : Duration.between(targetDown, faultClosed).toMillis() / 1000.0);
         evidence.put("quotesBack", String.valueOf(quotesBack));
-        if (settings.fault().equals("F-4") && settings.faultTarget().equals("exchange")) {
+        if (settings.exchangeRestart()) {
             var before  = clockBeforeStop;
             var after   = clockAfterRestart;
             var rewound = before != null && after != null && after.now().isBefore(before.now());

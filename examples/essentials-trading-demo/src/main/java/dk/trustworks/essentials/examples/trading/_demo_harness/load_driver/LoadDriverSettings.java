@@ -82,7 +82,7 @@ public record LoadDriverSettings(List<String> baseUrls,
                                  Duration drainTimeout,
                                  String runToken,
                                  String reportDirectory,
-                                 String fault,
+                                 Fault fault,
                                  int faultAtDay,
                                  Duration faultDuration,
                                  String faultTarget,
@@ -90,7 +90,6 @@ public record LoadDriverSettings(List<String> baseUrls,
                                  int storeSampleEveryDays,
                                  long queueSampleMillis,
                                  String session) {
-    static final Set<String> FAULTS = Set.of("none", "F-1", "F-2", "F-3", "F-4", "F-5");
 
 
     public static LoadDriverSettings fromArguments(String[] args) {
@@ -129,7 +128,7 @@ public record LoadDriverSettings(List<String> baseUrls,
                 Duration.parse(take(values, "drain-timeout", "PT10M")),
                 take(values, "run-token", Long.toString(System.currentTimeMillis() / 1000 % 1_000_000, 36)),
                 take(values, "report-directory", "target/load-driver"),
-                take(values, "fault", "none"),
+                Fault.ofCode(take(values, "fault", "none")),
                 Integer.parseInt(take(values, "fault-at-day", "4")),
                 Duration.parse(take(values, "fault-duration", "PT60S")),
                 take(values, "fault-target", "exchange"),
@@ -143,9 +142,6 @@ public record LoadDriverSettings(List<String> baseUrls,
         if (settings.marketBuyPercent + settings.limitBuyPercent + settings.sellPercent + settings.restingPercent != 100) {
             throw new IllegalArgumentException("market-buy, limit-buy, sell and resting percents must add up to 100");
         }
-        if (!FAULTS.contains(settings.fault)) {
-            throw new IllegalArgumentException("fault must be one of " + new TreeSet<>(FAULTS) + ", got '" + settings.fault + "'");
-        }
         if (!Set.of("exchange", "gateway").contains(settings.faultTarget)) {
             throw new IllegalArgumentException("fault-target must be exchange or gateway, got '" + settings.faultTarget + "'");
         }
@@ -156,6 +152,14 @@ public record LoadDriverSettings(List<String> baseUrls,
             throw new IllegalArgumentException("active-per-day must not exceed population");
         }
         return settings;
+    }
+
+    /**
+     * F-4 against the exchange simulator: the one fault that restarts the exchange, so the only run in which its clock
+     * and quotes are watched across a restart.
+     */
+    public boolean exchangeRestart() {
+        return fault == Fault.SIMULATOR_RESTART && faultTarget.equals("exchange");
     }
 
     /**
