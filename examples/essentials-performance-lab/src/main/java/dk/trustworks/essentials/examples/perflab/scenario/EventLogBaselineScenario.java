@@ -155,8 +155,8 @@ public class EventLogBaselineScenario implements LabScenario {
                                                 dataSource, poolSize);
                 var json = objectMapper.writeValueAsString(metrics);
                 log.info("Event log baseline metrics: {}", json);
-                System.out.println("############# [perf-lab] EVENT LOG BASELINE DONE mode=" + metrics.get("mode") + " produced=" + metrics.get("producedEvents")
-                                           + " delivered=" + metrics.get("deliveredEvents") + " p95_ms=" + metrics.get("p95LatencyMs"));
+                log.info("############# [perf-lab] EVENT LOG BASELINE DONE mode={} produced={} delivered={} p95_ms={}",
+                         metrics.get("mode"), metrics.get("producedEvents"), metrics.get("deliveredEvents"), metrics.get("p95LatencyMs"));
                 if (StringUtils.hasText(properties.getMetricsOutputFile())) {
                     var target = Paths.get(properties.getMetricsOutputFile()).toAbsolutePath().normalize();
                     if (target.getParent() != null) {

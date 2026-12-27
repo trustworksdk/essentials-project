@@ -80,8 +80,8 @@ public class EventLogVsPollingVsCdcComparisonScenario implements LabScenario {
 
     @Override
     public void run(EssentialsPerformanceLabProperties properties) throws Exception {
-        System.out.println("############# [perf-lab] EVENT LOG COMPARE START, expected runtime ~= "
-                                   + LEGS.size() * (properties.getWarmup().toSeconds() + properties.getDuration().toSeconds()) + "s");
+        log.info("############# [perf-lab] EVENT LOG COMPARE START, expected runtime ~= {}s",
+                 LEGS.size() * (properties.getWarmup().toSeconds() + properties.getDuration().toSeconds()));
         var tempDir = Files.createTempDirectory("essentials-perf-lab-event-log-");
         var runId   = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         var results = new LinkedHashMap<String, Map<String, Object>>();
@@ -120,18 +120,18 @@ public class EventLogVsPollingVsCdcComparisonScenario implements LabScenario {
 
         var json = objectMapper.writeValueAsString(comparison);
         log.info("Event log vs polling vs CDC comparison: {}", json);
-        System.out.println("############# [perf-lab] EVENT LOG COMPARE DONE #############");
-        results.forEach((leg, r) -> System.out.printf(Locale.ROOT, "############# [perf-lab] %-18s mode=%s append_eps=%s delivery_eps=%s p50_ms=%s p95_ms=%s p99_ms=%s catchup_ms=%s selects_per_s=%s%n",
-                                                      leg, r.get("mode"), fmt(r.get("appendEventsPerSecond")), fmt(r.get("deliveredEventsPerSecond")),
-                                                      fmt(r.get("p50LatencyMs")), fmt(r.get("p95LatencyMs")), fmt(r.get("p99LatencyMs")), r.get("timeToCatchUpMs"),
-                                                      fmt(r.get("eventStoreSelectsPerSecond"))));
+        log.info("############# [perf-lab] EVENT LOG COMPARE DONE #############");
+        results.forEach((leg, r) -> log.info("{}", String.format(Locale.ROOT, "############# [perf-lab] %-18s mode=%s append_eps=%s delivery_eps=%s p50_ms=%s p95_ms=%s p99_ms=%s catchup_ms=%s selects_per_s=%s",
+                                                                 leg, r.get("mode"), fmt(r.get("appendEventsPerSecond")), fmt(r.get("deliveredEventsPerSecond")),
+                                                                 fmt(r.get("p50LatencyMs")), fmt(r.get("p95LatencyMs")), fmt(r.get("p99LatencyMs")), r.get("timeToCatchUpMs"),
+                                                                 fmt(r.get("eventStoreSelectsPerSecond")))));
         if (StringUtils.hasText(properties.getMetricsOutputFile())) {
             var target = Paths.get(properties.getMetricsOutputFile()).toAbsolutePath().normalize();
             if (target.getParent() != null) {
                 Files.createDirectories(target.getParent());
             }
             Files.writeString(target, json + System.lineSeparator());
-            System.out.println("############# [perf-lab] comparison metrics file: " + target);
+            log.info("############# [perf-lab] comparison metrics file: {}", target);
         }
     }
 
@@ -153,7 +153,7 @@ public class EventLogVsPollingVsCdcComparisonScenario implements LabScenario {
     }
 
     private void runChild(String leg, Map<String, Object> child, Path output, EssentialsPerformanceLabProperties parent) {
-        System.out.println("############# [perf-lab] child start leg=" + leg);
+        log.info("############# [perf-lab] child start leg={}", leg);
         child.put("essentials.lab.metrics-output-file", output.toAbsolutePath().toString());
         child.put("essentials.lab.mode", parent.getMode().name().toLowerCase(Locale.ROOT));
         child.put("essentials.lab.warmup", parent.getWarmup().toString());
@@ -171,7 +171,7 @@ public class EventLogVsPollingVsCdcComparisonScenario implements LabScenario {
         }
         var args = child.entrySet().stream().map(e -> "--" + e.getKey() + "=" + e.getValue()).toArray(String[]::new);
         new SpringApplicationBuilder(EssentialsPerformanceLabApplication.class).web(WebApplicationType.NONE).run(args).close();
-        System.out.println("############# [perf-lab] child done leg=" + leg);
+        log.info("############# [perf-lab] child done leg={}", leg);
     }
 
     /** {@code leg - polling} for the baseline's comparison fields */
