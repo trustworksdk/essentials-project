@@ -21,6 +21,7 @@ import dk.trustworks.essentials.examples.webshop.sales.types.ProductId
 import dk.trustworks.essentials.examples.webshop.sales.types.ShoppingBasketId
 import dk.trustworks.essentials.reactive.command.CommandBus
 import dk.trustworks.essentials.types.Amount
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
@@ -41,6 +42,6 @@ class AddItemToShoppingBasketAPI(private val commandBus: CommandBus) {
             commandBus.send(AddItemToShoppingBasket(basketId, request.product, request.price))
         // 201 when a line was added, 200 when the command was a no-op. Typing the result is also how the
         // caller learns the decider's answer at all - `send` returns whatever the decider returned.
-        return if (event != null) ResponseEntity.status(201).build() else ResponseEntity.ok().build()
+        return if (event != null) ResponseEntity.status(HttpStatus.CREATED).build() else ResponseEntity.ok().build()
     }
 }
