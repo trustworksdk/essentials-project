@@ -27,13 +27,15 @@ import dk.trustworks.essentials.components.workflows.shadow.ShadowOutcome;
 import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgradeRefusedException;
 import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import org.awaitility.Awaitility;
+import org.jdbi.v3.core.statement.*;
 import org.junit.jupiter.api.*;
 
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
-import static dk.trustworks.essentials.components.workflows.persistence.DurableWorkflowsSchemaContributor.ACTIVITY_LEASES_TABLE;
+import static dk.trustworks.essentials.components.workflows.persistence.DurableWorkflowsSchemaContributor.*;
 import static dk.trustworks.essentials.components.workflows.persistence.UpgradeFlow.*;
 import static org.assertj.core.api.Assertions.*;
 
@@ -403,6 +405,36 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         assertThat(summary.retryLater()).isEqualTo(check.retryLater());
         control.release.countDown();
         awaitHistory(running, ActivityCompleted.class);
+    }
+
+    @Test
+    void check_upgrade_all_covers_every_instance_when_one_is_updated_while_the_ids_are_read() {
+        var workflows = startWorkflows(registry(V1, V2_PICKY));
+        // rows of the view only: with no history behind it, each instance the check covers is listed in wouldRefuse
+        var insert = "INSERT INTO " + INSTANCES_TABLE + " (type_name, workflow_id, version, generation, status, attempt, started_at, updated_at, history_size)";
+        jdbi.useHandle(h -> {
+            h.execute(insert + " SELECT ?, 'row-' || n, 1, 0, 'RUNNING', 0, now(), now() - n * interval '1 minute', 1 FROM generate_series(1, 150) n", NAME.toString());
+            h.execute(insert + " VALUES (?, 'stopped', 1, 0, 'COMPLETED', 0, now(), now(), 1), (?, 'version-2', 2, 0, 'RUNNING', 0, now(), now(), 1)",
+                      NAME.toString(), NAME.toString());
+        });
+
+        var check = unitOfWorkFactory.withUnitOfWork(uow -> {
+            // after every read of the view, the least recently updated instance is updated by another transaction
+            uow.handle().getConfig(SqlStatements.class).setSqlLogger(new SqlLogger() {
+                @Override
+                public void logAfterExecution(StatementContext context) {
+                    if (context.getRenderedSql().contains("FROM " + INSTANCES_TABLE)) {
+                        jdbi.useHandle(h -> h.execute("UPDATE " + INSTANCES_TABLE + " SET updated_at = now() WHERE workflow_id = 'row-150'"));
+                    }
+                }
+            });
+            return workflows.checkUpgradeAll(V1.type(), 2);
+        });
+
+        assertThat(check.wouldRefuse().keySet()).containsExactlyInAnyOrderElementsOf(IntStream.rangeClosed(1, 150).mapToObj(n -> WorkflowId.of("row-" + n)).toList());
+        boolean updatedDuringTheRead = jdbi.withHandle(h -> h.createQuery("SELECT updated_at > started_at FROM " + INSTANCES_TABLE + " WHERE workflow_id = 'row-150'")
+                                                             .mapTo(Boolean.class).one());
+        assertThat(updatedDuringTheRead).isTrue();
     }
 
     @Test

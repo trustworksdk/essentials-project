@@ -124,6 +124,27 @@ public final class DurableWorkflowsQueries {
     }
 
     /**
+     * One statement, not pages of {@link #list}: that order follows {@code updated_at}, so an instance updated between
+     * two page reads would be missed and another read twice.
+     * <p>
+     * Compares the stored status, as {@link #countRunningPerVersion()} does: {@link #NOT_STOPPED} holds every status the
+     * VERSION_MISSING overlay replaces and VERSION_MISSING itself, so the overlay would select the same rows.
+     *
+     * @return the id of every instance the view lists as running {@code type} and not stopped ({@link #NOT_STOPPED}),
+     * each once, ordered by id
+     */
+    List<WorkflowId> notStoppedIds(WorkflowType type) {
+        requireNonNull(type, "No type provided");
+        return read(handle -> handle.createQuery("SELECT workflow_id FROM " + INSTANCES_TABLE +
+                                                 " WHERE type_name = :type AND version = :version AND status IN (<statuses>) ORDER BY workflow_id")
+                                    .bind("type", type.name().toString())
+                                    .bind("version", type.version())
+                                    .bindList("statuses", NOT_STOPPED.stream().map(Enum::name).toList())
+                                    .map((rs, context) -> WorkflowId.of(rs.getString("workflow_id")))
+                                    .list());
+    }
+
+    /**
      * @return the number of instances matching {@code filter} (its page is ignored)
      */
     public long count(WorkflowInstanceFilter filter) {

@@ -450,8 +450,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var target = new WorkflowType(from.name(), toVersion);
         registry.upgrade(from, toVersion)
                 .orElseThrow(() -> new IllegalArgumentException("No upgrade of " + from.name() + " from version " + from.version() + " to " + toVersion + " is registered"));
-        // the ids first: each upgrade moves its row, which would shift a page read between upgrades
-        var ids = notStoppedIds(from);
+        var ids = queries.notStoppedIds(from);
         var upgraded = new ArrayList<WorkflowId>();
         var refused = new LinkedHashMap<WorkflowId, String>();
         var retryLater = new HashSet<WorkflowId>();
@@ -483,7 +482,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var wouldUpgrade = new ArrayList<WorkflowId>();
         var wouldRefuse = new LinkedHashMap<WorkflowId, String>();
         var retryLater = new HashSet<WorkflowId>();
-        for (var id : notStoppedIds(from)) {
+        for (var id : queries.notStoppedIds(from)) {
             var loaded = loadForShadow(from.name(), id);
             if (loaded.isEmpty() || loaded.get().history().isEmpty()) {
                 wouldRefuse.put(id, "Workflow " + from.name() + "/" + id + " no longer exists or has no history");
@@ -502,20 +501,6 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         log.debug("Checked the upgrade of {} instance(s) of {} from version {} to {}: {} would upgrade, {} would be refused, {} to retry later",
                   wouldUpgrade.size() + wouldRefuse.size() + retryLater.size(), from.name(), from.version(), toVersion, wouldUpgrade.size(), wouldRefuse.size(), retryLater.size());
         return new UpgradeCheck(from, target, wouldUpgrade, wouldRefuse, retryLater);
-    }
-
-    /** The ids of every instance of {@code type} the instances view lists as not stopped, read before anything changes */
-    private List<WorkflowId> notStoppedIds(WorkflowType type) {
-        var ids = new ArrayList<WorkflowId>();
-        var filter = WorkflowInstanceFilter.all().withType(type).withStatuses(DurableWorkflowsQueries.NOT_STOPPED);
-        for (long offset = 0; ; offset += WorkflowInstanceFilter.DEFAULT_LIMIT) {
-            var page = queries.list(filter.page(offset, WorkflowInstanceFilter.DEFAULT_LIMIT));
-            page.forEach(status -> ids.add(status.id()));
-            if (page.size() < WorkflowInstanceFilter.DEFAULT_LIMIT) {
-                break;
-            }
-        }
-        return ids;
     }
 
     @Override
