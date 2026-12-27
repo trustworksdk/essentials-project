@@ -876,6 +876,9 @@ that appends events or uses a repository, switch to the unit of work's methods.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-15** — the event-log reference names a shared `JSONEventSerializer` wrapper as the place to convert old
+  event shapes (§6).
+- **0.61.1-14** — the foundation reference documents the unit of work's savepoints (§2.21).
 - **0.61.1-13** — the `mongodb.version` stack pin moves to 5.17.0 (§7).
 - **0.61.1-12** — the reactive reference documents `@EventHandlerOrder` (§2.20), and the postgresql-event-store reference
   what `BeforeCommit` subscribers receive when a subscriber appends events (§1.1.4).
@@ -1014,6 +1017,11 @@ Not published; listed because they are the reference for how to use the framewor
   permanent error that is dead-lettered: every consumer rethrows it as a critical error. The plugin ships them (§4).
 - The admin API's LLM docs gave the contract as 40 operations; it has 67 (the shard-owned queue and event-log
   subscription operations were not counted).
+- `LLM/LLM-postgresql-event-log.md` states where old event shapes are converted on the event log (preview, §2.7). The
+  starter gives one `JSONEventSerializer` bean to the event store and to the processors, and the processors do not run
+  `EventStoreInterceptor`s, so a wrapper around that serializer is the supported shared place for a conversion that is
+  the same for every reader; a conversion that differs per subscriber belongs in the handler. The known limits now say
+  that there is no upcasting. The plugin ships it (§4).
 
 ---
 

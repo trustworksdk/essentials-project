@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-15 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-postgresql-event-log.md` names a wrapper around the shared `JSONEventSerializer` as the supported
+  place to convert old event shapes on the event log: the starter gives one serializer bean to the event store and to
+  the processors, which do not run `EventStoreInterceptor`s.
+
 ## 0.61.1-14 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-foundation.md` documents the unit of work's savepoints (`HandleAwareUnitOfWork.savepoint`,

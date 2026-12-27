@@ -98,6 +98,17 @@ Its subscription manager, gap handler, CDC beans, `EventProcessorDependencies` a
 then not declared. Snapshot, closing-books and aggregate admin configurations stay and run on `EventLogEventStore`.
 With the property unset or `false`, nothing is removed.
 
+**One serializer, and old event shapes.** The starter gives the same `JSONEventSerializer` bean to `EventLogEventStore`
+and to `EventLogProcessorDependencies`, so appends, stream loads and every processor (views, reactors, inbox
+processors) read and write events through one instance. There is no upcasting, and processors do not run
+`EventStoreInterceptor`s, so an interceptor converts only what goes through the `EventStore`. The supported shared place
+to convert an old event shape is therefore the serializer: declare a `JSONEventSerializer` bean of your own that wraps
+the default one and converts in `deserialize`; the starter backs off and hands your bean to both. Outside Spring, pass
+the same instance to the event store and to `EventDeserializer`. Use it for a conversion that is the same for every
+reader (a retyped, split or merged field). When subscribers should treat an old event differently, convert in each
+handler instead; a central upcaster registry is not planned. `BeforeCommit` subscribers receive the events just
+appended, which are already in the current shape.
+
 **Schema modes.** `create`: the engine creates its tables; registering an aggregate type creates that type's tables.
 `validate`: the engine's schema is validated when the `EventLog` bean is built, so a missing one fails start-up with
 `SchemaValidationException`. `emit`: an aggregate type's tables go into the emitted script, nothing is written to the
@@ -580,6 +591,8 @@ prepared transaction holds the copy until it is committed or rolled back, and is
   measured 1.04× the classic engine's PostgreSQL CPU per order with one instance and 1.11× with two. Size the database
   for it.
 - **Aggregate types are strings** in the processor constructors and builders, not `AggregateType`.
+- **No upcasting.** The event revision is only stored. Convert old shapes in a shared `JSONEventSerializer` wrapper or in
+  the handler: [Enabling it with the starter](#enabling-it-with-the-starter).
 - **No polling, CDC, `EventStoreSubscriptionManager`, in-transaction event processors or multi-type subscriptions.**
 - **One `EventLog` per `DataSource`.**
 
