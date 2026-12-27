@@ -85,6 +85,7 @@ Related documents:
     The command side — loading aggregates for writing — is a separate track with its own phases (§14).
 
 Two corrections to ideas that came up while discussing this, each explained below:
+
 - `pg_current_snapshot()` does **not** list every running writer (§4.4). The watermark has to read
   `pg_stat_activity.backend_xid`, as the queue does. Marten's liveness probe uses the snapshot and needs a
   timer and tombstones to compensate; this design needs neither (§4.9).
@@ -302,7 +303,7 @@ something is delayed.
 > this change the model passes every invariant in every configuration, including several events per transaction.
 > Cost: a larger tail statement while holes are outstanding, no extra statement (§19, risk 13).
 > [phase-0 record, F1](event-store-redesign-phase0.md#f1-as-written-fresh-breaks-per-aggregate-order-i2).
-
+>
 > **Revision (P0.11, 2026-11-12; decided 2026-11-15).** Re-read the holes in the same statement, but as a `UNION ALL`
 > branch rather than an `OR`: `(SELECT … WHERE global_order > :cursor ORDER BY global_order LIMIT :n) UNION ALL
 > (SELECT … WHERE global_order = ANY(:holes))`, ordered by `global_order` outside. As an `OR`, the predicate is two
@@ -328,7 +329,7 @@ that is not yet resolved. Every `global_order` at or below it is final: either r
 > Proposed: `watermark = min(cursor, lowest unresolved hole − 1)`, where a hole is unresolved until its candidate has
 > retired **and** the hole read has returned and its rows have been published.
 > [phase-0 record, F2](event-store-redesign-phase0.md#f2-the-watermark-needs-two-clarifications).
-
+>
 > **Revision (P0.5 F4, 2026-11-11; decided 2026-11-15).** Where a restarted tail reader starts was not specified.
 > Starting at the head with the watermark at the head loses events (I13): a writer still holding a value below the
 > head is invisible to a catch-up that is let past it. Proposed: a restarted reader starts at the head with one
@@ -506,7 +507,7 @@ read would then reveal nothing about outstanding candidates.)
 > `SELECT u.*, <running> FROM (<tail read> UNION ALL <read of the holes by = ANY>) u ORDER BY u.global_order`, not a
 > `WHERE … OR …`: only the `UNION ALL` form stays on index scans under a generic plan, which the engine gets by default
 > once pgjdbc server-prepares the statement. [phase-0 record, P0.11](event-store-redesign-phase0.md#p011-re-reading-holes-in-the-tail-statement).
-
+>
 > **Revision (P0.12, 2026-11-12; decided 2026-11-15).** Read the running set from `pg_stat_get_activity(NULL)`, the
 > function behind the view, instead of `pg_stat_activity`. It returns the same `backend_xid` from the same
 > per-transaction status snapshot, so P0.2's conditions are unchanged. It saves 70-110 µs per probe at 10-100
@@ -682,14 +683,14 @@ flowchart LR
 > so behind a long writer a `CONTIGUOUS` subscription can attach, overflow and detach repeatedly, one bridge read each
 > time. That is a cost, not a loss, and the model does not measure it: open question, §19 risk 14.
 > [phase-0 record, F3](event-store-redesign-phase0.md#f3-6s-attach-rule-cannot-be-met-behind-a-long-writer).
-
+>
 > **Revision (P0.5 F5, 2026-11-11; decided 2026-11-15).** "Detaches and goes back to catch-up" did not say from
 > where. Resuming from the watermark loses events that were buffered but not yet handled (I13). Proposed: catch-up
 > resumes from §4.7's formula, `min(watermark + 1, lowest buffered order, the order that did not fit) − 1`; an open page
 > of an in-transaction subscription is left out of it and, if the page rolls back, its events go back into the buffer
 > (§8.3); and a `CONTIGUOUS` subscription drops anything at or below the last order it applied, because the catch-up
 > that follows overlaps what the open page committed. [phase-0 record, F5](event-store-redesign-phase0.md#f5-the-position-a-detaching-subscription-resumes-from-was-unspecified).
-
+>
 > **Revision (P0.5 F6, 2026-11-11; decided 2026-11-15).** Detaching instead of blocking is load-bearing for
 > `CONTIGUOUS` correctness, not only for latency. With back-pressure, a `CONTIGUOUS` buffer full of events held back
 > above the watermark blocks the reader, and only the reader can advance the watermark that would release them: after
@@ -836,7 +837,7 @@ event inside it, one resume-point update at the end.
 > ahead of the catch-up, and if it commits, a `CONTIGUOUS` subscription drops every event at or below the last order it
 > applied, because the catch-up that follows overlaps what the page committed. That is what the model does, and it
 > holds I12 and I13 with it; no mutant without them was run. [phase-0 record, F5](event-store-redesign-phase0.md#f5-the-position-a-detaching-subscription-resumes-from-was-unspecified).
-
+>
 > **Revision (P0.13, 2026-11-12; decided 2026-11-15).** Measured in [phase-0 record, P0.13](event-store-redesign-phase0.md#p013-projection-progress-per-event-per-page-and-periodic): a page per transaction is about 2x today's periodic save when the handler issues one statement per event (one
 > round trip per event is then the floor, and pages above about 100 events gain nothing) and 10-13x when the page's
 > writes reach the server at once. Two changes follow. (1) **The fallback backs off.** As written, a page that fails is
