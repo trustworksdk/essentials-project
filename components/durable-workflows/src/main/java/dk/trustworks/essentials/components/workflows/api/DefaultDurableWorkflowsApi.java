@@ -428,7 +428,10 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
         return timeline(history, true);
     }
 
-    /** @param payloads false keeps each entry's payload type name and leaves its payload JSON null */
+    /**
+     * @param payloads false keeps each entry's payload type name and leaves its payload JSON null; the payload in the
+     *                 summary of an ignored fact is then written as {@code <redacted TypeName>}
+     */
     static List<ApiTimelineEntry> timeline(List<HistoryEvent> history, boolean payloads) {
         var entries = new ArrayList<ApiTimelineEntry>(history.size());
         for (int i = 0; i < history.size(); i++) {
@@ -457,7 +460,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                                                                                      convertedSummary(e), e.payloads().isEmpty() ? null : e.payloads());
                 case UpgradeAnnounced e -> entry(i, e.at(), "FACT", name, null, null, summary, null);
                 case WorkflowResumed e -> entry(i, e.at(), "ENGINE", name, null, null, "resumed: " + e.reason(), null);
-                case FactIgnored e -> entry(i, e.at(), "ENGINE", name, null, null, "ignored " + e.fact() + ": " + e.reason(), null);
+                case FactIgnored e -> entry(i, e.at(), "ENGINE", name, null, null, "ignored " + (payloads ? e.fact() : redacted(e.fact())) + ": " + e.reason(), null);
             };
             entries.add(payloads || entry.payload() == null ? entry
                                                             : new ApiTimelineEntry(entry.position(), entry.at(), entry.kind(), entry.event(), entry.step(), entry.attempt(),

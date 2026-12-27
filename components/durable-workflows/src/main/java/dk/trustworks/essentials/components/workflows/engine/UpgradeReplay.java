@@ -44,6 +44,8 @@ import java.util.*;
  * pre-deploy divergence check and an upgrade agree on what contradicts a history.
  */
 public final class UpgradeReplay {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(UpgradeReplay.class);
+
     /**
      * @param newEvents       the effects decided again for the fact that diverged (a diverged instance only)
      * @param announcedEvents the effects the version asks for on the closing {@code UpgradeAnnounced} (an upgrade only)
@@ -175,14 +177,36 @@ public final class UpgradeReplay {
             }
             var match = left.stream().filter(r -> same(r, event, equality)).findFirst();
             if (match.isEmpty()) {
-                return version + " asks for " + describe(event) + ", which the history does not have";
+                log.debug("{} asks for {}; recorded effects not yet matched: {}", version, event, left);
+                return version + " asks for " + describe(event) + ", " + howTheHistoryDiffers(event, left);
             }
             left.remove(match.get());
         }
         if (!left.isEmpty()) {
+            log.debug("{} no longer asks for these recorded effects: {}", version, left);
             return "the history has " + describe(left.getFirst()) + ", which " + version + " no longer asks for";
         }
         return null;
+    }
+
+    /**
+     * The end of the reason for an effect that matches none of {@code left}. An effect recorded with another payload is
+     * told apart from a missing one, because the reason names payload types and the two types may be equal
+     */
+    private static String howTheHistoryDiffers(HistoryEvent asked, List<HistoryEvent> left) {
+        for (var recorded : left) {
+            if (asked instanceof ActivityScheduled a && recorded instanceof ActivityScheduled r && a.step().equals(r.step())) {
+                return "but the history has that step with a different request of type " + typeName(r.request());
+            }
+            if (asked instanceof WorkflowCompleted && recorded instanceof WorkflowCompleted) {
+                return "but the history has a different one: " + describe(recorded);
+            }
+        }
+        return "which the history does not have";
+    }
+
+    private static String typeName(Object payload) {
+        return payload == null ? "null" : payload.getClass().getName();
     }
 
     private static boolean same(HistoryEvent recorded, HistoryEvent replayed, RequestEquality equality) {
@@ -196,7 +220,11 @@ public final class UpgradeReplay {
         };
     }
 
-    /** @return how a reason names {@code event}, e.g. "the result of step 'reserve'" */
+    /**
+     * @return how a reason names {@code event}, e.g. "the result of step 'reserve'". A reader without the payload role
+     * sees reasons, so no payload value is in it: a request, a workflow result and a signal are named by their type, the
+     * input and a step's result not at all
+     */
     public static String describe(HistoryEvent event) {
         return switch (event) {
             case WorkflowStarted ignored -> "the start";
@@ -206,10 +234,10 @@ public final class UpgradeReplay {
             case HistoryEvent.SignalReceived e -> "signal " + (e.signal() == null ? "null" : e.signal().getClass().getSimpleName());
             case HistoryEvent.CancelRequested ignored -> "the cancel request";
             case HistoryEvent.UpgradeAnnounced e -> "the upgrade from version " + e.from().version() + " to " + e.to().version();
-            case ActivityScheduled e -> "step '" + e.step() + "' with request " + e.request();
+            case ActivityScheduled e -> "step '" + e.step() + "' with a request of type " + typeName(e.request());
             case TimerStarted e -> "timer '" + e.timer() + "'";
             case TimerCancelled e -> "cancelling timer '" + e.timer() + "'";
-            case WorkflowCompleted e -> "completion with " + e.result();
+            case WorkflowCompleted e -> e.result() == null ? "completion without a result" : "completion with a result of type " + e.result().getClass().getName();
             case WorkflowFailed e -> "failure '" + e.reason() + "'";
             default -> event.getClass().getSimpleName();
         };

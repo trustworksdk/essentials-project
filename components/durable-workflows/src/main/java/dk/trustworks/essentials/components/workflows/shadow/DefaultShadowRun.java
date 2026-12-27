@@ -33,6 +33,8 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * a live instance (phase 8) it first replays the instance's history. See {@link ShadowRun} for how a run proceeds.
  */
 final class DefaultShadowRun implements ShadowRun {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(DefaultShadowRun.class);
+
     private static final WorkflowId SHADOW_ID = WorkflowId.of("shadow-run");
 
     private record ScriptedSignal(Duration after, Object signal) {
@@ -296,6 +298,11 @@ final class DefaultShadowRun implements ShadowRun {
                 TransitionResult<?> result;
                 try {
                     result = apply(fact.fact(), fact instanceof WorkflowStarted started ? started.businessKey() : null);
+                } catch (NonDeterministicWorkflowException e) {
+                    // its message holds the fact and both effect lists with their payloads, which not every reader of the reason may see
+                    log.debug("Shadow run of workflow {}/{} diverges: {}", definition.type(), id, e.getMessage());
+                    divergence = version + " is not deterministic: replaying " + UpgradeReplay.describe(fact) + " twice, decide returned different effects";
+                    return;
                 } catch (RuntimeException e) {
                     divergence = version + " failed while replaying " + UpgradeReplay.describe(fact) + ": " + e;
                     return;

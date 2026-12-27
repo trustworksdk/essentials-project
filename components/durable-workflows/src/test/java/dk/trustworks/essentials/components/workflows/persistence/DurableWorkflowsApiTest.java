@@ -47,6 +47,7 @@ class DurableWorkflowsApiTest {
     private final Set<String>        granted = new HashSet<>();
     private final List<String>       calls   = new ArrayList<>();
     private       WorkflowInstanceStatus status = WorkflowInstanceStatus.WAITING_SIGNAL;
+    private       List<HistoryEvent>  history = history();
     private       DurableWorkflowsApi api;
     private       EssentialsSecurityProvider security;
     private       DurableWorkflows engine;
@@ -76,7 +77,7 @@ class DurableWorkflowsApiTest {
             return switch (method.getName()) {
                 case "status" -> KNOWN.equals(args[1]) ? Optional.of(new WorkflowStatus(UpgradeFlow.V1.type(), KNOWN, 0, status, null, 0, null, null, T0, T0, null))
                                                        : Optional.empty();
-                case "history" -> history();
+                case "history" -> history;
                 case "resume" -> true;
                 case "upgrade" -> WorkflowType.of(NAME.toString(), (Integer) args[2]);
                 case "shadowUpgrade" -> ShadowRun.fromHistory(UpgradeFlow.V2, KNOWN, 0, history()).upgrade(UpgradeFlow.V1_TO_V2);
@@ -489,6 +490,23 @@ class DurableWorkflowsApiTest {
                          .anyMatch(line -> line.contains("<redacted " + UpgradeFlow.Reserve.class.getName() + ">"))
                          .anyMatch(line -> line.contains("<redacted " + UpgradeFlow.Go.class.getName() + ">"))
                          .anyMatch(line -> line.contains("Complete[result=<redacted java.lang.String>]"));
+    }
+
+    @Test
+    void the_summary_of_an_ignored_fact_shows_its_payload_to_a_payload_reader_only() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        history = List.of(new FactIgnored(new Fact.ActivityCompleted(StepId.of("ship"), "secret-result"), "instance is COMPLETED", T0),
+                          new FactIgnored(new Fact.SignalReceived(new UpgradeFlow.Go("secret-signal")), "instance is COMPLETED", T0));
+
+        assertThat(api.getInstance("p", NAME, KNOWN).orElseThrow().timeline())
+                .extracting(ApiTimelineEntry::summary)
+                .containsExactly("ignored ActivityCompleted[step=ship, result=<redacted java.lang.String>]: instance is COMPLETED",
+                                 "ignored SignalReceived[signal=<redacted " + UpgradeFlow.Go.class.getName() + ">]: instance is COMPLETED");
+
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
+        var summaries = api.getInstance("p", NAME, KNOWN).orElseThrow().timeline().stream().map(ApiTimelineEntry::summary).toList();
+        assertThat(summaries.get(0)).contains("secret-result");
+        assertThat(summaries.get(1)).contains("secret-signal");
     }
 
     @Test

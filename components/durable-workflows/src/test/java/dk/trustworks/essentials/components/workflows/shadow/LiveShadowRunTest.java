@@ -166,6 +166,54 @@ class LiveShadowRunTest {
         assertThat(result.unstubbed()).isEmpty();
     }
 
+    /** Schedules {@code step} with {@code request} on the start and completes with {@code result} on the step's result */
+    private record Replaying(String step, java.util.function.Supplier<String> request, String result) implements WorkflowDefinition<String, String> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("Replaying", 1);
+        }
+
+        @Override
+        public String initialState(String input) {
+            return input;
+        }
+
+        @Override
+        public String evolve(String state, Fact fact, Instant at) {
+            return state;
+        }
+
+        @Override
+        public List<Effect> decide(String state, Fact fact, Instant at) {
+            return fact instanceof Fact.Started ? List.of(Effects.schedule(step, request.get())) : List.of(Effects.complete(result));
+        }
+    }
+
+    @Test
+    void a_divergence_reason_names_steps_and_payload_types_but_no_payload_values() {
+        var recording = new Replaying("a", () -> "secret-request", "secret-result");
+        var loop = TransitionLoop.inMemory();
+        loop.start(recording, ID, "in", T0);
+        loop.transition(recording, ID, new Fact.ActivityCompleted(StepId.of("a"), "r"), T0.plusSeconds(1));
+        var history = loop.store().load(recording.type().name(), ID);
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+
+        assertThat(divergence(new Replaying("b", () -> "secret-request", "secret-result"), history))
+                .isEqualTo("after the start, version 1 asks for step 'b' with a request of type java.lang.String, which the history does not have");
+        assertThat(divergence(new Replaying("a", () -> "secret-changed", "secret-result"), history))
+                .isEqualTo("after the start, version 1 asks for step 'a' with a request of type java.lang.String, " +
+                           "but the history has that step with a different request of type java.lang.String");
+        assertThat(divergence(new Replaying("a", () -> "secret-request", "secret-other"), history))
+                .isEqualTo("after the result of step 'a', version 1 asks for completion with a result of type java.lang.String, " +
+                           "but the history has a different one: completion with a result of type java.lang.String");
+        assertThat(divergence(new Replaying("a", () -> "secret-" + calls.incrementAndGet(), "secret-result"), history))
+                .contains("the start").contains("not deterministic").doesNotContain("secret");
+    }
+
+    private static String divergence(WorkflowDefinition<?, ?> definition, List<HistoryEvent> history) {
+        return ((ShadowOutcome.Diverged) ShadowRun.fromHistory(definition, ID, 0, history).run().outcome()).reason();
+    }
+
     @Test
     void the_history_is_read_through_its_recorded_upgrades() {
         var history = new ArrayList<>(history(waitingOrder()));

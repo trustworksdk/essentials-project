@@ -652,7 +652,8 @@ public final class TransitionLoop {
         for (var effect : effects) {
             requireNonNull(effect, "decide returned a null effect");
             if (terminal != null) {
-                return diverged("decide returned " + effect + " after the terminal effect " + terminal + " in the same list");
+                log.debug("Workflow {}/{} diverges: decide returned {} after the terminal effect {}", type, id, effect, terminal);
+                return diverged("decide returned " + describe(effect) + " after the terminal effect " + describe(terminal) + " in the same list");
             }
             HistoryEvent event = null;
             switch (effect) {
@@ -665,8 +666,10 @@ public final class TransitionLoop {
                             dropped.add(effect);
                             continue;
                         }
-                        return diverged("step '" + schedule.step() + "' is in the history with request " + existing.get().request() +
-                                        ", and decide asked for it again with a different request " + schedule.request());
+                        log.debug("Workflow {}/{} diverges: step '{}' is in the history with request {}, and decide asked for it again with {}", type, id,
+                                  schedule.step(), existing.get().request(), schedule.request());
+                        return diverged("step '" + schedule.step() + "' is in the history with a request of type " + existing.get().request().getClass().getName() +
+                                        ", and decide asked for it again with a different request of type " + schedule.request().getClass().getName());
                     }
                     var activityType = activityTypes.activityTypeFor(schedule.request().getClass());
                     if (activityType.isEmpty()) {
@@ -717,6 +720,21 @@ public final class TransitionLoop {
         return new Plan(events, recorded, dropped, null);
     }
 
+    /** How a divergence reason names {@code effect}: its kind and its step or timer, never a payload value */
+    private static String describe(Effect effect) {
+        var kind = effect.getClass().getSimpleName();
+        return switch (effect) {
+            case Effect.ScheduleActivity e -> kind + " of step '" + e.step() + "'";
+            case Effect.StartTimer e -> kind + " of timer '" + e.timer() + "'";
+            case Effect.CancelTimer e -> kind + " of timer '" + e.timer() + "'";
+            case Effect.Complete _, Effect.Fail _, Effect.ContinueAsNew _ -> kind;
+        };
+    }
+
+    /**
+     * @param reason stored in the history and shown to every reader of the instance, so it names payload types, not
+     *               payload values
+     */
     private static Plan diverged(String reason) {
         return new Plan(List.of(), List.of(), List.of(), reason);
     }

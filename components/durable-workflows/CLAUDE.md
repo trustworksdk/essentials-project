@@ -125,5 +125,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   for changes, and `essentials_workflow_payload_reader` (G124), which gates no operation but decides whether
   `getInstance`'s timeline payloads and `shadow`'s result and trace payloads come back (as the queues'
   `QUEUE_PAYLOAD_READER` does); without it they are null or `<redacted TypeName>`, the type names kept.
-  `essentials_admin` has all three. A shadow stub may name `exceptionType` (G125): `shadow.StubFailure` writes it into
+  `essentials_admin` has all three. Reasons and timeline summaries go to every reader: name steps and payload types in
+  them, never concatenate a `Fact`, an `Effect` or a payload. Exception: an ignored fact's summary shows the fact to a
+  payload reader and `redacted(Fact)` to others. A shadow stub may name `exceptionType` (G125): `shadow.StubFailure` writes it into
   `Failure.exceptionType` without loading a class.

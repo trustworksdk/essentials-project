@@ -178,7 +178,8 @@ class TransitionLoopTest {
         var result = loop.transition(definition, ID, new SignalReceived("s"), T0.plusSeconds(1));
 
         assertThat(result.view().status()).isEqualTo(WorkflowInstanceStatus.DIVERGED);
-        assertThat(result.view().stopReason()).get().asString().contains("step 'a'").contains("first").contains("second");
+        assertThat(result.view().stopReason()).get().asString().contains("step 'a'").contains(Req.class.getName()).doesNotContain("first", "second");
+        assertThat(result.view().toStatus(ID, 0).orElseThrow().lastError()).contains("step 'a'").doesNotContain("first", "second");
         assertThat(result.recorded()).isEmpty();
         assertThat(result.view().pendingTimers()).isEmpty();
         assertThat(result.appended()).hasSize(2).last().isInstanceOf(WorkflowDiverged.class);
@@ -257,12 +258,12 @@ class TransitionLoopTest {
 
     @Test
     void an_effect_after_a_terminal_effect_in_the_same_list_diverges() {
-        var definition = new Scripted((s, f) -> List.of(complete("done"), schedule("a", new Req("x"))));
+        var definition = new Scripted((s, f) -> List.of(complete("secret-result"), schedule("a", new Req("secret-request"))));
 
         var result = loop.start(definition, ID, "in", T0);
 
         assertThat(result.view().status()).isEqualTo(WorkflowInstanceStatus.DIVERGED);
-        assertThat(result.view().stopReason()).get().asString().contains("after the terminal effect");
+        assertThat(result.view().stopReason()).contains("decide returned ScheduleActivity of step 'a' after the terminal effect Complete in the same list");
     }
 
     @Test

@@ -32,8 +32,9 @@ import java.util.*;
  * <p>
  * Application payloads in a response need {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER} (or
  * {@code ESSENTIALS_ADMIN}), like the queues' {@code QUEUE_PAYLOAD_READER}. Without it the payload JSON is
- * {@code null} and the payload type name stays: in {@link #getInstance} each timeline entry's {@code payload}, in
- * {@link #shadow} the {@code result} and each trace line's payloads (written as {@code <redacted TypeName>}).
+ * {@code null} and the payload type name stays: in {@link #getInstance} each timeline entry's {@code payload}
+ * (and the payload in an ignored fact's summary, written as {@code <redacted TypeName>}), in {@link #shadow} the
+ * {@code result} and each trace line's payloads (written as {@code <redacted TypeName>}).
  */
 public interface DurableWorkflowsApi {
     /**
