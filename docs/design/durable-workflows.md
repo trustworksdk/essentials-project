@@ -607,6 +607,7 @@ Long-running instances outlive deploys, so a definition changes while instances 
 version the single answer to "which code runs this instance".
 
 **1. What needs a new version.** Any change to what the definition asks for:
+
 - adding, removing, reordering or renaming a step id
 - changing a step's request or result type, or the request it builds
 - changing which branch is taken for a given history
@@ -616,6 +617,7 @@ request and result (a new warehouse client, a bug fix in `ReserveStockActivity`)
 contract.
 
 **2. Versions run side by side, and routing is explicit.**
+
 - Each version is its own class: `OrderFulfilmentFlowV1` and `OrderFulfilmentFlowV2` both return type
   `OrderFulfilment`, with versions 1 and 2. Registration refuses two classes for the same name and version.
 - `WorkflowStarted` records the version. Every transition of the instance loads the definition registered for that
@@ -652,6 +654,7 @@ public final class OrderFulfilmentV1ToV2 implements WorkflowUpgrade {
 ```
 
 How an upgrade runs:
+
 - **Trigger.** It is started by an operator, for one instance (`DurableWorkflows.upgrade(type, id, toVersion)`) or
   for every instance of a version (`upgradeAll(from, toVersion)`, which returns an `UpgradeSummary`); the admin API
   exposes both in phase 9. Upgrades are never automatic on deploy. A refused upgrade throws
@@ -740,6 +743,7 @@ ways to place it:
 
 **4. Divergence is the backstop, not the versioning mechanism.** If a definition changes without a version bump, the
 first transition that notices appends `WorkflowDiverged` and stops the instance instead of corrupting it. Examples:
+
 - a step id the history recorded is no longer asked for at that point
 - a step is asked for with a different request
 - a step's result no longer deserialises
@@ -869,6 +873,7 @@ background load that keeps changing accounts while the import runs. It is not pa
 | 9 | Write the report; on any failure after step 7 began, it lists exactly which chunks applied | activity | No half-applied file is ever unaccounted for |
 
 Faults to pass:
+
 - kill an instance during each of steps 2, 4 and 7
 - restart the database during step 7
 - deploy a new definition version mid-run: running instances stay on the old version
@@ -884,6 +889,7 @@ booking. Today this is spread over several reactions (`OrderLedgerProcessor`, `E
 `SettlementLedgerProcessor`).
 
 What it proves:
+
 - **Volume.** One workflow per order, at the order-flow load generator's rate. Measure transitions per second and
   step-to-step latency against today's reactions, with equal burst counts.
 - **Long waits at scale.** Hundreds of thousands of workflows waiting on T+2 timers.
@@ -892,6 +898,7 @@ What it proves:
   stuck.
 
 The withdrawal flow is a smaller second case:
+
 - hold funds, then submit to the payment gateway, then wait for the webhook
 - the bank returns the payment days later, and the flow credits the return
 - that return is a compensation arriving after "success"
@@ -899,6 +906,7 @@ The withdrawal flow is a smaller second case:
 ### E3 — Webshop: the order flow, rewritten and then expanded
 
 Today the webshop (Kotlin, `presentation` branch) builds this from hand-written automations:
+
 - `HoldFundsOnOrderPlacedPolicy`
 - packaging by a person
 - `CaptureFundsWhenPackagedPolicy`
@@ -910,6 +918,7 @@ Today the webshop (Kotlin, `presentation` branch) builds this from hand-written 
 tests and failure behaviour side by side. This is the teaching example and the Kotlin DSL's first user.
 
 **Step 2, expand:**
+
 - customer cancellation at any point, with compensation (release the hold, refund the capture)
 - a packaging deadline that escalates, then cancels
 - partial shipment of a split order using child workflows
