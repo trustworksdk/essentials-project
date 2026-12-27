@@ -352,7 +352,6 @@ Queues whose new messages are all delayed are not announced; remote consumers fi
   `PostgresqlDurableQueuesBoundedStatementsIT` (5 tests, about 2.5 s: chunked reset, multi-queue reset, SKIP LOCKED
   against a held row lock, chunked purge, purge rollback inside a unit of work). Release note §2.2.
 
-
 ### Step 5 measured and dropped - 2026-11-29
 
 `ClassicQueueSoakIT` (perf lab, gated by `-Dbenchmark.run=true`): 600 msgs/s, 200-byte payloads, 20

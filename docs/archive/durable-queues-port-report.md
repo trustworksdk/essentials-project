@@ -1,8 +1,8 @@
+# Durable Queues Port Report
+
 > **ARCHIVED (2026-11-08).** A dated experiment report. Every takeaway was verified and turned into fixes in [`durable-queues-improvement-plan.md`](durable-queues-improvement-plan.md); what was still open is in [`../plans/README.md`](../plans/README.md).
 
 Essentials 0.60.0 · postgresql-queue · Rust port experiment
-
-# Durable Queues Port Report
 
 We ported a focused part of Java Essentials Durable Queues to Rust, checked it against the real Java on one PostgreSQL schema, and benchmarked both. The port met the experiment's goals. The bigger payoff is a list of concrete improvements for the Java implementation, several of them measured.
 
