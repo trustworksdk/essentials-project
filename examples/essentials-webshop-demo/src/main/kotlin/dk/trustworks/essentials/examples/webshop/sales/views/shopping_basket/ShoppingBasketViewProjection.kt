@@ -86,13 +86,13 @@ class ShoppingBasketViewProjection(
         }
         if (existing.quantity <= 1) {
             repository.delete(existing)
-            return
+        } else {
+            // The event carries the price of the unit that was removed, so there is nothing to derive here.
+            existing.quantity -= 1
+            existing.linePrice = existing.linePrice.subtract(e.price)
+            existing.lastEventOrder = event.eventOrder().toLong()
+            repository.save(existing)
         }
-        // The event carries the price of the unit that was removed, so there is nothing to derive here.
-        existing.quantity -= 1
-        existing.linePrice = existing.linePrice.subtract(e.price)
-        existing.lastEventOrder = event.eventOrder().toLong()
-        repository.save(existing)
     }
 
     @MessageHandler
