@@ -46,8 +46,11 @@
         selected: null,           // { type, workflowId }
         flash: null,              // { kind, text } after an action
         shadow: { type: '', version: '', workflowId: '', input: '', stubs: '[]', signals: '[]', mode: 'STRICT', startingAt: '',
-                  result: null, error: null }
+                  result: null, resultVersion: null, error: null }   // resultVersion: the version the run behind result asked for
     };
+    /* The shadow form's fields and the wf.shadow property each is kept in */
+    const SHADOW_FIELDS = { wfShType: 'type', wfShVersion: 'version', wfShId: 'workflowId', wfShMode: 'mode', wfShStart: 'startingAt',
+                            wfShInput: 'input', wfShStubs: 'stubs', wfShSignals: 'signals' };
     /* The context of the latest render: its host, the viewer's capabilities, and refresh. */
     let ctx = null;
     const refresh = () => ctx?.refresh();
@@ -530,10 +533,11 @@
         /* A redacted result keeps its type: the result is null, resultType is not. */
         const result = r.result != null ? `<pre class="code wf-pre">${json(r.result)}</pre>`
                      : r.resultType ? `<div class="nil">${esc(r.resultType)} · result not returned</div>` : '';
-        /* A live shadow under another version than the instance's previews the registered upgrade to that version. */
+        /* A live shadow under another version than the instance's previews the registered upgrade to that version.
+           s.version may have been edited since the run, so the banner names the version the run asked for. */
         const upgrade = r.upgradeFromVersion != null
             ? `<div class="banner banner-info"><span aria-hidden="true">●</span><div>Previewed the upgrade from version ${num(r.upgradeFromVersion)}
-                 to ${s.version ? `version ${esc(s.version)}` : 'the requested version'}. Nothing was changed.</div></div>`
+                 to ${s.resultVersion ? `version ${esc(s.resultVersion)}` : 'the requested version'}. Nothing was changed.</div></div>`
             : '';
         return `${upgrade}<div class="kpi-row">
             ${tile('Outcome', badge(kind, String(r.outcome)), r.reason ? esc(r.reason) : '')}
@@ -694,9 +698,9 @@
 
     async function runShadow() {
         const s = wf.shadow;
-        Object.assign(s, { type: field('wfShType').trim(), version: field('wfShVersion'), workflowId: field('wfShId').trim(),
-                           mode: field('wfShMode'), startingAt: field('wfShStart').trim(), input: field('wfShInput'),
-                           stubs: field('wfShStubs'), signals: field('wfShSignals'), result: null, error: null });
+        /* Read the fields once more: a type that was only preselected, never picked, is not in wf.shadow yet */
+        Object.entries(SHADOW_FIELDS).forEach(([id, key]) => { s[key] = field(id); });
+        Object.assign(s, { type: s.type.trim(), workflowId: s.workflowId.trim(), startingAt: s.startingAt.trim(), result: null, error: null });
         try {
             if (!s.type) throw { message: 'Pick the workflow type to shadow.' };
             if (s.startingAt && !s.workflowId) {
@@ -715,6 +719,7 @@
                 startingAt: startingAt ? startingAt.toISOString() : null
             };
             s.result = await api(`/workflows/${enc(s.type)}/shadow`, { method: 'POST', body: JSON.stringify(request) });
+            s.resultVersion = request.version;
         } catch (err) {
             s.error = err;
         }
@@ -793,6 +798,12 @@
             if (help) return openHelp(help.dataset.wfHelp);
             if (e.target.closest('[data-wf-shadow]')) return runShadow();
             if (e.target.closest('[data-wf-shadow-this]')) return shadowThis(e.target.closest('.wf-actions').dataset);
+        });
+
+        /* Keep what is typed or picked in the shadow form: every re-render rebuilds the form from wf.shadow */
+        host.addEventListener('input', (e) => {
+            const key = SHADOW_FIELDS[e.target.id];
+            if (key) wf.shadow[key] = e.target.value;
         });
 
         /* Choosing a type applies the filter at once, as Enter does in the Version field */

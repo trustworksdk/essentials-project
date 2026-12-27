@@ -64,6 +64,11 @@ class WorkflowsUiContractParityTest {
     /** {@code if (s.startingAt && !s.workflowId) {}, operands in either order; the match ends at the block's {@code {}. */
     private static final Pattern SHADOW_GUARD = Pattern.compile(
             "if\\s*\\(\\s*(?:s\\.startingAt\\s*&&\\s*!\\s*s\\.workflowId|!\\s*s\\.workflowId\\s*&&\\s*s\\.startingAt)\\s*\\)\\s*\\{");
+    /** The body of the {@code SHADOW_FIELDS} object literal, and one {@code fieldId: 'property'} entry of it. */
+    private static final Pattern SHADOW_FIELDS      = Pattern.compile("const SHADOW_FIELDS = \\{([^}]+)};");
+    private static final Pattern SHADOW_FIELD_ENTRY = Pattern.compile("(\\w+): '(\\w+)'");
+    /** The id of a field of the shadow form. */
+    private static final Pattern SHADOW_FIELD_ID    = Pattern.compile("\\bwfSh\\w+");
     private static final String  SHADOW_CALL  = "api(`/workflows/${enc(s.type)}/shadow`";
 
     private static Set<String>              contractPaths;
@@ -485,6 +490,42 @@ class WorkflowsUiContractParityTest {
         assertThat(workflowsJs).as("readFilters keeps the version only with a type")
                                .contains("wf.version = wf.type ? field('wfVersion').trim() : '';")
                                .doesNotContain("wf.version = field('wfVersion')");
+    }
+
+    /**
+     * A re-render rebuilds the shadow form from {@code wf.shadow}, so each of its fields is in {@code SHADOW_FIELDS} and the
+     * view's {@code input} listener copies the field there as the operator edits it. The result names the version its own
+     * run asked for, not the one now in the form.
+     */
+    @Test
+    void a_re_render_keeps_what_was_typed_in_the_shadow_form() {
+        var formStart = workflowsJs.indexOf("function shadowCard()");
+        assertThat(formStart).as("shadowCard is found").isNotNegative();
+        var form     = workflowsJs.substring(formStart, workflowsJs.indexOf("function shadowResult()", formStart));
+        var rendered = new TreeSet<String>();
+        SHADOW_FIELD_ID.matcher(form).results().forEach(match -> rendered.add(match.group()));
+
+        var declaration = SHADOW_FIELDS.matcher(workflowsJs);
+        assertThat(declaration.find()).as("SHADOW_FIELDS is declared").isTrue();
+        var kept = new TreeMap<String, String>();
+        SHADOW_FIELD_ENTRY.matcher(declaration.group(1)).results().forEach(match -> kept.put(match.group(1), match.group(2)));
+
+        assertThat(kept).as("the wf.shadow property each field is kept in")
+                        .containsOnly(Map.entry("wfShType", "type"),
+                                      Map.entry("wfShVersion", "version"),
+                                      Map.entry("wfShId", "workflowId"),
+                                      Map.entry("wfShMode", "mode"),
+                                      Map.entry("wfShStart", "startingAt"),
+                                      Map.entry("wfShInput", "input"),
+                                      Map.entry("wfShStubs", "stubs"),
+                                      Map.entry("wfShSignals", "signals"));
+        assertThat(rendered).as("the fields the shadow form renders").isEqualTo(kept.keySet());
+        assertThat(workflowsJs).as("the input listener keeps wf.shadow current")
+                               .containsPattern("host\\.addEventListener\\('input', \\(e\\) => \\{\\s*"
+                                                + "const key = SHADOW_FIELDS\\[e\\.target\\.id];\\s*"
+                                                + "if \\(key\\) wf\\.shadow\\[key] = e\\.target\\.value;");
+        assertThat(workflowsJs).as("the previewed upgrade names the version the run asked for")
+                               .contains("s.resultVersion = request.version;", "${s.resultVersion ? `version ${esc(s.resultVersion)}`");
     }
 
     private static Set<String> names(String list) {

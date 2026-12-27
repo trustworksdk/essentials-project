@@ -34,7 +34,7 @@ instance (summary tiles, last error, actions, steps with their attempts and the 
 facts, effects and engine records), and a shadow form (type, version, optional workflow id for a live shadow, input,
 stubs and signals as JSON, mode, clock start as a local date-time picker sent as an instant) showing outcome, replayed, unstubbed, the result (or its type when
 redacted) and the trace, plus "Previewed the upgrade from version N" when `upgradeFromVersion` is set. An instance's detail has *Shadow run…*, which fills that form for the instance
-(newest registered version above its own, `LENIENT`) without running it. *Check upgrade*
+(newest registered version above its own, `LENIENT`) without running it. An `input` listener copies each edited field of the form into `wf.shadow` (`SHADOW_FIELDS`), so a re-render keeps it. *Check upgrade*
 is the read-only dry run of *Upgrade all* (`GET …/upgrade-check`, reader role only, so not gated on `write`): asks for
 the target version, then lists would upgrade / would be refused (with reasons) / retry later (each a collapsed, scrolling list with its count, so hundreds of ids keep the buttons on screen) and says
 nothing changed; for a writer, with something to upgrade, its button is *Upgrade all…*, which opens the real (confirmed)
@@ -51,7 +51,7 @@ No Docker.
 
 | Test | Gates |
 |---|---|
-| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (12 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable); the condition each action button of the detail is enabled under; the Version filter needs a type |
+| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (12 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable); the condition each action button of the detail is enabled under; the Version filter needs a type; every field of the shadow form is kept in `wf.shadow` as it is edited |
 | `WorkflowsAdminViewRenderTest` | The console's real `index.html` renders the nav entry, section, stylesheet and script for a reader (and `data-granted="write"` for a writer or admin), and none of it for a viewer with only the writer or payload role, or none |
 | `DurableWorkflowsAdminUiAutoConfigurationTest` | The view bean exists only with the workflows API and the console; `ContributedAdminViews` accepts it; the console's controller is not replaced; both switches; assets packaged; registration |
 
