@@ -72,6 +72,12 @@ class CardGatewayWebhookAPI(
 
         /** Where the gateway puts the signature. Named here because the gateway simulator sends it. */
         const val SIGNATURE_HEADER: String = "X-Gateway-Signature"
+
+        /** The wait before the first redelivery, and the base the backoff multiplies for the ones after it. */
+        private val REDELIVERY_DELAY: Duration = Duration.ofMillis(200)
+        private const val FOLLOWUP_REDELIVERY_DELAY_MULTIPLIER = 1.2
+        private val MAX_FOLLOWUP_REDELIVERY_DELAY: Duration = Duration.ofSeconds(3)
+        private const val MAX_REDELIVERIES = 20
     }
 
     /**
@@ -90,11 +96,11 @@ class CardGatewayWebhookAPI(
             .numberOfParallelMessageConsumers(1)
             .redeliveryPolicy(
                 RedeliveryPolicy.exponentialBackoff()
-                    .setInitialRedeliveryDelay(Duration.ofMillis(200))
-                    .setFollowupRedeliveryDelay(Duration.ofMillis(200))
-                    .setFollowupRedeliveryDelayMultiplier(1.2)
-                    .setMaximumFollowupRedeliveryDelayThreshold(Duration.ofSeconds(3))
-                    .setMaximumNumberOfRedeliveries(20)
+                    .setInitialRedeliveryDelay(REDELIVERY_DELAY)
+                    .setFollowupRedeliveryDelay(REDELIVERY_DELAY)
+                    .setFollowupRedeliveryDelayMultiplier(FOLLOWUP_REDELIVERY_DELAY_MULTIPLIER)
+                    .setMaximumFollowupRedeliveryDelayThreshold(MAX_FOLLOWUP_REDELIVERY_DELAY)
+                    .setMaximumNumberOfRedeliveries(MAX_REDELIVERIES)
                     .setDeliveryErrorHandler(
                         MessageDeliveryErrorHandler.stopRedeliveryOn(IllegalArgumentException::class.java)
                     )
