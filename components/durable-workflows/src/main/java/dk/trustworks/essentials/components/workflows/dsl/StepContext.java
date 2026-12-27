@@ -55,9 +55,25 @@ public interface StepContext {
                Function<? super R, Object> compensation);
 
     /**
-     * Schedules a step without suspending, with {@link ActivityOptions#defaults()}.
+     * Schedules a step without suspending, with {@link ActivityOptions#defaults()}. The step has no compensation: work it
+     * completed is not undone by a failure or a cancel, which only wait for it to complete or fail. Use
+     * {@link #async(String, Object, Class, Function)} for a step that must be undone.
      */
     <R> StepHandle<R> async(String id, Object request, Class<R> resultType);
+
+    /**
+     * As {@link #async(String, Object, Class)}, and registers a compensation request for the step once it completed.
+     * <p>
+     * The compensation is registered as soon as the step's result is in the history, whether or not the run awaited it,
+     * so a step that is still running when the workflow fails or is cancelled is compensated too once it completes. A
+     * run that returns, or continues as new, while the step is open ends the workflow, or this generation, without
+     * waiting for the step, and nothing is compensated.
+     *
+     * @param compensation computes the request from the step's result. It runs inside this call on every re-run that has
+     *                     the result, also before the run awaits it, so it must depend only on the result and on values
+     *                     known before this call, and must not call this context. {@code null} from it: nothing to undo
+     */
+    <R> StepHandle<R> async(String id, Object request, Class<R> resultType, Function<? super R, Object> compensation);
 
     /**
      * Suspends until every handle is done.
@@ -92,12 +108,29 @@ public interface StepContext {
     /**
      * One step per chunk: chunk {@code n} gets step id {@code <id>#chunk-<nnnn>}. At most {@code maxParallel} chunks
      * are in flight; the next are scheduled as earlier ones complete. Returns the results in chunk order.
+     * <p>
+     * The chunks have no compensation: chunks that completed are not undone by a failure or a cancel, which only wait for
+     * the chunks still running. Use the overload with a compensation for chunks that must be undone.
      *
      * @param requestForChunk the request for chunk {@code n}, numbered from 0
-     * @throws StepFailedException for the first chunk that failed, in history order
+     * @throws StepFailedException for the first chunk that failed, in history order; chunks already scheduled may still
+     *                             be running then
      */
     <R> List<R> forEachChunk(String id, long totalItems, int chunkSize, int maxParallel,
                              LongFunction<Object> requestForChunk, Class<R> resultType);
+
+    /**
+     * As {@link #forEachChunk(String, long, int, int, LongFunction, Class)}, and registers a compensation request for
+     * each chunk once it completed: chunk {@code n} is undone by step {@code <id>#chunk-<nnnn>#compensate}. That includes
+     * the chunks that completed before another chunk failed, and those still running then, once they complete.
+     *
+     * @param compensation computes the request from one chunk's result. It runs inside this call on every re-run that has
+     *                     the chunk's result, so it must depend only on the result and on values known before this call,
+     *                     and must not call this context. {@code null} from it: nothing to undo
+     */
+    <R> List<R> forEachChunk(String id, long totalItems, int chunkSize, int maxParallel,
+                             LongFunction<Object> requestForChunk, Class<R> resultType,
+                             Function<? super R, Object> compensation);
 
     /**
      * The timestamp of the fact at the run's position: the current fact's timestamp the first time a line runs, and
@@ -118,8 +151,9 @@ public interface StepContext {
 
     /**
      * Runs the registered compensations one at a time, in reverse completion order, as {@code <step>#compensate} steps, then fails
-     * the workflow once every one has completed or failed. Use as
-     * {@code throw ctx.failAndCompensate("...")}.
+     * the workflow once every one has completed or failed and no parallel step the run scheduled is still open. A step
+     * that completes during that wait is compensated too when it was given a compensation; a parallel step without one is
+     * waited for but not undone. Use as {@code throw ctx.failAndCompensate("...")}.
      */
     WorkflowFailedException failAndCompensate(String reason);
 

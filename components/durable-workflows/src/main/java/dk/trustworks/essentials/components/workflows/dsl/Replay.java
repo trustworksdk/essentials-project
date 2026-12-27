@@ -52,6 +52,7 @@ final class Replay implements StepContext {
     private       StepSuspension      suspension;
     private       boolean             terminalRequested;
     private       String              failureReason;
+    private       int                 failureSeq;
 
     Replay(StepJournal journal) {
         this.journal = journal;
@@ -82,12 +83,28 @@ final class Replay implements StepContext {
     }
 
     /**
-     * The registered compensations in reverse completion order, each as {@code <step>#compensate}, one at a time
-     * (G53); {@code Fail} once every one has completed or failed.
+     * After a failure: keeps the effects the run collected, so every step it scheduled that has no result yet stays
+     * asked for, then the registered compensations in reverse completion order, each as {@code <step>#compensate}, one
+     * at a time (G53); {@code Fail} once every compensation has closed and none of those steps is still open.
      */
     List<Effect> compensateAndFail(String reason) {
         failureReason = reason;
-        return compensateAndFail(reason, Set.of(), Integer.MAX_VALUE);
+        failureSeq = horizon;       // the fact that made the run fail: the same on every re-run
+        return compensateAndFail(reason, scheduledSteps(effects), failureSeq);
+    }
+
+    /**
+     * The steps {@code effects} schedules. For the effects of a run that has not compensated yet, these are the steps
+     * the run scheduled that have no result in its journal: a parallel step without one is asked for on every re-run.
+     */
+    static Set<StepId> scheduledSteps(List<Effect> effects) {
+        var steps = new LinkedHashSet<StepId>();
+        for (var effect : effects) {
+            if (effect instanceof Effect.ScheduleActivity schedule) {
+                steps.add(schedule.step());
+            }
+        }
+        return steps;
     }
 
     /**
@@ -99,13 +116,22 @@ final class Replay implements StepContext {
     }
 
     /**
+     * @return the position in the journal the run failed at; only meaningful when {@link #failureReason()} is not {@code null}
+     */
+    int failureSeq() {
+        return failureSeq;
+    }
+
+    /**
      * After a cancel (G46): drops every effect the run collected, then compensates every step whose compensation the
      * run registered, one at a time in reverse completion order (G53); {@code Fail} once every compensation has closed
      * and none of the {@code open} steps (scheduled before the cancel, not closed yet) is still running.
+     *
+     * @param startSeq the position compensating began at: the cancel, or the failure when the run had already failed (G52)
      */
-    List<Effect> cancelAndFail(String reason, Set<StepId> open) {
+    List<Effect> cancelAndFail(String reason, Set<StepId> open, int startSeq) {
         effects.clear();
-        return compensateAndFail(reason, open, journal.cancelSeq());
+        return compensateAndFail(reason, open, startSeq);
     }
 
     /**
@@ -117,10 +143,9 @@ final class Replay implements StepContext {
      * yet, the point compensating began). A compensation starts only when the one before it closed: the one running
      * now is the next in reverse completion order among the steps that had completed by {@code since}; when every one
      * of those has closed, it is the first step that completed after {@code since} (a step that was running at the
-     * cancel, G46), and a later one waits for it.
+     * cancel or the failure, G46), and a later one waits for it.
      *
-     * @param startSeq the position compensating began at: the cancel, or {@link Integer#MAX_VALUE} for a failure (every
-     *                 compensation was registered before it)
+     * @param startSeq the position compensating began at: the cancel or the failure
      */
     private List<Effect> compensateAndFail(String reason, Set<StepId> open, int startSeq) {
         var ordered = new ArrayList<>(compensations);
@@ -143,9 +168,9 @@ final class Replay implements StepContext {
             since = startSeq;
         }
         if (!pending.isEmpty()) {
-            int horizon = since;
+            int from = since;
             var running = pending.stream()                                       // pending is in reverse completion order
-                                 .filter(c -> c.completedSeq() < horizon)
+                                 .filter(c -> c.completedSeq() <= from)
                                  .findFirst()
                                  .orElse(pending.getLast());                     // all completed after since: the earliest
             effects.add(new Effect.ScheduleActivity(compensateId(running), running.request(), ActivityOptions.defaults()));
@@ -214,23 +239,36 @@ final class Replay implements StepContext {
             throw new StepFailedException(step, closure.failure());
         }
         var result = cast(step, closure.result(), resultType);
-        if (compensation != null) {
-            var undo = compensation.apply(result);
-            if (undo != null) {
-                compensations.add(new Compensation(closure.seq(), step, undo));
-            }
-        }
+        registerCompensation(step, closure, result, compensation);
         return result;
+    }
+
+    private <R> void registerCompensation(StepId step, Closure closure, R result, Function<? super R, Object> compensation) {
+        if (compensation == null) {
+            return;
+        }
+        var undo = compensation.apply(result);
+        if (undo != null) {
+            compensations.add(new Compensation(closure.seq(), step, undo));
+        }
     }
 
     @Override
     public <R> StepHandle<R> async(String id, Object request, Class<R> resultType) {
+        return async(id, request, resultType, null);
+    }
+
+    @Override
+    public <R> StepHandle<R> async(String id, Object request, Class<R> resultType, Function<? super R, Object> compensation) {
         var step = claim(id);
         requireNonNull(request, "Step '" + id + "' has no request");
         requireNonNull(resultType, "Step '" + id + "' has no resultType");
         var closure = journal.closure(step);
         if (closure == null) {
             effects.add(new Effect.ScheduleActivity(step, request, ActivityOptions.defaults()));
+        } else if (compensation != null && !closure.failed()) {
+            // registered as soon as the result is in the journal, awaited or not: the step's work is done either way
+            registerCompensation(step, closure, cast(step, closure.result(), resultType), compensation);
         }
         return new Handle<>(step, resultType, closure);
     }
@@ -334,6 +372,13 @@ final class Replay implements StepContext {
     @Override
     public <R> List<R> forEachChunk(String id, long totalItems, int chunkSize, int maxParallel,
                                     LongFunction<Object> requestForChunk, Class<R> resultType) {
+        return forEachChunk(id, totalItems, chunkSize, maxParallel, requestForChunk, resultType, null);
+    }
+
+    @Override
+    public <R> List<R> forEachChunk(String id, long totalItems, int chunkSize, int maxParallel,
+                                    LongFunction<Object> requestForChunk, Class<R> resultType,
+                                    Function<? super R, Object> compensation) {
         claim(id);
         requireTrue(totalItems >= 0, "forEachChunk '" + id + "': totalItems must not be negative");
         requireTrue(chunkSize > 0, "forEachChunk '" + id + "': chunkSize must be positive");
@@ -360,18 +405,38 @@ final class Replay implements StepContext {
         int scheduled = Math.min(n, maxParallel);
         int done = 0;
         int last = horizon;
+        int failed = -1;
         for (var chunk : closed) {
             if (chunk >= scheduled) {
                 continue;               // a result for a chunk this definition had not scheduled yet: not ours
             }
             var closure = closures[chunk];
             if (closure.failed()) {
-                advance(closure.seq());
-                throw new StepFailedException(ids[chunk], closure.failure());
+                failed = chunk;
+                break;
             }
             done++;
             last = Math.max(last, closure.seq());
             scheduled = Math.min(n, maxParallel + done);
+        }
+        StepId firstOpen = null;
+        for (int chunk = 0; chunk < scheduled; chunk++) {
+            var closure = closures[chunk];
+            if (closure == null) {
+                // also after a failed chunk: the chunks still running stay asked for, as an open async step does
+                effects.add(new Effect.ScheduleActivity(ids[chunk], requireNonNull(requestForChunk.apply(chunk),
+                                                                                    "forEachChunk '" + id + "' returned no request for chunk " + chunk),
+                                                        ActivityOptions.defaults()));
+                if (firstOpen == null) {
+                    firstOpen = ids[chunk];
+                }
+            } else if (compensation != null && !closure.failed()) {
+                registerCompensation(ids[chunk], closure, cast(ids[chunk], closure.result(), resultType), compensation);
+            }
+        }
+        if (failed >= 0) {
+            advance(closures[failed].seq());
+            throw new StepFailedException(ids[failed], closures[failed].failure());
         }
         if (done == n) {
             advance(last);
@@ -380,17 +445,6 @@ final class Replay implements StepContext {
                 results.add(cast(ids[chunk], closures[chunk].result(), resultType));
             }
             return results;
-        }
-        StepId firstOpen = null;
-        for (int chunk = 0; chunk < scheduled; chunk++) {
-            if (closures[chunk] == null) {
-                effects.add(new Effect.ScheduleActivity(ids[chunk], requireNonNull(requestForChunk.apply(chunk),
-                                                                                    "forEachChunk '" + id + "' returned no request for chunk " + chunk),
-                                                        ActivityOptions.defaults()));
-                if (firstOpen == null) {
-                    firstOpen = ids[chunk];
-                }
-            }
         }
         throw suspend(firstOpen);
     }

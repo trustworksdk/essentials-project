@@ -34,13 +34,15 @@ import java.util.*;
  *     <li>{@code throw ctx.failAndCompensate(reason)}, or a {@link StepFailedException} that {@code run} does not
  *     catch (G10): the registered compensations as {@code <step>#compensate} steps, one at a time in reverse
  *     completion order (G53: the next is scheduled once the one before it has completed or failed), then {@code Fail}
- *     once every one of them has completed or failed</li>
+ *     once every one of them has completed or failed and no parallel step ({@code async}, {@code forEachChunk}) the run
+ *     scheduled is still open. Such a step that completes is compensated too when it was given a compensation; one that
+ *     fails needs none. An open step that never closes holds the {@code Fail} back</li>
  *     <li>a cancel was recorded ({@code CancelRequested}, G46): the run's other effects are dropped; every step
  *     whose compensation the run registered is compensated, one at a time in reverse completion order, then {@code Fail}
  *     "cancelled: &lt;reason&gt;" once every compensation has closed and no step that was running at the cancel is
- *     still open. Such a step that completes is compensated too; one that fails needs no compensation. A step the run
- *     reaches for the first time after the cancel is not scheduled. A cancel that arrives while the run is already
- *     compensating a failure changes nothing but the reason: "&lt;failure reason&gt; (cancel requested:
+ *     still open. Such a step that completes is compensated too when it was given a compensation; one that fails
+ *     needs no compensation. A step the run reaches for the first time after the cancel is not scheduled. A cancel that arrives while the run is already
+ *     compensating a failure, or waiting for its open steps, changes nothing but the reason: "&lt;failure reason&gt; (cancel requested:
  *     &lt;reason&gt;)"</li>
  *     <li>{@code throw ctx.continueAsNew(input)}: {@code ContinueAsNew}: this generation ends and the next starts {@code run} again with {@code input} (phase 8)</li>
  *     <li>any other exception: the transition fails and nothing is recorded</li>
@@ -101,11 +103,13 @@ public abstract class StepWorkflow<INPUT, RESULT> implements WorkflowDefinition<
         var before = journal.before(journal.cancelSeq());
         var replayBefore = new Replay(before);
         var effectsBefore = replay(before, replayBefore);
+        var open = openAtCancel(journal, effectsBefore);
         if (replayBefore.failureReason() != null) {
-            // the run had already failed and was compensating when the cancel arrived: it fails with its own reason
-            return replay.cancelAndFail(replayBefore.failureReason() + " (cancel requested: " + cancelReason.get() + ")", Set.of());
+            // the run had already failed when the cancel arrived: compensating goes on from the failure, with its own reason
+            return replay.cancelAndFail(replayBefore.failureReason() + " (cancel requested: " + cancelReason.get() + ")", open,
+                                        replayBefore.failureSeq());
         }
-        return replay.cancelAndFail("cancelled: " + cancelReason.get(), openAtCancel(journal, effectsBefore));
+        return replay.cancelAndFail("cancelled: " + cancelReason.get(), open, journal.cancelSeq());
     }
 
     /**
@@ -113,12 +117,8 @@ public abstract class StepWorkflow<INPUT, RESULT> implements WorkflowDefinition<
      * journal as it was then) and that have not closed since.
      */
     private static Set<StepId> openAtCancel(StepJournal journal, List<Effect> effectsBefore) {
-        var open = new LinkedHashSet<StepId>();
-        for (var effect : effectsBefore) {
-            if (effect instanceof Effect.ScheduleActivity schedule && journal.closure(schedule.step()) == null) {
-                open.add(schedule.step());
-            }
-        }
+        var open = Replay.scheduledSteps(effectsBefore);
+        open.removeIf(step -> journal.closure(step) != null);
         return open;
     }
 

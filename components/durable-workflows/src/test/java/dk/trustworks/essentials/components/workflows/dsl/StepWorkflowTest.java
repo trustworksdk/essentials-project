@@ -201,6 +201,18 @@ class StepWorkflowTest {
     }
 
     @Test
+    void a_failure_waits_for_an_async_step_that_is_still_open() {
+        var result = shadow((in, ctx) -> {
+            ctx.async("reserve", new Req("r"), String.class);
+            throw ctx.failAndCompensate("stop");
+        }).run();
+
+        assertThat(effectsOf(result, 0)).containsExactly(schedule("reserve", new Req("r")));      // no Fail yet
+        assertThat(effectsOf(result, 1)).containsExactly(new Effect.Fail("stop"));
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Failed("stop"));
+    }
+
+    @Test
     void fail_and_compensate_without_throwing_its_exception_fails_the_transition() {
         assertThatThrownBy(() -> shadow((in, ctx) -> {
             ctx.failAndCompensate("forgot the throw");
