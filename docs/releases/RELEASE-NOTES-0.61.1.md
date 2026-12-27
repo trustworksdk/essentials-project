@@ -1,6 +1,6 @@
 # Essentials 0.61.1 — Release Notes
 
-_Covers everything since `0.61.0`: 17 commits, 222 files, +17k/−1,518 lines._
+*Covers everything since `0.61.0`: 17 commits, 222 files, +17k/−1,518 lines.*
 
 0.61.1 is the first patch release of the 0.61 line. It stays on the 0.61.0 platform (Java 25, Spring Boot 4.1, Jackson
 3 only) and removes no public API. Most of it is bug fixes (§3): exclusive subscriptions whose resume point froze

@@ -1,17 +1,17 @@
 # Essentials — Next Release (unreleased)
 
-_Working draft. Collects every change since the last release tag, **`0.61.1`**, that a user of the framework,
+*Working draft. Collects every change since the last release tag, **`0.61.1`**, that a user of the framework,
 the `essentials` plugin or the examples would notice. The version number is decided at release time; this file
 then becomes `docs/releases/RELEASE-NOTES-<version>.md` (same structure as
-[`RELEASE-NOTES-0.61.1.md`](RELEASE-NOTES-0.61.1.md)) and is reset to an empty skeleton._
+[`RELEASE-NOTES-0.61.1.md`](RELEASE-NOTES-0.61.1.md)) and is reset to an empty skeleton.*
 
-_Add an entry in the same commit as the change. Cite the commit or PR. Write it for the person upgrading: what
+*Add an entry in the same commit as the change. Cite the commit or PR. Write it for the person upgrading: what
 changes for them, and what they must do, if anything. Purely internal refactors, test-only changes and CI
-plumbing that no user sees go in §7 at most, as one line._
+plumbing that no user sees go in §7 at most, as one line.*
 
-_A bug-fix entry also says how to observe the fix: the call, and what it returns, throws or logs before the fix
+*A bug-fix entry also says how to observe the fix: the call, and what it returns, throws or logs before the fix
 and after it. A project that worked around the bug can then check whether its workaround is still needed and
-remove it, instead of keeping it because nobody can tell._
+remove it, instead of keeping it because nobody can tell.*
 
 **So far:**
 

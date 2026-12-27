@@ -1,6 +1,6 @@
 # Essentials 0.61.0 — Release Notes
 
-_Covers everything since `0.60.1`: 11 commits, 1,450 files, +104k/−20k lines._
+*Covers everything since `0.60.1`: 11 commits, 1,450 files, +104k/−20k lines.*
 
 0.61.0 is a minor release about what the engines cost under load: fewer statements, serializations and
 connections per message, and two lock waits removed - on the shard-owned queue engine above all, and in the event

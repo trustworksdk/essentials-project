@@ -339,8 +339,8 @@ def blurb(prev: str) -> str:
     num = lambda pat: int(m.group(1)) if (m := re.search(pat, stat)) else 0
     files, added, deleted = num(r"(\d+) files? changed"), num(r"(\d+) insertions?"), num(r"(\d+) deletions?")
     short = lambda n: f"{round(n / 1000)}k" if n >= 10_000 else f"{n:,}"
-    return (f"_Covers everything since `{prev}`: {commits:,} commits, {files:,} files, "
-            f"+{short(added)}/−{short(deleted)} lines._")
+    return (f"*Covers everything since `{prev}`: {commits:,} commits, {files:,} files, "
+            f"+{short(added)}/−{short(deleted)} lines.*")
 
 
 def convert(next_text: str, prev: str, v: str, covers: str) -> tuple[str, str]:
@@ -559,8 +559,8 @@ def check(v: str) -> int:
         lines = notes.splitlines()
         if not lines or lines[0] != f"# Essentials {v} — Release Notes":
             problems.append(f"{notes_path}:1 is not `# Essentials {v} — Release Notes`")
-        if f"_Covers everything since `{prev}`" not in notes:
-            problems.append(f"{notes_path}: no `_Covers everything since `{prev}`…` blurb")
+        if f"*Covers everything since `{prev}`" not in notes:
+            problems.append(f"{notes_path}: no `*Covers everything since `{prev}`…` blurb")
         for i, line in enumerate(lines, 1):
             if TODO in line:
                 problems.append(f"{notes_path}:{i}: unresolved prepare-release marker")
@@ -658,7 +658,7 @@ def check(v: str) -> int:
 SELF_TEST_NEXT = """\
 # Essentials — Next Release (unreleased)
 
-_Working draft. Collects every change since the last release tag, **`9.8.0`**, that a user would notice._
+*Working draft. Collects every change since the last release tag, **`9.8.0`**, that a user would notice.*
 
 **So far:** one breaking change (§1.1)
 and a bug fix (§3).
@@ -731,7 +731,7 @@ Not published; listed because they are the reference for how to use the framewor
 SELF_TEST_NOTES = """\
 # Essentials 9.8.2 — Release Notes
 
-_Covers everything since `9.8.0`._
+*Covers everything since `9.8.0`.*
 
 <!-- prepare-release: replace this comment and the draft below with the release's intro paragraph: what it is, what a user must do, whether the persisted format changes -->
 
@@ -782,7 +782,7 @@ the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/
 SELF_TEST_RESET = """\
 # Essentials — Next Release (unreleased)
 
-_Working draft. Collects every change since the last release tag, **`9.8.2`**, that a user would notice._
+*Working draft. Collects every change since the last release tag, **`9.8.2`**, that a user would notice.*
 
 **So far:** nothing yet.
 
@@ -870,7 +870,7 @@ def self_test_real_next(text: str) -> list[str]:
     prev = m.group(1)
     v = next_patch(prev)
     problems: list[str] = []
-    notes, reset = convert(text, prev, v, "_Covers_")
+    notes, reset = convert(text, prev, v, "*Covers*")
     have = set(notes.splitlines())
     _head, sections = parse_next(text)
     for s in sections:
@@ -886,7 +886,7 @@ def self_test_real_next(text: str) -> list[str]:
             if t not in reset_titles:
                 problems.append(f"reset lost the heading `{t}`")
     v2 = next_patch(v)
-    notes2, reset2 = convert(reset, v, v2, "_Covers_")
+    notes2, reset2 = convert(reset, v, v2, "*Covers*")
     kept = [t for lvl, t in headings(notes2) if lvl == 2 and t.lower() != "table of contents"]
     if kept:
         problems.append(f"converting the reset file keeps sections {kept}; a reset section must read as empty")
@@ -918,7 +918,7 @@ def self_test() -> int:
         return [f"{name}: {len(got_lines)} lines, want {len(want_lines)}"]
 
     marker, prev, v = "9.8.1", "9.8.0", "9.8.2"
-    notes, reset = convert(version_re(marker).sub(v, SELF_TEST_NEXT), prev, v, f"_Covers everything since `{prev}`._")
+    notes, reset = convert(version_re(marker).sub(v, SELF_TEST_NEXT), prev, v, f"*Covers everything since `{prev}`.*")
     report("convert: release notes", diff("notes", notes, SELF_TEST_NOTES))
     report("convert: reset NEXT_VERSION_RELEASE.md", diff("reset", reset, SELF_TEST_RESET))
     for ver, text, want in VERSION_RE_CASES:
