@@ -156,7 +156,7 @@ RECONCILIATION_ACTIVITY_TOKEN_KEY=<Base64 of 32 random bytes, e.g. from: head -c
 RECONCILIATION_HTTP_PORT=8080   # optional, 8080 is the default
 ```
 
-Open http://localhost:8080/reconciliation. Note that no action on the page is authenticated: it is an example, and
+Open <http://localhost:8080/reconciliation>. Note that no action on the page is authenticated: it is an example, and
 anyone who can reach the port can approve an import.
 
 - **Open demo accounts** opens 20 accounts (`demo-account-0` to `-19`, counterparty refs `DEMO-0` to `DEMO-19`, 10 000.00
@@ -175,7 +175,7 @@ anyone who can reach the port can approve an import.
 
 The application also serves the Essentials admin console (`spring-boot-starter-admin-api` and
 `spring-boot-starter-admin-ui`, with the durable workflows API and view from `spring-boot-starter-durable-workflows-admin`
-and `spring-boot-starter-durable-workflows-admin-ui`) at http://localhost:8080/essentials/admin; the page header links to
+and `spring-boot-starter-durable-workflows-admin-ui`) at <http://localhost:8080/essentials/admin>; the page header links to
 it. Its **Workflows** view lists the `ReconciliationImport` instances (filter by type, version and status, running counts
 per version), and for a clicked instance shows its status, current step, steps and attempts, last error and the timeline
 of facts, effects and engine records, with the operator actions (signal, cancel, terminate, retry, resume, upgrade) and
