@@ -19,6 +19,7 @@ package dk.trustworks.essentials.components.foundation.scheduler;
 import dk.trustworks.essentials.components.foundation.transaction.jdbi.*;
 import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.BeforeEach;
+import org.slf4j.*;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -111,6 +112,8 @@ public abstract class AbstractEssentialsSchedulerTest {
     }
 
     static class ExpireRows {
+        private static final Logger log = LoggerFactory.getLogger(ExpireRows.class);
+
         private final HandleAwareUnitOfWorkFactory<? extends HandleAwareUnitOfWork> unitOfWorkFactory;
         private final String                                                        tableName;
 
@@ -126,7 +129,7 @@ public abstract class AbstractEssentialsSchedulerTest {
         public void deleteExpiredRows() {
             unitOfWorkFactory.usingUnitOfWork(uow -> {
                 int rows = uow.handle().execute("DELETE FROM " + tableName + " WHERE expiry_ts < now()");
-                System.out.println("Deleted " + rows + " rows");
+                log.debug("Deleted {} expired rows from {}", rows, tableName);
             });
         }
     }
