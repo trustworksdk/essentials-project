@@ -193,6 +193,7 @@ OrderId orderId = OrderId.of("order-123");
 |---------|---------------------|------------------------|
 | `spring-boot-starter-postgresql` | ✅ FencedLocks, DurableQueues, Inbox/Outbox, UnitOfWork, CommandBus, EventBus | ❌ |
 | `spring-boot-starter-postgresql-event-store` | ✅ All foundation components | ✅ EventStore, Subscriptions, EventProcessor, Aggregates |
+| `spring-boot-starter-postgresql-event-log` (preview, off by default) | ✅ All foundation components | ✅ The new event store engine (`EventLog`), its `EventStore` adapter and processors, instead of the classic event store |
 | `spring-boot-starter-mongodb` | ✅ FencedLocks, DurableQueues, Inbox/Outbox, UnitOfWork, CommandBus, EventBus | ❌ |
 | `spring-boot-starter-admin-api` | N/A | ✅ HTTP API for EventStore/locks/queues monitoring |
 
@@ -721,9 +722,10 @@ For detailed examples of specific patterns, see the individual module READMEs:
 - **Inbox/Outbox:** [foundation](foundation/README.md)
 
 **Event-Driven Components:**
-- **Event Store:** [postgresql-event-store](postgresql-event-store/README.md)
+
+- **Event Store:** [postgresql-event-store](postgresql-event-store/README.md), or the new engine [postgresql-event-log](postgresql-event-log/README.md) (preview)
 - **Aggregates:** [eventsourced-aggregates](eventsourced-aggregates/README.md)
-- **Event Processors:** [postgresql-event-store](postgresql-event-store/README.md#event-processors)
+- **Event Processors:** [postgresql-event-store](postgresql-event-store/README.md#eventprocessor-framework), or on the new engine [postgresql-event-log-processor](postgresql-event-log-processor/README.md) (preview)
 
 ---
 
@@ -761,6 +763,9 @@ For detailed examples of specific patterns, see the individual module READMEs:
 | Module | Purpose                                                                                                | Documentation |
 |--------|--------------------------------------------------------------------------------------------------------|---------------|
 | [postgresql-event-store](postgresql-event-store/README.md) | Full-featured `EventStore` with subscriptions, gap handling, `EventProcessor`s                         | [LLM](../LLM/LLM-postgresql-event-store.md) |
+| [postgresql-event-log](postgresql-event-log/README.md) | **Preview.** New event store engine: append, stream loads and subscriptions without CDC or a gap handler. Runs instead of `postgresql-event-store`, never beside it on the same aggregate types | [LLM](../LLM/LLM-postgresql-event-log.md) |
+| [postgresql-event-log-processor](postgresql-event-log-processor/README.md) | **Preview.** Processors for the new engine (`EventLogViewProcessor`, `EventLogReactor`, `EventLogInboxProcessor`, `EventLogPartitionedViewProcessor`) and its `EventStore` adapter (`EventLogEventStore`) | [LLM](../LLM/LLM-postgresql-event-log.md) |
+| [postgresql-event-log-migration](postgresql-event-log-migration/README.md) | **Preview.** Moves aggregate types one way from the classic event store's tables to the new engine's, in the same database | [LLM](../LLM/LLM-postgresql-event-log.md#migrating-existing-data) |
 | [spring-postgresql-event-store](spring-postgresql-event-store/README.md) | Spring transaction integration for Event Store                                                         | [LLM](../LLM/LLM-spring-postgresql-event-store.md) |
 | [eventsourced-aggregates](eventsourced-aggregates/README.md) | Java Aggregate patterns: `AggregateRoot`s, `Decider`s, `Evolver`s, Repositories, Snapshot repositories | [LLM](../LLM/LLM-eventsourced-aggregates.md) |
 | [kotlin-eventsourcing](kotlin-eventsourcing/README.md) | Kotlin DSL for functional event sourcing                                                               | [LLM](../LLM/LLM-kotlin-eventsourcing.md) |
@@ -771,6 +776,7 @@ For detailed examples of specific patterns, see the individual module READMEs:
 |--------|--------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------|
 | [spring-boot-starter-postgresql](spring-boot-starter-postgresql/README.md) | Auto-configures: `UnitOfWorkFactory`, `CommandBus`, `EventBus`, `PostgresqlDurableQueues`, `PostgresqlFencedLockManager`, `Inbox`/`Outbox`, `JSONSerializer` | [LLM](../LLM/LLM-spring-boot-starter-modules.md) |
 | [spring-boot-starter-postgresql-event-store](spring-boot-starter-postgresql-event-store/README.md) | Everything from above plus: `EventStore`, `EventStoreSubscriptionManager`, `EventProcessor`s, aggregate repositories                                         | [LLM](../LLM/LLM-spring-boot-starter-modules.md) |
+| [spring-boot-starter-postgresql-event-log](spring-boot-starter-postgresql-event-log/README.md) | **Preview, off by default.** With `essentials.event-log.enabled=true`: `spring-boot-starter-postgresql`'s components + the new event store engine (`EventLog`) and its `EventStore` adapter. Runs instead of the classic event store, never beside it on the same aggregate types | [LLM](../LLM/LLM-spring-boot-starter-modules.md) |
 | [spring-boot-starter-mongodb](spring-boot-starter-mongodb/README.md) | MongoDB equivalents: `UnitOfWorkFactory`, `CommandBus`, `EventBus`, `MongoDurableQueues`, `MongoFencedLockManager`, `Inbox`/`Outbox`, `JSONSerializer`       | [LLM](../LLM/LLM-spring-boot-starter-modules.md) |
 | [spring-boot-starter-admin-api](spring-boot-starter-admin-api/CLAUDE.md) | HTTP administration/monitoring API over the admin SPIs, conformant to the published OpenAPI contract                                                          | [LLM](../LLM/LLM-admin-api.md) |
 

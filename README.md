@@ -569,6 +569,7 @@ Components [LLM Documentation](LLM/LLM-components.md)
 |---------|------------------|-------------------|
 | [spring-boot-starter-postgresql](components/spring-boot-starter-postgresql/README.md) | UnitOfWork, FencedLocks, DurableQueues, Inbox/Outbox, CommandBus | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
 | [spring-boot-starter-postgresql-event-store](components/spring-boot-starter-postgresql-event-store/README.md) | All above + EventStore, Subscriptions, EventProcessors, Aggregates | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
+| [spring-boot-starter-postgresql-event-log](components/spring-boot-starter-postgresql-event-log/README.md) | **Preview, off by default.** With `essentials.event-log.enabled=true`: `spring-boot-starter-postgresql`'s components + the new event store engine (`EventLog`) and its `EventStore` adapter. Runs instead of the classic event store, never beside it on the same aggregate types | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
 | [spring-boot-starter-mongodb](components/spring-boot-starter-mongodb/README.md) | MongoDB equivalents of foundation components | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
 
 **Component Modules:**
@@ -576,6 +577,9 @@ Components [LLM Documentation](LLM/LLM-components.md)
 | Module | Purpose                                                       | LLM Documentation |
 |--------|---------------------------------------------------------------|-------------------|
 | [postgresql-event-store](components/postgresql-event-store/README.md) | Full-featured Event Store with subscriptions, gap handling, and optional Hybrid CDC (`pgoutput` default, `wal2json` optional) | [LLM](LLM/LLM-postgresql-event-store.md) |
+| [postgresql-event-log](components/postgresql-event-log/README.md) | **Preview.** New event store engine: append, stream loads and subscriptions without CDC or a gap handler. Runs instead of `postgresql-event-store`, never beside it on the same aggregate types | [LLM](LLM/LLM-postgresql-event-log.md) |
+| [postgresql-event-log-processor](components/postgresql-event-log-processor/README.md) | **Preview.** Processors for the new engine (`EventLogViewProcessor`, `EventLogReactor`, `EventLogInboxProcessor`, `EventLogPartitionedViewProcessor`) and its `EventStore` adapter (`EventLogEventStore`) | [LLM](LLM/LLM-postgresql-event-log.md) |
+| [postgresql-event-log-migration](components/postgresql-event-log-migration/README.md) | **Preview.** Moves aggregate types one way from the classic event store's tables to the new engine's, in the same database | [LLM](LLM/LLM-postgresql-event-log.md#migrating-existing-data) |
 | [eventsourced-aggregates](components/eventsourced-aggregates/README.md) | AggregateRoot, Decider, Evolver patterns for DDD              | [LLM](LLM/LLM-eventsourced-aggregates.md) |
 | [postgresql-distributed-fenced-lock](components/postgresql-distributed-fenced-lock/README.md) | PostgreSQL distributed locking with fence tokens              | [LLM](LLM/LLM-postgresql-distributed-fenced-lock.md) |
 | [postgresql-queue](components/postgresql-queue/README.md) | PostgreSQL durable message queues with retry and DLQ          | [LLM](LLM/LLM-postgresql-queue.md) |
