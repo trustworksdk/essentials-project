@@ -39,6 +39,7 @@ import dk.trustworks.essentials.components.workflows.upgrade.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -828,9 +829,28 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
     /**
      * A transactional activity runs inside this transition; an external or asynchronous one is claimed (G35), and the
-     * claim hands the attempt to the executor once it has committed.
+     * claim hands the attempt to the executor once it has committed. {@link ClaimCallback} gives a registered claim's
+     * permits back on a rollback; a transition that fails after its body made the claim never registers it, so its
+     * permits are given back here.
      */
     private void runActivity(WorkflowName name, RunActivity queued, long order) {
+        // The claim is not registered inside the transition's body: the rollback to the savepoint would drop it again
+        var claimed = new AtomicReference<Claim>();
+        try {
+            claimOrRun(name, queued, order, claimed);
+        } catch (RuntimeException | Error e) {
+            var claim = claimed.get();
+            if (claim != null) {
+                claim.permit().release();
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * @param claimed set to the claim as soon as the transition's body has made it; left empty when it makes none
+     */
+    private void claimOrRun(WorkflowName name, RunActivity queued, long order, AtomicReference<Claim> claimed) {
         var claim = transition(name, queued.workflowId(), false, Optional.of(queued.generation()), tx -> {
             if (tx.ignored) {
                 return null;
@@ -856,7 +876,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                                                 "' needs activity type '" + scheduled.activityType() +
                                                                                 "', which is not registered in this deployment"));
             if (!activity.annotation().transactional()) {
-                return claim(name, run, tx, scheduled, activity);
+                claimed.set(claim(name, run, tx, scheduled, activity));
+                return claimed.get();
             }
             if (activity.annotation().rollbackOnly()) {
                 runRollbackOnly(name, run, tx, scheduled, activity);

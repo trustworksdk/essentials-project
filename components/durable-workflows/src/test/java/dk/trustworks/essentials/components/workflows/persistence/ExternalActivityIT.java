@@ -587,6 +587,28 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         assertThat(deadLetters(NAME)).isZero();
     }
 
+    @Test
+    void a_claim_whose_transition_fails_after_its_body_gives_the_permit_back() {
+        var testThread = Thread.currentThread();
+        var armed = new AtomicBoolean(true);
+        // one permit in all: were the failed claim to keep it, no later claim would get one
+        var workflows = startWorkflows(ExternalFlow.registry(), b -> b.setMaxConcurrentActivities(1).setBackpressureDelay(Duration.ofMillis(50)));
+        workflows.seams(reached -> {
+            if (reached == TransitionSeams.Point.MESSAGES_ENQUEUED && !Thread.currentThread().equals(testThread) && !onActivityThread() && armed.compareAndSet(true, false)) {
+                // the claim is complete; the transition's own release of its savepoint then fails in PostgreSQL
+                current().handle().execute("RELEASE SAVEPOINT wf_transition");
+            }
+        });
+        var id = start(new Input(newKey("release-fails"), false, 60_000, 60_000, 3), (request, ctx) -> "attempt " + ctx.attempt());
+
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        assertThat(armed).as("the savepoint was taken away from one claim").isFalse();
+        assertThat(HistoryView.of(history(NAME, id)).result()).contains("attempt 1");
+        assertThat(history(NAME, id)).as("the failed claim recorded nothing").filteredOn(ActivityStarted.class::isInstance).hasSize(1);
+        assertThat(attemptFailures(id)).isEmpty();
+        assertThat(deadLetters(NAME)).isZero();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"HEAD_LOCKED", "HISTORY_LOADED", "HISTORY_APPENDED", "MESSAGES_ENQUEUED"})
     void a_completion_killed_at_any_point_commits_nothing_and_is_retried_in_process(String point) throws Exception {
