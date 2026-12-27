@@ -1168,10 +1168,8 @@ Design in *Versioning* point 3b.
 | G146 | A step that is pending at the upgrade | Carried over as today. Its worker executes the converted request, and so do its retries, with the activity that handles the converted request: its type is resolved at the upgrade and recorded in `ConvertedPayload.activityType`. Queue messages carry ids only, so they need no conversion |
 | G147 | A converted value above `maxPayloadBytes` | Refuses the upgrade in the first cut. Recording it by reference is left for later |
 | G148 | Can the old version's payload classes be deleted? | Not by this work. The original records are still deserialised, so the classes stay on the class path. Only the upgrade class itself can be deleted once it has run |
-
 | G149 | Is `Fact.Upgraded` delivered on every upgrade? | Yes, recorded as `UpgradeAnnounced` (stable name `wf.UpgradeAnnounced`) after every `WorkflowUpgraded`; a version with nothing to fetch returns no effects. The alternative, an opt-in per version, was rejected: it would make the history's shape depend on a flag of the definition. `Fact` is sealed, so an exhaustive `switch` over it needs a case for `Upgraded`; the module is unreleased, so that is allowed. The step DSL records it as nothing: step code that needs missing data asks for it where it needs it |
 | G150 | The queue position of a message the upgrade transition queues | The messages of effects appended after `WorkflowUpgraded` carry the position after it (`historyOrder`), so they are not mapped through that upgrade's step id map again on arrival. Before, every message of a transition carried the position before the append, and a step the newer version scheduled under an id the map drops would have been acknowledged as ignored |
-
 
 ## Settled for a visual representation (2026-12-17)
 
