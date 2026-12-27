@@ -3,6 +3,7 @@
 > Quick reference for LLMs. For detailed explanations, see [README.md](https://github.com/trustworksdk/essentials-project/blob/0.61.1/types-springdata-jpa/README.md).
 
 ## Quick Facts
+
 - Base package: `dk.trustworks.essentials.types.springdata.jpa.converters`
 - Purpose: JPA `AttributeConverter` base classes for `SingleValueType` persistence
 - Dependencies: `spring-data-jpa`, `jakarta.persistence-api` (provided scope)
@@ -17,9 +18,11 @@
 ```
 
 **Dependencies from other modules**:
+
 - `SingleValueType`, `CharSequenceType`, `NumberType`, all temporal types from [types](./LLM-types.md)
 
 ## Table of Contents
+
 - [Limitations](#limitations)
 - [Base AttributeConverters](#base-attributeconverters)
 - [API Signatures](#api-signatures)
@@ -91,6 +94,7 @@ column yourself, as for a plain `BigDecimal` property. Without an explicit `@Col
 All base converters implement `jakarta.persistence.AttributeConverter<T, DB_TYPE>`.
 
 ### Example: BaseCharSequenceTypeAttributeConverter
+
 ```java
 package dk.trustworks.essentials.types.springdata.jpa.converters;
 
@@ -104,6 +108,7 @@ public abstract class BaseCharSequenceTypeAttributeConverter<T>
 ```
 
 ### Example: BaseLongTypeAttributeConverter
+
 ```java
 package dk.trustworks.essentials.types.springdata.jpa.converters;
 
@@ -121,6 +126,7 @@ Pattern applies to all base converters: replace type-specific method name and DB
 ## Common Tasks
 
 ### Task: Create CharSequenceType Converter
+
 ```java
 import dk.trustworks.essentials.types.springdata.jpa.converters.BaseCharSequenceTypeAttributeConverter;
 import jakarta.persistence.Converter;
@@ -135,6 +141,7 @@ public class CustomerIdAttributeConverter extends BaseCharSequenceTypeAttributeC
 ```
 
 ### Task: Create LongType Converter
+
 ```java
 @Converter(autoApply = true)
 public class AccountIdAttributeConverter extends BaseLongTypeAttributeConverter<AccountId> {
@@ -146,6 +153,7 @@ public class AccountIdAttributeConverter extends BaseLongTypeAttributeConverter<
 ```
 
 ### Task: Create InstantType Converter
+
 ```java
 @Converter(autoApply = true)
 public class LastUpdatedAttributeConverter extends BaseInstantTypeAttributeConverter<LastUpdated> {
@@ -157,6 +165,7 @@ public class LastUpdatedAttributeConverter extends BaseInstantTypeAttributeConve
 ```
 
 ### Task: Store an `Amount` in an exact `numeric` column
+
 ```java
 import dk.trustworks.essentials.types.Amount;
 import dk.trustworks.essentials.types.springdata.jpa.converters.AmountNumericAttributeConverter;
@@ -176,6 +185,7 @@ precedence over an auto-applied converter, so the field above is `numeric` even 
 classpath.
 
 ### Task: Use in Entity (Non-ID Fields)
+
 ```java
 import jakarta.persistence.*;
 
@@ -191,6 +201,7 @@ public class Order {
 ```
 
 ### Task: Use in Repository
+
 ```java
 import org.springframework.data.jpa.repository.JpaRepository;
 import java.util.*;
@@ -204,6 +215,7 @@ public interface OrderRepository extends JpaRepository<Order, OrderId> {
 ## Primary Key Handling
 
 ### Entity with @EmbeddedId
+
 ```java
 import jakarta.persistence.*;
 
@@ -217,7 +229,9 @@ public class Order {
 ```
 
 ### @Embeddable ID Requirements
+
 Required elements:
+
 1. `@Embeddable` annotation
 2. Separate persistent field (`private Long orderId`)
 3. No-arg constructor with temp value (`-1L`)
@@ -280,12 +294,14 @@ and because a generated `numeric(38,2)` would round silently. See [MIGRATION-0.6
 ## Integration Points
 
 ### Dependencies (Provided Scope)
+
 | Dependency | Key Classes |
 |------------|-------------|
 | `spring-data-jpa` | `org.springframework.data.jpa.repository.JpaRepository` |
 | `jakarta.persistence-api` | `jakarta.persistence.{AttributeConverter, Converter, Embeddable, EmbeddedId, Entity, Table}` |
 
 ### Related Modules
+
 | Module | Purpose |
 |--------|---------|
 | [types](LLM-types.md) | Base `SingleValueType` classes |
@@ -309,6 +325,7 @@ and because a generated `numeric(38,2)` would round silently. See [MIGRATION-0.6
 - **Update both fields** - `@Embeddable` constructor must update `super()` + persistent field
 
 ## Test References
+
 Test package: `dk.trustworks.essentials.types.springdata.jpa`
 
 | File | Demonstrates |
@@ -319,6 +336,7 @@ Test package: `dk.trustworks.essentials.types.springdata.jpa`
 | `converters/CustomerIdAttributeConverter.java` | Custom converter example |
 
 ## See Also
+
 - [README.md](https://github.com/trustworksdk/essentials-project/blob/0.61.1/types-springdata-jpa/README.md) - Full documentation
 - [LLM-types.md](LLM-types.md) - Core types module
 - [LLM-types-jdbi.md](LLM-types-jdbi.md) - JDBI persistence (recommended alternative)
