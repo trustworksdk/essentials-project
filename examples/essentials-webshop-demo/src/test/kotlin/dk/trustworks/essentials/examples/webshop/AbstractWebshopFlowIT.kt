@@ -271,42 +271,7 @@ abstract class AbstractWebshopFlowIT {
             assertThat(packagingList.findByReadyToPackTrue()).anyMatch { it.id == orderId.toString() }
         }
 
-        commandBus.send<Any?, PackageOrder>(PackageOrder(orderId))
-
-        // The work item survives its first step. It used to be deleted here, which took the dispatch action off
-        // the warehouse screen with it and left `ShipOrder` reachable only from a test like this one.
-        await().atMost(Duration.ofSeconds(10)).untilAsserted {
-            val workItem = packagingList.findById(orderId.toString())
-            assertThat(workItem).isPresent
-            assertThat(workItem.get().packaged).isTrue()
-            assertThat(workItem.get().paymentDeclineReason).isNull()
-        }
-
-        // Packing is what charges the card: the automation records the request, calls the gateway, and the
-        // gateway answers later on the webhook - twice, as real ones do. Nothing here tells it to; `payment`
-        // subscribed to `shipping`'s packaging event and decided for itself.
-        await().atMost(Duration.ofSeconds(20)).untilAsserted {
-            val summary = orderSummaries.findById(orderId.toString())
-            assertThat(summary).isPresent
-            assertThat(summary.get().paymentStatus).isEqualTo("CAPTURED")
-        }
-        // The capture handler is UnitOfWorkMode.NONE: its request was committed before the gateway was called, and
-        // nothing - no UnitOfWork, no Spring transaction, no pooled connection - was held while the call blocked.
-        assertThat(recordingPaymentGateway.captureCalls[orderId])
-            .isEqualTo(
-                CaptureCall(
-                    unitOfWorkActive = false,
-                    springTransactionActive = false,
-                    requestVisibleToAnotherTransaction = true
-                )
-            )
-        // Settled, so the parcel may leave - and the unknown-outcome list is empty again.
-        await().atMost(Duration.ofSeconds(10)).untilAsserted {
-            val workItem = packagingList.findById(orderId.toString())
-            assertThat(workItem).isPresent
-            assertThat(workItem.get().paymentSettled).isTrue()
-            assertThat(pendingCaptures.findById(orderId.toString())).isEmpty()
-        }
+        packOrderAndAwaitSettlement(orderId)
 
         commandBus.send<Any?, ShipOrder>(ShipOrder(orderId, TrackingNumber.of("TRACK-12345")))
 
@@ -320,24 +285,7 @@ abstract class AbstractWebshopFlowIT {
         }
         assertShippedByTheOrderFlow(orderId)
 
-        // The order-history panel asks the same read model without an id, so a shipped order is still listed -
-        // it left the warehouse's work list, not the business's record of what happened. It is also the most
-        // recently touched order, so it is on the first page.
-        mockMvc.perform(get("/api/orders"))
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$.orders[?(@.orderId=='" + orderId + "')].shippingStatus").value("SHIPPED: TRACK-12345"))
-
-        // Paging is done in SQL, so a page carries only its own rows while still counting the whole set.
-        mockMvc.perform(get("/api/orders").param("page", "0").param("size", "1"))
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$.orders.length()").value(1))
-            .andExpect(jsonPath("$.size").value(1))
-            .andExpect(jsonPath("$.orders[0].orderId").value(orderId.toString()))
-
-        // A size nobody should be able to ask for comes back clamped rather than honoured.
-        mockMvc.perform(get("/api/orders").param("size", "100000"))
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$.size").value(OrderSummaryAPI.MAX_PAGE_SIZE))
+        assertShippedOrderListedInOrderHistory(orderId)
     }
 
     @Test
@@ -569,5 +517,67 @@ abstract class AbstractWebshopFlowIT {
             AddPaymentDetailsToOrder(orderId, address, PaymentMethod.CREDIT_CARD)
         )
         commandBus.send<Any?, PlaceOrder>(PlaceOrder(orderId))
+    }
+
+    /** Packs an order whose card hold is placed, and waits until the capture that packing triggers is settled. */
+    private fun packOrderAndAwaitSettlement(orderId: OrderId) {
+        commandBus.send<Any?, PackageOrder>(PackageOrder(orderId))
+
+        // The work item survives its first step. It used to be deleted here, which took the dispatch action off
+        // the warehouse screen with it and left `ShipOrder` reachable only from a test like this one.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted {
+            val workItem = packagingList.findById(orderId.toString())
+            assertThat(workItem).isPresent
+            assertThat(workItem.get().packaged).isTrue()
+            assertThat(workItem.get().paymentDeclineReason).isNull()
+        }
+
+        // Packing is what charges the card: the automation records the request, calls the gateway, and the
+        // gateway answers later on the webhook - twice, as real ones do. Nothing here tells it to; `payment`
+        // subscribed to `shipping`'s packaging event and decided for itself.
+        await().atMost(Duration.ofSeconds(20)).untilAsserted {
+            val summary = orderSummaries.findById(orderId.toString())
+            assertThat(summary).isPresent
+            assertThat(summary.get().paymentStatus).isEqualTo("CAPTURED")
+        }
+        // The capture handler is UnitOfWorkMode.NONE: its request was committed before the gateway was called, and
+        // nothing - no UnitOfWork, no Spring transaction, no pooled connection - was held while the call blocked.
+        assertThat(recordingPaymentGateway.captureCalls[orderId])
+            .isEqualTo(
+                CaptureCall(
+                    unitOfWorkActive = false,
+                    springTransactionActive = false,
+                    requestVisibleToAnotherTransaction = true
+                )
+            )
+        // Settled, so the parcel may leave - and the unknown-outcome list is empty again.
+        await().atMost(Duration.ofSeconds(10)).untilAsserted {
+            val workItem = packagingList.findById(orderId.toString())
+            assertThat(workItem).isPresent
+            assertThat(workItem.get().paymentSettled).isTrue()
+            assertThat(pendingCaptures.findById(orderId.toString())).isEmpty()
+        }
+    }
+
+    /** The order history over HTTP: the order just shipped is listed first, and the page size is honoured up to its maximum. */
+    private fun assertShippedOrderListedInOrderHistory(orderId: OrderId) {
+        // The order-history panel asks the same read model without an id, so a shipped order is still listed -
+        // it left the warehouse's work list, not the business's record of what happened. It is also the most
+        // recently touched order, so it is on the first page.
+        mockMvc.perform(get("/api/orders"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.orders[?(@.orderId=='" + orderId + "')].shippingStatus").value("SHIPPED: TRACK-12345"))
+
+        // Paging is done in SQL, so a page carries only its own rows while still counting the whole set.
+        mockMvc.perform(get("/api/orders").param("page", "0").param("size", "1"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.orders.length()").value(1))
+            .andExpect(jsonPath("$.size").value(1))
+            .andExpect(jsonPath("$.orders[0].orderId").value(orderId.toString()))
+
+        // A size nobody should be able to ask for comes back clamped rather than honoured.
+        mockMvc.perform(get("/api/orders").param("size", "100000"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.size").value(OrderSummaryAPI.MAX_PAGE_SIZE))
     }
 }
