@@ -1092,6 +1092,7 @@ new ClosingBooksManager(List.of(scanProcessor),
 ```
 
 ### With a Decider (`ClosingBooksDeciderCommandHandler`)
+
 A typed `Decider` closes its books through `ClosingBooksDeciderCommandHandler`, a `CommandHandler` built from the same
 `ClosingBooksSetup` (pass the decider's state class as the setup's aggregate implementation type). Commands address the
 logical id; every command runs against the open generation's stream.

@@ -1517,6 +1517,7 @@ subscribers after it and rolls the transaction back.
 **Events appended by a `BeforeCommit` subscriber** (also an `InTransactionEventProcessor` handler) are saved in the same
 transaction and published at `BeforeCommit` themselves, in a new round to all subscribers. That holds for a direct
 `appendToStream` as well as for repositories and deciders that append at commit. So:
+
 - `BeforeCommit` can be published several times per commit, each time with only the events not published there before, and
   the list can be empty. `AfterCommit` is published once, with all of them.
 - ⚠️ Never append unconditionally: check the event types first. A subscriber that directly appends in reaction to its own events fails

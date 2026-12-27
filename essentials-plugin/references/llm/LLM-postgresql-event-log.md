@@ -17,6 +17,7 @@
 | **Replaces** | Nothing yet. It runs instead of the classic engine in one application, never beside it on the same aggregate types |
 
 ## TOC
+
 - [When to use it](#when-to-use-it)
 - [Enabling it with the starter](#enabling-it-with-the-starter)
 - [Processors](#processors)
