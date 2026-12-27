@@ -215,6 +215,7 @@ the number they have where they are defined, never renumbered: `ESS-S<n>` for a 
 - <a id="ess-092"></a>`ESS-092` Coming from 0.50: every 0.60 change → [MIGRATION-0.60.md](../docs/releases/MIGRATION-0.60.md)
 
 ### 0.60 changes that compile and still bite ([MIGRATION-0.60.md](../docs/releases/MIGRATION-0.60.md))
+
 - <a id="ess-093"></a>`ESS-093` `UnsupportedClassVersionError` at startup — the runtime is older than Java 25 → [MIGRATION-0.60.md § Platform: Java 25, Spring Boot 4.1, Kotlin 2.3](../docs/releases/MIGRATION-0.60.md#platform-java-25-spring-boot-41-kotlin-23)
 - <a id="ess-094"></a>`ESS-094` `IllegalStateException` "… is not a Jackson 3 module" at startup — a 0.50 `types-jackson`/`immutable-jackson` jar is still on the classpath → [MIGRATION-0.60.md § Swap the Jackson modules](../docs/releases/MIGRATION-0.60.md#swap-the-jackson-modules)
 - <a id="ess-095"></a>`ESS-095` Persisted JSON changes shape or stops reading back — a Jackson module bean no longer reaches the starters' persistence mapper; define your own `JSONSerializer`/`JSONEventSerializer` → [MIGRATION-0.60.md § Spring Boot starters](../docs/releases/MIGRATION-0.60.md#spring-boot-starters)
