@@ -108,16 +108,16 @@ public final class EventLogHistoryStore implements HistoryStore {
     }
 
     /**
-     * @return the history entries of stream {@code streamId} up to and including event order {@code upToEventOrder}, as
-     * the instances view reads them: never past the event it was delivered
-     */
-    /**
      * @return the entries from position {@code fromOrder} (0-based) on; a snapshot's tail (phase 8)
      */
     public List<Entry> loadEntriesFrom(WorkflowName type, WorkflowId id, long fromOrder) {
         return loadEntries(type, streamId(id, generation), LongRange.from(fromOrder));
     }
 
+    /**
+     * @return the history entries of stream {@code streamId} up to and including event order {@code upToEventOrder}, as
+     * the instances view reads them: never past the event it was delivered
+     */
     List<HistoryEvent> load(WorkflowName type, String streamId, long upToEventOrder) {
         return loadEntries(type, streamId, LongRange.between(0, upToEventOrder)).stream().map(Entry::event).toList();
     }

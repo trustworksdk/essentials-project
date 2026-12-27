@@ -147,9 +147,6 @@ final class ActivityLeases {
     }
 
     /**
-     * Deletes every row of an instance that has stopped.
-     */
-    /**
      * Carries an instance's lease rows over an upgrade: a renamed step's row moves to the new id, a dropped step's row
      * is deleted. Only called when no attempt of the instance runs, so the rows hold only a failed attempt's fence and
      * checkpoint.
@@ -178,6 +175,9 @@ final class ActivityLeases {
         }
     }
 
+    /**
+     * Deletes every row of an instance that has stopped.
+     */
     static void deleteInstance(Handle handle, WorkflowName type, WorkflowId workflowId) {
         handle.createUpdate("DELETE FROM " + ACTIVITY_LEASES_TABLE + " WHERE type_name = :type AND workflow_id = :id")
               .bind("type", type.toString())
