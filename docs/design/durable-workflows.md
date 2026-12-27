@@ -592,7 +592,8 @@ Optional<WorkflowStatus> status = workflows.status(OrderFulfilmentFlow.class, Wo
 - Each call is a transition and joins the caller's unit of work when there is one, so starting a workflow commits or
   rolls back with the command that caused it.
 - `start` appends `WorkflowStarted` with expected event order "no stream". Starting an existing id with an equal
-  input is a no-op that returns the existing instance; a different input is refused.
+  input is a no-op that returns the type and version the instance runs now (after an upgrade, the upgraded version);
+  a different input is refused.
 - A signal to a completed or unknown instance is refused, not silently dropped.
 - Signals from other services arrive through an Inbox handler calling `signal`.
 - `CausationContext` is bound around every transition, so events an activity appends record the workflow event that

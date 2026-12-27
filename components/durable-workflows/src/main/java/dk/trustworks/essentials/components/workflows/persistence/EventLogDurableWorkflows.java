@@ -347,7 +347,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * {@code start} is idempotent by id and input (decision G3): the head row is inserted, and when it already exists
      * the recorded input is compared as JSON (G4) with the given one, and a given business key with the recorded one.
      * After a {@code continueAsNew} the current generation's input and the original (generation 0) input are both
-     * accepted (G101): a caller that retries its original {@code start} gets the type back, not a refusal.
+     * accepted (G101): a caller that retries its original {@code start} gets the type back, not a refusal. The type
+     * returned for an existing instance carries the version it runs now, which an upgrade may have changed.
      */
     private WorkflowType startTransition(WorkflowType type, WorkflowId id, Object input, StartOptions options) {
         requireNonNull(id, "No id provided");
@@ -370,7 +371,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with business key " +
                                                     started.businessKey() + ", not " + options.businessKey());
                 }
-                return started.type();
+                // not started.type(): an upgrade appends WorkflowUpgraded and leaves WorkflowStarted as it was
+                return recordedType(tx.view, type.name(), id);
             }
             var result = tx.loop.transition(definition, id, new Fact.Started(input), tx.at, tx.history, options.businessKey());
             tx.appended(result);
@@ -1610,9 +1612,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
-     * The type and version recorded by the instance's {@code WorkflowStarted}. Its absence is a corrupt history, which no
-     * retry can repair, so it is an {@link IllegalArgumentException}: a queued transition is dead-lettered on its first
-     * delivery.
+     * The type and version the instance runs: the one recorded by its {@code WorkflowStarted}, or by its last
+     * {@code WorkflowUpgraded} when it was upgraded. The absence of a {@code WorkflowStarted} is a corrupt history, which
+     * no retry can repair, so it is an {@link IllegalArgumentException}: a queued transition is dead-lettered on its
+     * first delivery.
      */
     private static WorkflowType recordedType(HistoryView view, WorkflowName type, WorkflowId id) {
         return view.type()

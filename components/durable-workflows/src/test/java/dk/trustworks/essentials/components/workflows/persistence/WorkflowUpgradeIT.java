@@ -102,6 +102,18 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void a_repeated_start_of_an_upgraded_instance_returns_the_upgraded_version() {
+        var workflows = startWorkflows(registry(V1, V2));
+        var id = newId();
+        var input = transactional(id, true);
+        assertThat(workflows.start(V1.type(), id, input)).isEqualTo(V1.type());
+        workflows.upgrade(NAME, id, 2);
+
+        assertThat(workflows.start(V1.type(), id, input)).isEqualTo(V2.type())
+                                                         .isEqualTo(workflows.status(NAME, id).orElseThrow().type());
+    }
+
+    @Test
     void a_queued_activity_of_a_dropped_step_is_acknowledged_and_ignored() {
         var workflows = startWorkflows(registry(V1, V3_NO_STOCK));
         var id = newId();

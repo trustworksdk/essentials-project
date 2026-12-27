@@ -30,7 +30,10 @@ import java.util.*;
 public interface DurableWorkflows {
     /**
      * Starts an instance with the highest registered version of the definition's type. Idempotent by id: an equal
-     * input returns the existing instance, a different one is refused.
+     * input leaves the existing instance as it is and returns its type, a different one is refused.
+     *
+     * @return the type and version the instance runs; for an existing instance that was upgraded, the version it was
+     *         upgraded to
      */
     default WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input) {
         return start(definition, id, input, StartOptions.none());
@@ -39,11 +42,15 @@ public interface DurableWorkflows {
     /**
      * {@link #start(Class, WorkflowId, Object)} with options, such as a business key recorded with the instance.
      * Idempotent by id, input and the business key when one is given.
+     *
+     * @return as {@link #start(Class, WorkflowId, Object)}
      */
     WorkflowType start(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object input, StartOptions options);
 
     /**
      * Starts an instance with the given type and version.
+     *
+     * @return as {@link #start(Class, WorkflowId, Object)}: for an existing instance not necessarily the given version
      */
     default WorkflowType start(WorkflowType type, WorkflowId id, Object input) {
         return start(type, id, input, StartOptions.none());
@@ -51,6 +58,8 @@ public interface DurableWorkflows {
 
     /**
      * {@link #start(WorkflowType, WorkflowId, Object)} with options, such as a business key recorded with the instance.
+     *
+     * @return as {@link #start(WorkflowType, WorkflowId, Object)}
      */
     WorkflowType start(WorkflowType type, WorkflowId id, Object input, StartOptions options);
 
