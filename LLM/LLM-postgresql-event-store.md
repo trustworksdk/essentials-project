@@ -219,6 +219,7 @@ Poison handling:
 - `CdcPoisonNotifier` (e.g. `SubscriptionResetOnPoisonNotifier`) can reset resume points backward
 
 Design reference:
+
 - [Hybrid CDC design](../docs/design/cdc.md)
 
 ## Event Operations
