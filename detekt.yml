@@ -2,11 +2,12 @@
 # which finds this file at the repository root and reports only on added lines.
 # Not wired into the Maven build.
 #
-# This is detekt 1.23.8's own default configuration with one value changed:
-# naming > PackageNaming > packagePattern. The file states every rule because the adapter
-# passes only --config: a rule missing here would be switched off, not left at its default.
+# This is detekt 1.23.8's own default configuration with two values changed:
+# naming > PackageNaming > packagePattern and style > MaxLineLength > maxLineLength.
+# The file states every rule because the adapter passes only --config: a rule missing here
+# would be switched off, not left at its default.
 # When DETEKT_VERSION in .devcontainer/Dockerfile changes, regenerate the file with
-# `detekt --generate-config --config <new file>` and make the packagePattern change again.
+# `detekt --generate-config --config <new file>` and make both changes again.
 build:
   maxIssues: 0
   excludeCorrectable: false
@@ -654,7 +655,8 @@ style:
     maxChainedCalls: 5
   MaxLineLength:
     active: true
-    maxLineLength: 120
+    # Default is 120; the project's right margin is 240 (.claude/rules/code-style.md, Formatting).
+    maxLineLength: 240
     excludePackageStatements: true
     excludeImportStatements: true
     excludeCommentStatements: false
