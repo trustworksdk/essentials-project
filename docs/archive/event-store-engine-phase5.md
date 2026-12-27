@@ -182,7 +182,7 @@ Both are bounded below without relying on a statement timeout.
 Marten's shape (§10.1) waits for a statement timeout and then falls back. **Proposed:** bound every filtered read by an
 order **window** from the start, so a statement's cost is known before it runs, and keep the timeout as a backstop only.
 
-```
+```text
 ceiling = min(W, lower + window)
 rows    = filteredRangeRead(lower, ceiling, pageSize)
 if rows is full:   lower = last row                     -- the window stays

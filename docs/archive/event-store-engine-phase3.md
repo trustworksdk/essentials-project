@@ -94,7 +94,7 @@ traffic in view. The loop is written so that the read step takes the list of due
 
 ### 2.2 One loop iteration
 
-```
+```text
 loop:
   1. drain the request queue (quiescent point; see below)
   2. for each active type whose next-due time has passed:
@@ -203,7 +203,7 @@ Every source of rows (catch-up page, bridge page, batch) goes through one rule o
 order is at or below `P`, or in the runs above `P`, is dropped as already handled; otherwise it is handled and added to
 the runs.** After each handled row and each received watermark:
 
-```
+```text
 P = min(W_rcv, lowest received-but-unhandled order − 1)      -- runs at or below P are pruned
 resumeFrom = P + 1                                           -- §4.7: min(watermark + 1, lowest delivered-but-not-handled)
 ```
@@ -302,7 +302,7 @@ interrupted handler is not handled (§6).
 
 For overflow and reader restart, the delivery thread computes the position **before** it discards anything (F5):
 
-```
+```text
 P = min(W_rcv, lowest order in the batch being worked through − 1)
 ```
 
