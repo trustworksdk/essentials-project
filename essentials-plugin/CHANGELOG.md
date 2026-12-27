@@ -8,6 +8,9 @@ targets, with a `-N` suffix for plugin-only releases.
 - **Docs** — `LLM-postgresql-event-log.md` gives the new key of the messages an `EventLogInboxProcessor` queues,
   `<aggregateType>|<aggregateId>`: handlers still see the plain aggregate id, and events of two aggregate types sharing an
   id have no order between them, so a handler that reads and saves one row for both must guard against a lost update.
+- **Markdown formatting** — this changelog and several bundled reference docs gain blank lines around headings and lists,
+  and the starter reference's second "Event Log Starter (preview)" heading, the one over the dependencies, is now "Event
+  Log Starter (preview) dependencies". No skill, rule or script changed.
 
 ## 0.61.1-15 — targets Essentials 0.61.1
 
@@ -203,6 +206,7 @@ classic processor is `ESS-148` (the branch had numbered it `ESS-145`, which 0.61
   counted). No skill, rule or script changed.
 
 ## 0.61.1 — targets Essentials 0.61.1
+
 - **Targets Essentials 0.61.1.** The `essentials.version` pin moves to `0.61.1`; generated projects and
   `/essentials:upgrade` use it, and the bundled LLM docs link to the `0.61.1` tag.
 - **`/essentials:upgrade` carries the 0.61.0 → 0.61.1 migration plan.** Besides the pin it lists, before the first
@@ -294,6 +298,7 @@ classic processor is `ESS-148` (the branch had numbered it `ESS-145`, which 0.61
   `output_plugin_libraries`; the reference says how to add it. No skill, rule or script changed.
 
 ## 0.61.0 — targets Essentials 0.61.0
+
 - **Targets Essentials 0.61.0.** The `essentials.version` pin moves to `0.61.0`; generated projects and
   `/essentials:upgrade` use it, and the bundled LLM docs link to the `0.61.0` tag.
 - **`/essentials:upgrade` carries the 0.60 → 0.61 migration plan.** At the deploy: stop every 0.60.x instance on the
@@ -303,12 +308,14 @@ classic processor is `ESS-148` (the branch had numbered it `ESS-145`, which 0.61
   cross-instance key order now logs. The traps link to the new `docs/releases/MIGRATION-0.61.md`.
 
 ## 0.60.1-14 — targets Essentials 0.60.1
+
 - **Docs: an `EventProcessor` overridden to `GlobalCompetingConsumers` is warned about, not refused.** The bundled
   `LLM-postgresql-event-store.md` said such a processor on a queue without cross-instance key order (`PostgresqlDurableQueues`,
   MongoDB) refuses to start since 0.61. It now starts and logs a WARN at start, so existing applications keep running;
   `PartitionedEventProcessor` still refuses on such a queue.
 
 ## 0.60.1-13 — targets Essentials 0.60.1
+
 - **Docs: interceptors that replace what they pass on.** The bundled `LLM-shared.md` states one contract for every
   interceptor family (set the replacement on the operation before `proceed()`, the default behaviour reads the
   operation); `LLM-foundation.md`, `LLM-reactive.md` and `LLM-postgresql-event-store.md` list each family's setters and
@@ -319,10 +326,12 @@ classic processor is `ESS-148` (the branch had numbered it `ESS-145`, which 0.61
   sketch now matches the interface (`matchedCommandHandler()`, no type parameter).
 
 ## 0.60.1-12 — targets Essentials 0.60.1
+
 Fixes from a full review of the plugin: what generated projects do at runtime, script robustness on real
 machines, contradictions in the instructions, and how much text each command and skill loads.
 
 **Generated projects**
+
 - **WebFlux no longer blocks the event loop.** Both web stacks render `spring.threads.virtual.enabled: true`, so
   Spring Boot runs every controller method that returns a plain value on a virtual thread instead of a Netty
   event-loop thread. Before, every command and query in a WebFlux project ran its JDBC and unit of work on the
@@ -349,6 +358,7 @@ machines, contradictions in the instructions, and how much text each command and
   table names it truncates. The translation templates no longer describe the publisher as an Outbox.
 
 **Scripts**
+
 - **Agent worktrees no longer double every slice.** The four manifest walkers (`slice-lint`, `slice-index`,
   `slice-source`, `slice-law`) share one prune rule: every dot-directory, `target` and `node_modules`; `build`,
   `out` and `dist` only outside a Java/Kotlin source root, so a package such as `adapters/out` is still read.
@@ -372,6 +382,7 @@ machines, contradictions in the instructions, and how much text each command and
   `/essentials:upgrade` and nothing failed; it now cites `docs/releases/RELEASE-NOTES-0.60.1.md`.
 
 **Commands and skills**
+
 - `/essentials:upgrade` runs `doctor --for upgrade` first and falls back to `python3` where `uv` is missing; it
   shows `--check` as its argument hint.
 - `/essentials:upgrade` helps with the findings an existing project already has. Before the first fix it shows
@@ -543,7 +554,9 @@ machines, contradictions in the instructions, and how much text each command and
   No skill, rule or script changed.
 
 ## 0.60.1-1 — targets Essentials 0.60.1
+
 Field feedback from running `/essentials:slice-check` and `/essentials:upgrade` on a real 27-context project.
+
 - **Findings are graded by consequence.** An §R4 import is **Blocking** only when the imported thing can
   change state or decide (a decider, evolver or state, a handler, a processor, a write repository, a
   routing marker, an endpoint); a read-only one (a record, a config record, a catalogue, a pure function) is
@@ -585,6 +598,7 @@ Field feedback from running `/essentials:slice-check` and `/essentials:upgrade` 
 - The slice-law view budget is raised to fit the new sections (`scripts/slice-law.py`).
 
 ## 0.60.1 — targets Essentials 0.60.1
+
 - **`/essentials:slice-map-html` — the Slice Atlas.** A new command writes one self-contained page
   (no server, no CDN, opens from `file://`) that shows the whole slice architecture from the manifests,
   computed entirely by scripts — no model tokens go into the drawing. Five lenses:
@@ -996,11 +1010,13 @@ Field feedback from running `/essentials:slice-check` and `/essentials:upgrade` 
   fixtures that marked correct replies down are reworded or re-rated, and their graders regenerated.
 
 ## 0.60.0-5 — targets Essentials 0.60.0
+
 - **Framework docs: 0.50.1 was never released** — the event-store reference now says the polling
   transaction leak (a connection left `idle in transaction` when a subscription was disposed after an
   idle poll) is fixed in 0.60.0, not 0.50.1. No skill, rule or script changed.
 
 ## 0.60.0-3 — targets Essentials 0.60.0
+
 - **Licence** — the plugin now states its licence: Apache-2.0, the same as the Essentials repository.
   `LICENSE` ships in the plugin directory and `plugin.json` carries `"license": "Apache-2.0"`, so an
   installed copy, which does not include the repository's root `LICENSE.txt`, says what terms it
@@ -1052,6 +1068,7 @@ Field feedback from running `/essentials:slice-check` and `/essentials:upgrade` 
   during the outage (`LLM-springdata-mongo-distributed-fenced-lock.md`).
 
 ## 0.60.0-2 — targets Essentials 0.60.0
+
 - **Slice law, loaded by lane** — `rules/slice-design.md` stays one file, but each lane-, kind- or
   Spring Data-specific section now carries a scope line, and the slice skills and the change router
   load it through the new `scripts/slice-law.py`, which prints only the sections that apply to the
@@ -1077,6 +1094,7 @@ Field feedback from running `/essentials:slice-check` and `/essentials:upgrade` 
   and each eval case's `oracle.yaml` is now `grading.yaml`.
 
 ## 0.60.0-1 — targets Essentials 0.60.0
+
 - **Slice check** — a new Advisory clause of gate 6, `6 raw id` (`ESS-G6`), reports a `@PathVariable` or
   `@RequestParam` id typed as a plain `String`, `Long`, `UUID` or other scalar in a command or view slice,
   where the law's default is the bounded context's semantic id type. Translation webhooks are exempt,

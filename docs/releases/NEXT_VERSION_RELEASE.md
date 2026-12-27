@@ -887,7 +887,8 @@ that appends events or uses a repository, switch to the unit of work's methods.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
-- **0.61.1-16** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5).
+- **0.61.1-16** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5);
+  Markdown formatting of the plugin changelog and several references.
 - **0.61.1-15** — the event-log reference names a shared `JSONEventSerializer` wrapper as the place to convert old
   event shapes (§6).
 - **0.61.1-14** — the foundation reference documents the unit of work's savepoints (§2.21).
