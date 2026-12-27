@@ -743,7 +743,7 @@ first transition that notices appends `WorkflowDiverged` and stops the instance 
 - a step's result no longer deserialises
 
 The transition schedules nothing. The instance shows as `DIVERGED` in the admin view. An operator can resume it after
-a fix (`Resume`), fail it, or upgrade it to a version that matches its history. A `Resume` of a diverged instance
+a fix (`Resume`) or upgrade it to a version that matches its history. A `Resume` of a diverged instance
 replays its history through the registered definition and runs `decide` again for the fact that diverged; when that
 no longer diverges it appends `WorkflowResumed(reason, at)` and the effects, otherwise it appends nothing and logs a
 WARN (G72). The re-decided effects use the diverging fact's recorded time (G79).
@@ -1132,7 +1132,7 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G127 | What "retry now" retries | It re-queues the instance's open steps (G118), so a step waiting for its retry backoff runs at once. It does not re-run a step that failed for good: that failure is a fact the definition has already decided on |
 | G130 | Where the Workflows page lives (9B) | A second unreleased module, `spring-boot-starter-durable-workflows-admin-ui` (`skipPublishing`), not the API adapter: it mirrors the published `admin-api`/`admin-ui` split and keeps Thymeleaf out of the REST module. `spring-boot-starter-admin-ui` is unchanged |
 | G131 | How it plugs into the console | Through the console's extension point: a `ContributedAdminView` bean (`WorkflowsAdminView`, id `workflows`), registered only when `DurableWorkflowsController` and the console's `ContributedAdminViews` are beans. The console renders its nav entry, section, `workflows.css` and `workflows.js` (under `/essentials-admin/contrib/workflows/`) only for a viewer with `essentials_workflow_reader` (or `essentials_admin`); the script registers the view with `EssentialsAdmin.registerView` and uses only `window.EssentialsAdmin`. A first draft that replaced the console's `@ConditionalOnMissingBean` `AdminUiController` and reached into `admin.js` globals was dropped by the maintainer in favour of this generic extension point |
-| G132 | Writer actions in the page | Signal, retry, resume, upgrade, cancel and terminate each go through the console's confirmation dialog; terminate and upgrade-all require typing the instance id or `type@version`. Without the view's `write` capability (`essentials_workflow_writer`) the buttons are disabled with the role in the tooltip; buttons that cannot apply to the status (an ended instance, resume of a non-diverged one) are disabled with the reason. Presentation only: the SPI decides |
+| G132 | Writer actions in the page | Signal, retry, resume, upgrade, cancel and terminate each go through the console's confirmation dialog; terminate and upgrade-all require typing the instance id or `type@version`. Without the view's `write` capability (`essentials_workflow_writer`) the buttons are disabled with the role in the tooltip; buttons that cannot apply to the status (an ended instance, signal, retry, cancel and terminate of a diverged one, resume of a non-diverged one) are disabled with the reason. Presentation only: the SPI decides |
 | G133 | Payloads in the timeline | A timeline payload is shown (collapsed) only when the API returns one; a `payloadType` with a null payload reads "payload not returned", so the payload role needs no page change. Likewise a redacted shadow result shows its `resultType` |
 
 ## Settled in phase 10 (2026-12-12)

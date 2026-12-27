@@ -318,16 +318,21 @@
         }
         const i = detail.instance;
         const ended = ENDED.has(i.status);
+        /* A diverged instance has stopped too, but the engine still resumes and upgrades it. */
+        const diverged = i.status === 'DIVERGED';
+        const stopped = ended || diverged;
+        const divergedWhy = 'The instance has diverged: resume or upgrade it';
+        const stoppedWhy = diverged ? divergedWhy : 'The instance has ended';
 
         const actions = `<div class="toolbar wf-actions" data-type="${esc(i.type)}" data-id="${esc(i.workflowId)}" data-version="${esc(i.version)}">
-            <button class="btn btn-sm" data-wf-action="signal" ${writeAttrs(!ended, 'The instance has ended')}>Signal…</button>
-            <button class="btn btn-sm" data-wf-action="retry" ${writeAttrs(!ended && !!i.currentStep, 'No step to retry')}>Retry step now</button>
-            <button class="btn btn-sm" data-wf-action="resume" ${writeAttrs(i.status === 'DIVERGED', 'Only a diverged instance resumes')}>Resume</button>
+            <button class="btn btn-sm" data-wf-action="signal" ${writeAttrs(!stopped, stoppedWhy)}>Signal…</button>
+            <button class="btn btn-sm" data-wf-action="retry" ${writeAttrs(!stopped && !!i.currentStep, diverged ? divergedWhy : 'No step to retry')}>Retry step now</button>
+            <button class="btn btn-sm" data-wf-action="resume" ${writeAttrs(diverged,'Only a diverged instance resumes')}>Resume</button>
             <button class="btn btn-sm" data-wf-action="upgrade" ${writeAttrs(!ended, 'The instance has ended')}>Upgrade…</button>
             <button class="btn btn-sm" data-wf-shadow-this title="Fill in the shadow run below for this instance, under the newest version when there is one">Shadow run…</button>
             <div class="spacer"></div>
-            <button class="btn btn-sm btn-danger" data-wf-action="cancel" ${writeAttrs(!ended, 'The instance has ended')}>Cancel…</button>
-            <button class="btn btn-sm btn-danger" data-wf-action="terminate" ${writeAttrs(!ended, 'The instance has ended')}>Terminate…</button>
+            <button class="btn btn-sm btn-danger" data-wf-action="cancel" ${writeAttrs(!stopped, stoppedWhy)}>Cancel…</button>
+            <button class="btn btn-sm btn-danger" data-wf-action="terminate" ${writeAttrs(!stopped, stoppedWhy)}>Terminate…</button>
           </div>`;
 
         const summary = `<div class="kpi-row">

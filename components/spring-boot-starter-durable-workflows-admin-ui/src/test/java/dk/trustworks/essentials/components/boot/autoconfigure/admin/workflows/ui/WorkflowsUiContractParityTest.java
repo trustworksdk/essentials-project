@@ -58,6 +58,8 @@ class WorkflowsUiContractParityTest {
     private static final Pattern ENTRY_NAME   = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*(?::|\\(|$)", Pattern.DOTALL);
     /** An element's tag and a data-wf-* attribute in its opening tag (no '<' or '>' in between). */
     private static final Pattern CLICK_HOOK   = Pattern.compile("<(\\w+)\\b[^<>]*?\\bdata-wf-([\\w-]+)");
+    /** An action button of the instance detail: its action and the first argument of its {@code writeAttrs(...)}. */
+    private static final Pattern ACTION_BUTTON = Pattern.compile("data-wf-action=\"(\\w+)\" \\$\\{writeAttrs\\(([^,]+),");
 
     /** {@code if (s.startingAt && !s.workflowId) {}, operands in either order; the match ends at the block's {@code {}. */
     private static final Pattern SHADOW_GUARD = Pattern.compile(
@@ -446,6 +448,30 @@ class WorkflowsUiContractParityTest {
         assertThat(hooks).as("the data-wf-* hooks workflows.js renders")
                          .containsKeys("status", "apply", "clear", "close", "page", "select", "action", "upgrade-all", "upgrade-info", "shadow");
         hooks.forEach((hook, tags) -> assertThat(tags).as("elements carrying data-wf-%s", hook).containsExactly("button"));
+    }
+
+    /**
+     * The engine refuses or ignores a signal, retry, cancel and terminate of a {@code DIVERGED} instance, so the detail
+     * disables those four for it as well as for an ended one; it accepts a resume and an upgrade, so those two stay enabled.
+     */
+    @Test
+    void a_diverged_instance_offers_only_resume_and_upgrade() {
+        assertThat(workflowsJs).contains("const ENDED = new Set(['COMPLETED', 'FAILED', 'TERMINATED']);",
+                                         "const ended = ENDED.has(i.status);",
+                                         "const diverged = i.status === 'DIVERGED';",
+                                         "const stopped = ended || diverged;");
+        var applicable = new TreeMap<String, String>();
+        var matcher    = ACTION_BUTTON.matcher(workflowsJs);
+        while (matcher.find()) {
+            applicable.put(matcher.group(1), matcher.group(2));
+        }
+        assertThat(applicable).as("the condition each action button of the detail is enabled under")
+                              .containsOnly(Map.entry("signal", "!stopped"),
+                                            Map.entry("retry", "!stopped && !!i.currentStep"),
+                                            Map.entry("resume", "diverged"),
+                                            Map.entry("upgrade", "!ended"),
+                                            Map.entry("cancel", "!stopped"),
+                                            Map.entry("terminate", "!stopped"));
     }
 
     private static Set<String> names(String list) {

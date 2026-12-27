@@ -40,7 +40,8 @@ the target version, then lists would upgrade / would be refused (with reasons) /
 nothing changed; for a writer, with something to upgrade, its button is *Upgrade all…*, which opens the real (confirmed)
 upgrade to the same version. "?" buttons (`HELP` in `workflows.js`) open plain-language explanations of Check upgrade, Upgrade all, the shadow run
 and its clock start. Every write is confirmed in the console dialog; terminate and upgrade-all require typing the
-id or `type@version`. Writer buttons are disabled, with the role in the tooltip, without the `write` capability. A
+id or `type@version`. Writer buttons are disabled, with the role in the tooltip, without the `write` capability. For a
+`DIVERGED` instance only Resume and Upgrade of the writer actions are enabled: the engine refuses or ignores the others. A
 timeline payload shows only when the API returns one. Every API value goes through `esc` (or a helper that escapes).
 The *Upgrades to* column of the per-version counts comes from `GET /workflows/upgrades`, fetched alongside the counts (its failure only drops the column, kept in `wf.upgrades`); each `data-wf-upgrade-info` button opens a read-only popup of the registered `WorkflowUpgrade` (renames, drops, payload conversions), and the Check upgrade / Upgrade all dialogs name the upgrade(s) registered from the version.
 
@@ -50,7 +51,7 @@ No Docker.
 
 | Test | Gates |
 |---|---|
-| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (12 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable) |
+| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (12 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable); the condition each action button of the detail is enabled under |
 | `WorkflowsAdminViewRenderTest` | The console's real `index.html` renders the nav entry, section, stylesheet and script for a reader (and `data-granted="write"` for a writer or admin), and none of it for a viewer with only the writer or payload role, or none |
 | `DurableWorkflowsAdminUiAutoConfigurationTest` | The view bean exists only with the workflows API and the console; `ContributedAdminViews` accepts it; the console's controller is not replaced; both switches; assets packaged; registration |
 
