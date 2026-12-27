@@ -277,9 +277,6 @@ public final class HistoryView {
         }
     }
 
-    /**
-     * @return the type and version recorded at the start; empty before the instance is started
-     */
     private void runAgainIfDiverged() {
         if (status == WorkflowInstanceStatus.DIVERGED) {
             status = cancelRequested ? WorkflowInstanceStatus.CANCELLING : WorkflowInstanceStatus.RUNNING;
@@ -298,6 +295,10 @@ public final class HistoryView {
                           .toList();
     }
 
+    /**
+     * @return the type and version the instance runs: the one recorded at the start, or by the last upgrade; empty
+     * before the instance is started
+     */
     public Optional<WorkflowType> type() {
         return Optional.ofNullable(type);
     }
@@ -336,14 +337,14 @@ public final class HistoryView {
         return Optional.ofNullable(scheduled.get(step));
     }
 
-    /**
-     * @return true when the step is scheduled and has neither completed nor failed
-     */
     /** @return every step id the history scheduled, in scheduling order */
     public List<StepId> scheduledSteps() {
         return List.copyOf(scheduled.keySet());
     }
 
+    /**
+     * @return true when the step is scheduled and has neither completed nor failed
+     */
     public boolean isOpen(StepId step) {
         return scheduled.containsKey(step) && !closedSteps.contains(step);
     }
