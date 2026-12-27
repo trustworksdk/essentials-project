@@ -251,7 +251,7 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
 
 ## Event model, in order
 
-```
+```text
 catalog   AddProduct                → ProductAdded               → products_for_sale (view)
           ChangeProductPrice        → ProductPriceChanged
 basket    AddItemToShoppingBasket   → ItemAddedToShoppingBasket   → shopping_basket (view)

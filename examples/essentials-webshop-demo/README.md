@@ -66,7 +66,7 @@ docker compose -f src/main/resources/compose.yml down -v
 
 ## The flow, as the demo runs it
 
-```
+```text
 Web app        │ add product ─┐
                │              ▼
 sales          │        ProductAdded ──────────────▶ products_for_sale

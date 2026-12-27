@@ -112,7 +112,7 @@ a stream from accumulating duplicate requests.
 
 ## Three things a webhook does that a response does not
 
-```
+```text
 gateway --202--> us            (no outcome yet)
    ...
 gateway --POST /api/payment/webhooks/card-gateway--> us     (the outcome, eventually)
