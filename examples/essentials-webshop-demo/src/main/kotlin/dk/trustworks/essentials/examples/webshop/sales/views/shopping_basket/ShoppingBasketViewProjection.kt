@@ -96,7 +96,7 @@ class ShoppingBasketViewProjection(
     }
 
     @MessageHandler
-    fun on(e: CheckOutRequested, event: DeliveredEvent) {
+    fun on(e: CheckOutRequested) {
         repository.deleteByBasketId(e.id.toString())
     }
 

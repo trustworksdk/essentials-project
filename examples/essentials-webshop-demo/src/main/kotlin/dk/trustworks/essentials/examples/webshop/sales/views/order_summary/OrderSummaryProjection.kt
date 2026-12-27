@@ -16,7 +16,6 @@
 
 package dk.trustworks.essentials.examples.webshop.sales.views.order_summary
 
-import dk.trustworks.essentials.components.eventlog.processor.DeliveredEvent
 import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorDependencies
 import dk.trustworks.essentials.components.eventlog.processor.EventLogViewProcessor
 import dk.trustworks.essentials.components.eventlog.processor.ProjectionContext
@@ -51,6 +50,7 @@ import java.time.OffsetDateTime
  * do not know it exists, and deleting it would not change a single decision either of them makes. A screen that
  * needs data from three places is a reason to project, not a reason to couple.
  */
+@Suppress("TooManyFunctions") // one handler per projected event type; they all fill in the same row
 @Service
 class OrderSummaryProjection(
     dependencies: EventLogProcessorDependencies,
@@ -62,7 +62,7 @@ class OrderSummaryProjection(
 ) {
 
     @MessageHandler
-    fun on(e: CheckOutRequested, event: DeliveredEvent) {
+    fun on(e: CheckOutRequested) {
         update(e.orderId.toString()) {
             it.basketId = e.id.toString()
             it.total = e.total
@@ -70,7 +70,7 @@ class OrderSummaryProjection(
     }
 
     @MessageHandler
-    fun on(e: ShippingDetailsAdded, event: DeliveredEvent) {
+    fun on(e: ShippingDetailsAdded) {
         update(e.id.toString()) {
             it.shippingAddress = with(e.shippingAddress) { "$street, $postalCode $city, $countryCode" }
             it.shippingMethod = e.shippingMethod.name
@@ -78,17 +78,17 @@ class OrderSummaryProjection(
     }
 
     @MessageHandler
-    fun on(e: PaymentDetailsAdded, event: DeliveredEvent) {
+    fun on(e: PaymentDetailsAdded) {
         update(e.id.toString()) { it.paymentMethod = e.paymentMethod.name }
     }
 
     @MessageHandler
-    fun on(e: OrderPlaced, event: DeliveredEvent) {
+    fun on(e: OrderPlaced) {
         update(e.id.toString()) { it.placed = true }
     }
 
     @MessageHandler
-    fun on(e: CreditCardHoldPlaced, event: DeliveredEvent) {
+    fun on(e: CreditCardHoldPlaced) {
         update(e.id.toString()) {
             it.paymentStatus = "HELD"
             // Clearing the reason keeps this handler an assignment of the whole payment outcome rather than half
@@ -98,7 +98,7 @@ class OrderSummaryProjection(
     }
 
     @MessageHandler
-    fun on(e: CreditCardHoldRejected, event: DeliveredEvent) {
+    fun on(e: CreditCardHoldRejected) {
         update(e.id.toString()) {
             it.paymentStatus = "REJECTED"
             it.paymentDeclineReason = e.reason
@@ -106,14 +106,14 @@ class OrderSummaryProjection(
     }
 
     @MessageHandler
-    fun on(e: FundsCaptureRequested, event: DeliveredEvent) {
+    fun on(e: FundsCaptureRequested) {
         // "We have asked and do not know yet" is a state the customer-facing screen has to be able to show. A
         // screen that only knows HELD and CAPTURED has to pretend one of them during the wait.
         update(e.id.toString()) { it.paymentStatus = "CAPTURE_PENDING" }
     }
 
     @MessageHandler
-    fun on(e: FundsCaptured, event: DeliveredEvent) {
+    fun on(e: FundsCaptured) {
         update(e.id.toString()) {
             it.paymentStatus = "CAPTURED"
             it.paymentDeclineReason = null
@@ -121,7 +121,7 @@ class OrderSummaryProjection(
     }
 
     @MessageHandler
-    fun on(e: FundsCaptureFailed, event: DeliveredEvent) {
+    fun on(e: FundsCaptureFailed) {
         update(e.id.toString()) {
             it.paymentStatus = "CAPTURE_FAILED"
             it.paymentDeclineReason = e.reason
@@ -129,7 +129,7 @@ class OrderSummaryProjection(
     }
 
     @MessageHandler
-    fun on(e: OrderCancelled, event: DeliveredEvent) {
+    fun on(e: OrderCancelled) {
         update(e.id.toString()) {
             it.cancelled = true
             it.cancellationReason = e.reason
@@ -137,12 +137,12 @@ class OrderSummaryProjection(
     }
 
     @MessageHandler
-    fun on(e: OrderPackagingRequested, event: DeliveredEvent) {
+    fun on(e: OrderPackagingRequested) {
         update(e.id.toString()) { it.shippingStatus = "PACKAGING" }
     }
 
     @MessageHandler
-    fun on(e: OrderShipped, event: DeliveredEvent) {
+    fun on(e: OrderShipped) {
         update(e.id.toString()) { it.shippingStatus = "SHIPPED: ${e.trackingNumber}" }
     }
 
