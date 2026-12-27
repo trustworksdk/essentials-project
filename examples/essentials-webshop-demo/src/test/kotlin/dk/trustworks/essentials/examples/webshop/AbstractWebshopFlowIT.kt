@@ -407,14 +407,11 @@ abstract class AbstractWebshopFlowIT {
      */
     @Test
     fun `a capture that fails after packing blocks dispatch instead of unwinding a shipment`() {
-        val productId = ProductId.random()
-        val basketId = ShoppingBasketId.random()
         val orderId = OrderId.random()
         // Authorized (under the 10000 hold limit) but not settleable (over the 5000 capture limit).
         val price = Amount.of("6000.00")
-        val address = Address("Vestergade 1", "8000", "Aarhus", "DK")
 
-        placeCardOrder(productId, "Grinder", price, basketId, orderId, address)
+        placeCardOrder("Grinder", price, orderId)
 
         await().atMost(Duration.ofSeconds(20)).untilAsserted {
             val summary = orderSummaries.findById(orderId.toString())
@@ -455,14 +452,11 @@ abstract class AbstractWebshopFlowIT {
      */
     @Test
     fun `a lost capture callback is resolved by asking the gateway instead of assuming`() {
-        val productId = ProductId.random()
-        val basketId = ShoppingBasketId.random()
         val orderId = OrderId.random()
         // Cents of 13: this gateway settles the charge and deliberately never calls back. See WebshopPaymentProperties.
         val price = Amount.of("1234.13")
-        val address = Address("Vestergade 1", "8000", "Aarhus", "DK")
 
-        placeCardOrder(productId, "Kettle", price, basketId, orderId, address)
+        placeCardOrder("Kettle", price, orderId)
 
         await().atMost(Duration.ofSeconds(20)).untilAsserted {
             assertThat(packagingList.findByReadyToPackTrue()).anyMatch { it.id == orderId.toString() }
@@ -498,15 +492,12 @@ abstract class AbstractWebshopFlowIT {
     /** The version's own record of a declined, then cancelled order. */
     protected open fun assertDeclinedByTheOrderFlow(orderId: OrderId) {}
 
-    /** The steps every card order shares, up to and including placement. */
-    private fun placeCardOrder(
-        productId: ProductId,
-        productName: String,
-        price: Amount,
-        basketId: ShoppingBasketId,
-        orderId: OrderId,
-        address: Address
-    ) {
+    /** Adds a product, buys one unit of it in a new basket, and places the card order as [orderId]. */
+    private fun placeCardOrder(productName: String, price: Amount, orderId: OrderId) {
+        val productId = ProductId.random()
+        val basketId = ShoppingBasketId.random()
+        val address = Address("Vestergade 1", "8000", "Aarhus", "DK")
+
         commandBus.send<Any?, AddProduct>(AddProduct(productId, productName, price))
         commandBus.send<Any?, AddItemToShoppingBasket>(AddItemToShoppingBasket(basketId, productId, price))
         commandBus.send<Any?, RequestCheckOut>(RequestCheckOut(basketId, orderId))
