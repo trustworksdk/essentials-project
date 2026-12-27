@@ -2020,10 +2020,12 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         /**
          * @param maxScheduledPerTransition how many new activities one transition may schedule (G49); 1000 by default.
          *                                  A transition above it throws {@link WorkflowLimitExceededException}: a
-         *                                  queued one is dead-lettered on its first delivery by
-         *                                  {@code PostgresqlDurableQueues}, and only once the
-         *                                  {@link #setRedeliveryPolicy redelivery policy} is used up by the
-         *                                  shard-owned queues (they have no permanent-error list)
+         *                                  queued one is dead-lettered on its first delivery by both
+         *                                  {@code PostgresqlDurableQueues} and the shard-owned queues, unless the
+         *                                  error handler of the {@link #setRedeliveryPolicy redelivery policy}
+         *                                  answers {@code MessageDeliveryVerdict.RETRY} for it, as
+         *                                  {@code alwaysRetryOn(...)} does for the types it lists
+         *                                  ({@code alwaysRetry()} does not)
          */
         public Builder setMaxScheduledPerTransition(int maxScheduledPerTransition) {
             if (maxScheduledPerTransition < 1) {

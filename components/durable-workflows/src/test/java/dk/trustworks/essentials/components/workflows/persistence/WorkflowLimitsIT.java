@@ -34,8 +34,8 @@ import static org.awaitility.Awaitility.await;
  * Phase 5 on PostgreSQL: the transition limits (G49). A breach in a caller's transition throws to the caller with
  * nothing recorded; a breach in a queued transition is dead-lettered on its first delivery; an oversized activity result
  * fails the step without a retry; an oversized asynchronous completion is thrown to the completer.
- * {@link WorkflowLimitsOnShardOwnedQueuesIT} runs the same tests on the shard-owned queues, which have no permanent-error
- * list and dead-letter the breach only once the redelivery policy is used up.
+ * {@link WorkflowLimitsOnShardOwnedQueuesIT} runs the same tests on the shard-owned queues, which dead-letter the
+ * breach on its first delivery too.
  */
 class WorkflowLimitsIT extends AbstractWorkflowIT {
 
@@ -85,8 +85,8 @@ class WorkflowLimitsIT extends AbstractWorkflowIT {
     }
 
     /**
-     * {@code PostgresqlDurableQueues} dead-letters an {@code IllegalArgumentException} on its first delivery (its
-     * built-in permanent-error list)
+     * Both queue engines dead-letter an {@code IllegalArgumentException} on its first delivery (the built-in
+     * permanent-error list)
      */
     protected void assertRedeliveriesBeforeTheDeadLetter(QueuedMessage deadLetter) {
         assertThat(deadLetter.getRedeliveryAttempts()).as("dead-lettered without a redelivery").isZero();
