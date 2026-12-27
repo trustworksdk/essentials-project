@@ -28,7 +28,7 @@ The per-change instructions live in [`MIGRATION-0.61.md`](MIGRATION-0.61.md).
 
 ## Table of contents
 
-- [Recommended upgrade order](#recommended-upgrade-order)
+0. [Recommended upgrade order](#recommended-upgrade-order)
 1. [Breaking — what you MUST apply](#1-breaking--what-you-must-apply)
    - [1.1 ⚠️ Silent behaviour changes](#11-️-silent-behaviour-changes)
 2. [New features](#2-new-features)
