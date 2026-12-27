@@ -1,9 +1,11 @@
 # Durable Workflows
 
-**Status:** proposal, 2026-12-07, revised 2026-12-09 after review (step DSL explained, activities and step ids
-introduced before their code, strict versioning with an upgrade path). Nothing is built. Branch `design/durable-workflows`,
-rebased onto `main` on 2026-12-11 after the event-log engine merged (preview in 0.62.0). The phased implementation plan
-is [`../plans/durable-workflows-implementation-plan.md`](../plans/durable-workflows-implementation-plan.md).
+**Status:** phases 0-11 of the implementation plan and the rewrite step of example E3 are built, on branch
+`design/durable-workflows`. The modules are not released: `skipPublishing` keeps them off Maven Central until the event
+log leaves preview (plan decision P4). The text up to *Open questions* began as the proposal of
+2026-12-07; where a later *Settled in phase N* or *Settled for ...* section differs from it, the *Settled* section wins.
+What is done and what remains for the release is in the implementation plan,
+[`../plans/durable-workflows-implementation-plan.md`](../plans/durable-workflows-implementation-plan.md).
 
 Scoped to a new module, `components/durable-workflows`, plus its Spring Boot starter. It builds on
 `postgresql-event-log` (history), `foundation` (durable queues, unit of work, `@MessageHandler`, causation) and
@@ -937,7 +939,9 @@ tests and failure behaviour side by side. This is the teaching example and the K
    load is the queue's polling interval; it needs a number before documenting.
    **Measured 2026-12-14 (phase 11, trading demo, shard-owned queues):** with 200 000 workflows waiting on T+2 timers,
    2 000 probe timers at 50/s fired p50 10 ms, p99 4 979 ms, max 22 s late (`TimerFired.at - TimerStarted.dueAt`). The
-   gate's 1 s p99 is not met; the cause is not yet known (see the plan's phase 11 results).
+   gate's 1 s p99 was not met in that run.
+   **Final gate run, 2026-12-15/16:** p99 20.6 ms with 200 000 waiting, so the gate is met (see the plan's phase 11
+   results for the causes and fixes).
 5. **Mongo.** The design uses the event log, which is PostgreSQL only. A Mongo variant would need its own history
    store, and is not planned.
 6. **Where E1 lives — decided 2026-12-07: a new `examples/` module.** It must be excluded from the release in three
@@ -948,6 +952,8 @@ tests and failure behaviour side by side. This is the teaching example and the K
    `evolve`, no unit of work) worth offering for `Decider`-based handlers?
 8. **Where E3 lives.** The webshop is on the `presentation` branch and the classic engine. E3 needs it on the event
    log, which means porting its processors first.
+   **Answered:** in `examples/essentials-webshop-demo`, on the event log. The order flow runs there as event processors
+   or as a workflow (see [`durable-workflows-e3-webshop-comparison.md`](durable-workflows-e3-webshop-comparison.md)).
 
 ## Settled in phase 0 (2026-12-11)
 

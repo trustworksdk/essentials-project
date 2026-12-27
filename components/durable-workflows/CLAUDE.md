@@ -1,20 +1,20 @@
 # durable-workflows
 
 Durable workflows on the event log. **Not released:** `skipPublishing` keeps it off Maven Central until the event log
-leaves preview (decision P4). Design: `docs/design/durable-workflows.md` (its "Settled in phase 0" section overrides
+leaves preview (decision P4). Design: `docs/design/durable-workflows.md` (its "Settled ..." sections override
 earlier sections). Plan and phase status: `docs/plans/durable-workflows-implementation-plan.md`.
 
 - Package `dk.trustworks.essentials.components.workflows`: core API in the root (`WorkflowDefinition`, `Fact`, `Effect`,
   `DurableWorkflows`, `WorkflowRegistry`), `activity`, `dsl` (step DSL), `upgrade`, `shadow`, `engine` (transition loop,
   `HistoryStore`, history records), `persistence` (`EventLogDurableWorkflows`, `EventLogHistoryStore`, `WorkflowJson`,
   `DurableWorkflowsSchemaContributor`, the queue messages).
-- State after phase 5 part A: the in-memory loop, shadow runner, registration checks, step DSL and determinism guards,
+- Phases 1-5 (done): the in-memory loop, shadow runner, registration checks, step DSL and determinism guards,
   plus persistence: history on the event log, `wf:<name>` queues, transactional, external and asynchronous activities
   (claim, lease rows in `wf_activity_leases`, heartbeats, `ActivityDeadline`, `completeActivity`/`failActivity` with an `ActivityToken`, G33-G45, G105),
   timers, start/signal/cancel/terminate/status; compensation and cancel with compensation (status `CANCELLING`, G46-G47,
   G51-G52), the limits `maxScheduledPerTransition`/`maxPayloadBytes` (`engine.TransitionLimits`,
   `WorkflowLimitExceededException`, G49) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
-  Everything not built throws `UnsupportedOperationException` naming its phase. Phase 5 part B1 (the E1 module) is done; part B2 (E1 at scale, kills, background load) is next.
+  E1 gate at scale: `ReconciliationGateIT` in `examples/durable-workflows-reconciliation`.
 - Phase 6 (done): the instances view `wf_instances` (`persistence.WorkflowInstancesView`, a `ViewProjection` per
   `wf_<name>`, G59-G65), `DurableWorkflowsQueries` with the read-time `VERSION_MISSING` overlay (never stored, G67), the
   business key (`StartOptions`, `WorkflowStarted.businessKey`, G66), `WorkflowId` refusing `~` (G68) and the meters

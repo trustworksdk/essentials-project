@@ -1,8 +1,12 @@
 # Durable Workflows: implementation plan
 
-**Status:** plan, 2026-12-11. Nothing is built. Design: [`../design/durable-workflows.md`](../design/durable-workflows.md)
-(decisions D1-D5 there are taken as given). Branch `design/durable-workflows`, rebased onto `main` after the event log
-merged (#69, preview in 0.62.0).
+**Status:** phases 0-11, E3's rewrite step and the 2026-12-17 review feedback are done on branch
+`design/durable-workflows`; the modules are not released. E3's expand step (step 2 of E3 in the design) is not done and
+is not part of the release work. What remains is the release work, which waits for the event log to leave preview (decision
+P4): fold the admin modules into the published ones (the steps under phase 9), write `LLM/LLM-durable-workflows.md` and
+the ESS trap entries, update the plugin's references and version, add its skill support (phase 10), write the release
+notes, and remove `skipPublishing`.
+Design: [`../design/durable-workflows.md`](../design/durable-workflows.md) (decisions D1-D5 there are taken as given).
 
 This plan replaces the nine-step sketch at the end of the design document. It keeps the sketch's intent (examples first,
 then the engine, the performance gate last) and fixes the ordering problems found when it was checked against the code
@@ -624,7 +628,7 @@ Both queue fixes have since merged to `main` (#93 and #94) and are on this branc
 Also checked and dropped as a fix: the hole-chase statement (`seq = ANY(...)`) uses the primary key. The measurement IT
 `WorkflowStepLatencyProfileIT` stays uncommitted.
 
-**Phase 11's gate is passed.** All gated phases (0-11) and E3 are done.
+**Phase 11's gate is passed.** All gated phases (0-11) and E3's rewrite step are done.
 
 **Resume here:** what remains is the release work, which waits for the event log to leave preview (decision P4):
 fold the admin modules into the published ones (the steps under phase 9), write `LLM/LLM-durable-workflows.md`, the
