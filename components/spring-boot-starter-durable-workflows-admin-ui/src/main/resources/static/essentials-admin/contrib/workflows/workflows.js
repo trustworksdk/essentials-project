@@ -162,7 +162,8 @@
     function toolbar() {
         return `<div class="toolbar">
           <label>Type ${typeSelect('wfType', wf.type, 'any')}</label>
-          <label>Version <input type="number" id="wfVersion" value="${esc(wf.version)}" placeholder="any" min="1" style="width:6em"></label>
+          <label>Version <input type="number" id="wfVersion" class="wf-version" value="${esc(wf.version)}" placeholder="any" min="1" style="width:6em"
+                 ${wf.type ? '' : 'disabled title="Choose a type first"'}></label>
           <div class="wf-chips" role="group" aria-label="Status filter">${STATUSES.map((s) =>
             `<button class="chip wf-chip" data-wf-status="${s}" aria-pressed="${wf.statuses.has(s)}">${esc(s)}</button>`).join('')}</div>
           <button class="btn btn-sm" data-wf-apply>Apply</button>
@@ -724,7 +725,8 @@
     /* ── Events: delegated from the view's section, which survives re-renders; bound once ───── */
     function readFilters() {
         wf.type = field('wfType').trim();
-        wf.version = field('wfVersion').trim();
+        /* The API refuses a version without a type */
+        wf.version = wf.type ? field('wfVersion').trim() : '';
         wf.offset = 0;
     }
 

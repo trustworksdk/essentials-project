@@ -29,7 +29,7 @@ neither.
 
 ## The page
 
-List (type, version, status chips, paging of 25; running counts per version with *Check upgrade* and *Upgrade all*, every registered version listed even at 0; the Type fields are dropdowns fed by those rows), detail of the clicked
+List (type, version, status chips, paging of 25; running counts per version with *Check upgrade* and *Upgrade all*, every registered version listed even at 0; the Type fields are dropdowns fed by those rows; the Version filter is disabled and cleared while Type is "any", since the API refuses a version without a type), detail of the clicked
 instance (summary tiles, last error, actions, steps with their attempts and the current step marked, the timeline of
 facts, effects and engine records), and a shadow form (type, version, optional workflow id for a live shadow, input,
 stubs and signals as JSON, mode, clock start as a local date-time picker sent as an instant) showing outcome, replayed, unstubbed, the result (or its type when
@@ -51,7 +51,7 @@ No Docker.
 
 | Test | Gates |
 |---|---|
-| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (12 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable); the condition each action button of the detail is enabled under |
+| `WorkflowsUiContractParityTest` | Every operation (method and path) `workflows.js` calls is in the OpenAPI fragment and vice versa (12 operations; paths must appear literally in `api(...)` calls, the method as `method: '...'` in the call's options, GET without one), and every query parameter name a call sends is an `in: query` parameter of its operation, and every `required: true` query parameter of a called operation is sent by the call; every name it takes from `window.EssentialsAdmin` is exported there by `admin.js`; no console internals; every element `workflows.js` renders with a `data-wf-*` click hook is a `<button>` (keyboard reachable); the condition each action button of the detail is enabled under; the Version filter needs a type |
 | `WorkflowsAdminViewRenderTest` | The console's real `index.html` renders the nav entry, section, stylesheet and script for a reader (and `data-granted="write"` for a writer or admin), and none of it for a viewer with only the writer or payload role, or none |
 | `DurableWorkflowsAdminUiAutoConfigurationTest` | The view bean exists only with the workflows API and the console; `ContributedAdminViews` accepts it; the console's controller is not replaced; both switches; assets packaged; registration |
 

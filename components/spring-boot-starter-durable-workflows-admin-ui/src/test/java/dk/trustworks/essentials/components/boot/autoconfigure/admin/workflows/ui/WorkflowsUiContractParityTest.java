@@ -474,6 +474,19 @@ class WorkflowsUiContractParityTest {
                                             Map.entry("terminate", "!stopped"));
     }
 
+    /**
+     * {@code DefaultDurableWorkflowsApi.getInstances} refuses a version without a type, so the toolbar disables its Version
+     * field while Type is "any", and {@code readFilters} drops the version when no type is chosen.
+     */
+    @Test
+    void the_version_filter_needs_a_type() {
+        assertThat(workflowsJs).as("the Version field is disabled without a type")
+                               .containsPattern("<input type=\"number\" id=\"wfVersion\"[^>]*\\$\\{wf\\.type \\? '' : 'disabled title=\"[^\"]+\"'}>");
+        assertThat(workflowsJs).as("readFilters keeps the version only with a type")
+                               .contains("wf.version = wf.type ? field('wfVersion').trim() : '';")
+                               .doesNotContain("wf.version = field('wfVersion')");
+    }
+
     private static Set<String> names(String list) {
         var names = new TreeSet<String>();
         for (var name : list.split(",")) {

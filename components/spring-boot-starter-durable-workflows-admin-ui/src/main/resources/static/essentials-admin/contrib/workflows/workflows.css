@@ -24,6 +24,8 @@
 .wf-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .wf-chip { font: inherit; font-size: 12px; cursor: pointer; background: var(--surface-1); color: var(--ink-secondary); }
 .wf-chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* admin.css gives a number field fixed colours, disabled or not: dim the Version filter as it dims a disabled button. */
+.wf-version:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* The workflow id button in a truncated cell: it carries the cell's ellipsis itself. */
 .wf-select { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
