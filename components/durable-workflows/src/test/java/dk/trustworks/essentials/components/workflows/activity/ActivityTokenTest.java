@@ -42,4 +42,19 @@ class ActivityTokenTest {
             assertThatThrownBy(() -> ActivityToken.parse(text)).as(text).isInstanceOf(IllegalArgumentException.class);
         }
     }
+
+    @Test
+    void a_refusal_repeats_no_part_of_the_token() {
+        var mac = "c2lnbmF0dXJlLW9mLXRoZS10b2tlbg";
+        var signed = new ActivityToken(WorkflowName.of("Payments"), WorkflowId.of("order-4711"), 0, StepId.of("charge"), 1,
+                                       new ActivityToken.Signature("key-2026", mac)).toString();
+        assertThat(ActivityToken.parse(signed).isSigned()).isTrue();
+        for (var refused : new String[]{signed + "\n", signed + " ", signed + ".extra", signed.replace(".0.", ".generation-x."), signed.replace("wt2.", "secret-prefix.")}) {
+            var failure = catchThrowable(() -> ActivityToken.parse(refused));
+            // No cause: a stack trace prints the message of every cause too
+            assertThat(failure).isInstanceOf(IllegalArgumentException.class).hasNoCause();
+            assertThat(failure.getMessage()).startsWith("Not an activity token")
+                                            .doesNotContain(refused, mac, "key-2026", "order-4711", "generation-x", "secret-prefix");
+        }
+    }
 }

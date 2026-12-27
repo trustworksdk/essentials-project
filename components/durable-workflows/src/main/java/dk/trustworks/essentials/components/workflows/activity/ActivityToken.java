@@ -113,14 +113,17 @@ public record ActivityToken(WorkflowName workflowType, WorkflowId workflowId, in
      * Reads a token from its {@link #toString()} form, signed or not. It does not verify a signature: that is the
      * engine's ({@link ActivityTokenSigner#verify}).
      *
-     * @throws IllegalArgumentException when {@code token} is not one
+     * @throws IllegalArgumentException when {@code token} is not one. The exception has no cause and its message gives
+     *                                  only the number of parts, never the token: a refused text can still hold a valid
+     *                                  token, such as one followed by a newline
      */
+    @SuppressWarnings("PMD.PreserveStackTrace") // the cause's message can repeat a part of the token
     public static ActivityToken parse(String token) {
         requireNonNull(token, "No token provided");
         var parts = token.split("\\.", -1);
         var signed = parts.length == 8 && SIGNED_PREFIX.equals(parts[0]);
         if (!signed && !(parts.length == 6 && UNSIGNED_PREFIX.equals(parts[0]))) {
-            throw new IllegalArgumentException("Not an activity token: '" + token + "'");
+            throw new IllegalArgumentException("Not an activity token (" + parts.length + " parts)");
         }
         var at = signed ? 2 : 1;
         try {
@@ -132,7 +135,8 @@ public record ActivityToken(WorkflowName workflowType, WorkflowId workflowId, in
             return new ActivityToken(WorkflowName.of(decode(parts[at])), WorkflowId.of(decode(parts[at + 1])), Integer.parseInt(parts[at + 2]),
                                      StepId.of(decode(parts[at + 3])), Integer.parseInt(parts[at + 4]), signature);
         } catch (RuntimeException e) {
-            throw new IllegalArgumentException("Not an activity token: '" + token + "': " + e.getMessage(), e);
+            // Neither e nor its message: both can repeat a part of the token
+            throw new IllegalArgumentException("Not an activity token (" + parts.length + " parts, at least one malformed)");
         }
     }
 
