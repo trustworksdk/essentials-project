@@ -437,7 +437,7 @@ up subscriptions for minutes is something an operator should see.
 
 The durable resume point must never pass an order that could still be delivered. Per subscriber it is:
 
-```
+```text
 resumeFrom = min( watermark + 1 , lowest delivered-but-not-yet-handled order )
 ```
 
