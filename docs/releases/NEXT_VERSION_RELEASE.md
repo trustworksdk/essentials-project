@@ -1012,6 +1012,10 @@ Not published; listed because they are the reference for how to use the framewor
   fits the `compose` profile's 60-connection pool, since the router's and the ledger's inbox consumers do not run under
   this profile. Throughput under the load driver with the workflow is not measured yet. `OrderLifecycle` and phase
   11's performance gate are unchanged.
+- **New example: `durable-workflows-reconciliation`, a trade reconciliation import on the durable workflow engine**,
+  beside the same import built by hand without it, for comparison. It runs on the durable workflows modules, which are
+  not released. *Preparing a release: leave this entry out of the published notes until those modules ship (decision P4
+  in `docs/plans/durable-workflows-implementation-plan.md`).*
 
 ---
 
