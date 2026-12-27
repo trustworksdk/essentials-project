@@ -20,18 +20,19 @@ import dk.trustworks.essentials.components.eventlog.*;
 import dk.trustworks.essentials.components.eventlog.processor.test_data.*;
 import org.junit.jupiter.api.Test;
 
-import java.sql.SQLTransientConnectionException;
+import java.sql.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.function.Supplier;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
 
 import static org.assertj.core.api.Assertions.*;
 
 /**
  * Gate row I14 through {@link EventReactor}: an event whose reaction always fails is parked
  * with its aggregate's later events behind it; every other event reaches its reaction at least once. Also arm (c) for the
- * periodic path, and dispatch on a payload's supertype.
+ * periodic path, dispatch on a payload's supertype, and where {@link EventReactor#reset(StartFrom)} resumes (a reset that
+ * fails is {@link EventReactorTest}'s).
  */
 class EventReactorIT extends AbstractProcessorIT {
     private static final long X = 37;
@@ -55,6 +56,70 @@ class EventReactorIT extends AbstractProcessorIT {
     void f_a_connection_error_the_reaction_throws_is_retried_then_parked_like_any_failure() throws Exception {
         // the reaction's own I/O-classified failure, wrapped, is not the engine's I/O failure retried forever
         arm(Set.of(), -1, () -> new IllegalStateException("calling out failed", new SQLTransientConnectionException("the reaction's own connection", "08006")));
+    }
+
+    @Test
+    void reset_to_the_first_global_order_delivers_every_event_again_and_leaves_the_reactor_running() throws SQLException {
+        appendEvents(-1);
+        var received = new CopyOnWriteArrayList<Long>();
+        var reactor  = recordingReactor(received);
+        reactor.start();
+        try {
+            awaitTrue("every event delivered", Duration.ofSeconds(10), () -> Set.copyOf(received).size() == EVENTS);
+            received.clear();
+
+            assertThat(reactor.reset(StartFrom.globalOrder(1))).isTrue();
+
+            assertThat(reactor.isRunning()).isTrue();
+            awaitTrue("every event delivered again", Duration.ofSeconds(10), () -> Set.copyOf(received).size() == EVENTS);
+        } finally {
+            reactor.stop();
+        }
+    }
+
+    @Test
+    void reset_to_the_head_skips_exactly_the_unhandled_events() throws SQLException {
+        appendEvents(-1);
+        var received = new CopyOnWriteArrayList<Long>();
+        var reactor  = recordingReactor(received);
+        reactor.start();
+        try {
+            awaitTrue("every event delivered", Duration.ofSeconds(10), () -> Set.copyOf(received).size() == EVENTS);
+            reactor.stop();
+            received.clear();
+            appendOne(ORDERS, "o1", new Added("o1", 1));
+            appendOne(ORDERS, "o2", new Added("o2", 2));
+
+            assertThat(reactor.reset(StartFrom.head())).isTrue();
+
+            assertThat(reactor.isRunning()).as("a stopped reactor stays stopped").isFalse();
+            assertThat(resumePoint(reactor.key())).isEqualTo(EVENTS + 3);
+            reactor.start();
+            appendOne(ORDERS, "o3", new Added("o3", 3));
+            // One too low would deliver EVENTS + 2 before it, one too high would never deliver it
+            awaitTrue("the next append delivered", Duration.ofSeconds(10), () -> received.contains(EVENTS + 3L));
+            assertThat(received).containsExactly(EVENTS + 3L);
+        } finally {
+            reactor.stop();
+        }
+    }
+
+    @Test
+    void reset_before_the_first_start_returns_false_and_starts_nothing() throws SQLException {
+        var reactor = recordingReactor(new CopyOnWriteArrayList<>());
+
+        assertThat(reactor.reset(StartFrom.head())).isFalse();
+        assertThat(reactor.reset(StartFrom.globalOrder(1))).isFalse();
+
+        assertThat(reactor.isRunning()).isFalse();
+        assertThat(resumePoint(reactor.key())).as("no progress row was created").isZero();
+    }
+
+    private EventReactor recordingReactor(List<Long> received) {
+        return EventReactor.builder("order-notifier", ORDERS)
+                           .on(OrderEvent.class, event -> received.add(event.globalOrder().longValue()))
+                           .errors(errors())
+                           .build(eventLog, serializer);
     }
 
     private void arm(Set<ProcessorMutant> mutants, long unknownAt) throws Exception {

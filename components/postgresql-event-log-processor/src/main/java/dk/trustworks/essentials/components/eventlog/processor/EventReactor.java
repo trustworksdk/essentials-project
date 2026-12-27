@@ -110,7 +110,13 @@ public final class EventReactor {
 
     /**
      * Move the reactor to {@code from}: stop, reset (epoch + 1, parked rows deleted), start again if it ran.
-     * {@link StartFrom#head()} is the aggregate type's head at the time of the call.
+     * {@link StartFrom#head()} is the aggregate type's head read after the stop, so events appended while the reactor
+     * was stopping are skipped too.
+     * <p>
+     * A reactor that ran is also started again when the reset throws or finds no progress row. If that start fails after
+     * a failed reset, its exception is added as suppressed to the reset's and the reactor stays stopped. The reactor is
+     * not started again when its delivery thread outlives the stop, which is bounded (a reaction that ignores interrupts,
+     * or one that calls this method itself): the reactor ends when that reaction returns; call {@link #start()} after that.
      * <p>
      * Runs as one {@link LifecycleGate} transition, so a concurrent {@link #start()} cannot resume the reactor between the
      * stop and the reset; no monitor is held while the stop joins the delivery thread.
@@ -127,22 +133,33 @@ public final class EventReactor {
     private boolean resetStopped(StartFrom from) throws SQLException {
         var wasRunning = isRunning();
         stopSubscription();
-        var admin = eventLog.admin();
-        long resumeFrom;
-        if (from instanceof StartFrom.GlobalOrder order) {
-            resumeFrom = order.value();
-        } else {
-            var row = admin.subscription(key());
-            if (row.isEmpty()) {
-                return false;
+        boolean reset;
+        try {
+            reset = resetProgress(from);
+        } catch (SQLException | RuntimeException e) {
+            // A failed reset must not leave a reactor that ran stopped for good (as ViewProjection.rebuild does not)
+            if (wasRunning) {
+                try {
+                    subscribeIfNotRunning();
+                } catch (SQLException | RuntimeException restartFailure) {
+                    e.addSuppressed(restartFailure);
+                }
             }
-            resumeFrom = row.get().resumePoint() + row.get().lag().orElse(0);
+            throw e;
         }
-        var reset = admin.reset(key(), resumeFrom);
         if (wasRunning) {
             subscribeIfNotRunning();
         }
         return reset;
+    }
+
+    private boolean resetProgress(StartFrom from) throws SQLException {
+        var admin = eventLog.admin();
+        if (from instanceof StartFrom.GlobalOrder order) {
+            return admin.reset(key(), order.value());
+        }
+        var row = admin.subscription(key());
+        return row.isPresent() && admin.reset(key(), row.get().resumePoint() + row.get().lag().orElse(0));
     }
 
     private void handle(StoredEvent stored) throws Exception {

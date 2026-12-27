@@ -522,6 +522,12 @@ Hardened before release (code review of the preview). Each item changed what an 
   progress reset, and a crash in between left an empty view resuming at the head. New public
   `PageTransaction.guarded(OpenPage)` gives other code the same guard. A `ViewProjection` whose rebuild fails is
   restarted if it was running; before, it stayed stopped.
+- `EventReactor.reset(StartFrom)` also starts a running reactor again when the reset throws, or when
+  `StartFrom.head()` finds no progress row (it returns `false`). Before, the reactor stayed stopped until something
+  called `start()`. If the start after a failed reset fails too, the reactor stays stopped and that failure is a
+  suppressed exception of the one thrown. A reactor whose delivery thread outlives the stop (a reaction that ignores
+  interrupts, or one that calls `reset` itself) is, as before, not started again; call `start()` once that reaction has
+  returned.
 - The admin API's subscription reset refuses a subscription owned by an `EventLogViewProcessor`,
   `EventLogPartitionedViewProcessor` or `EventLogInboxProcessor` running in the application that serves the call
   (`IllegalArgumentException`, naming the processor). Use the view processors' `rebuild()`, which clears the view (or
