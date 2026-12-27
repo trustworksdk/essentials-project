@@ -137,6 +137,15 @@ class ExternalActivityEngineTest {
     }
 
     @Test
+    void the_idempotency_key_differs_between_generations_and_between_types_sharing_an_id() {
+        var id = WorkflowId.of("w-1");
+        var first = ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), id, 0, STEP);
+        assertThat(first).isEqualTo("X:w-1:charge");
+        assertThat(ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), id, 1, STEP)).as("the next generation").isEqualTo("X:w-1~1:charge");
+        assertThat(ExternalActivityContext.idempotencyKey(WorkflowName.of("Y"), id, 0, STEP)).as("another type").isEqualTo("Y:w-1:charge");
+    }
+
+    @Test
     void permits_are_bounded_globally_and_per_activity_type() throws Exception {
         var executor = new ActivityExecutor(3);
         var a1 = executor.tryAcquire("A", 2).orElseThrow();
@@ -231,7 +240,7 @@ class ExternalActivityEngineTest {
             return true;
         }, "{\"done\":3}");
         assertThat(ctx.lastCheckpoint(Progress.class)).as("the checkpoint the claim read").contains(new Progress(3));
-        assertThat(ctx.idempotencyKey()).isEqualTo("w-1:charge");
+        assertThat(ctx.idempotencyKey()).isEqualTo("X:w-1~3:charge");
 
         ctx.heartbeat(new Progress(5));
         assertThat(writes).containsExactly("{\"done\":5}");
@@ -258,7 +267,7 @@ class ExternalActivityEngineTest {
 
     private static ExternalActivityContext context(Clock clock, ExternalActivityContext.LeaseRenewal renewal, String checkpoint) {
         return new ExternalActivityContext(WorkflowType.of("X", 1), WorkflowId.of("w-1"), 3, STEP, 2, Duration.ofSeconds(30), clock, renewal,
-                                           WorkflowJson.mapper(), checkpoint, ExternalActivityContext.idempotencyKey(WorkflowId.of("w-1"), STEP),
+                                           WorkflowJson.mapper(), checkpoint, ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), WorkflowId.of("w-1"), 3, STEP),
                                            dk.trustworks.essentials.components.workflows.activity.ActivityTokenSigner.none());
     }
 

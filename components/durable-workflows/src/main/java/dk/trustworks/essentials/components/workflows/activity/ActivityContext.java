@@ -36,7 +36,10 @@ public interface ActivityContext {
     int attempt();
 
     /**
-     * {@code <workflowId>:<stepId>}, the same on every attempt of the step.
+     * {@code <type name>:<workflowId>:<stepId>}, with {@code <workflowId>~<n>} for the workflow id in generation n > 0
+     * (after a {@code continueAsNew}). The same on every attempt of the step, also after an upgrade renamed the step (it
+     * keeps the id the step was scheduled under). The same step in another generation, or in a workflow of another type
+     * with the same id, has another key.
      */
     String idempotencyKey();
 

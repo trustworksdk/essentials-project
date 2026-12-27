@@ -88,7 +88,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
 
         awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
         assertThat(effects(id)).containsExactly("reserve", "ship");
-        assertThat(effectDetail(id, "reserve")).isEqualTo(id + ":reserve-stock");
+        assertThat(effectDetail(id, "reserve")).isEqualTo("UpgradeFlow:" + id + ":reserve-stock");
         assertThat(deadLetters(NAME)).isZero();
 
         var events = persistedEvents(NAME, id);
@@ -162,7 +162,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         workflows.signal(NAME, id, new Go("test"));
         awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
         assertThat(workflows.status(NAME, id).orElseThrow().type()).isEqualTo(V2.type());
-        assertThat(control.attempts).singleElement().isEqualTo(new Attempt("reserve-stock", 1, id + ":reserve-stock"));
+        assertThat(control.attempts).singleElement().isEqualTo(new Attempt("reserve-stock", 1, "UpgradeFlow:" + id + ":reserve-stock"));
     }
 
     @Test
@@ -184,9 +184,9 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         control.fail = false;
         awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
 
-        assertThat(control.attempts).extracting(Attempt::idempotencyKey).containsOnly(id + ":reserve-stock");
+        assertThat(control.attempts).extracting(Attempt::idempotencyKey).containsOnly("UpgradeFlow:" + id + ":reserve-stock");
         assertThat(control.attempts).extracting(Attempt::step).contains("reserve-stock", "reserve");
-        assertThat(effectDetail(id, "ship")).isEqualTo(id + ":ship");
+        assertThat(effectDetail(id, "ship")).isEqualTo("UpgradeFlow:" + id + ":ship");
         var events = persistedEvents(NAME, id);
         var scheduled = events.stream().filter(e -> HistoryEventSerializer.deserialize(e.event()) instanceof ActivityScheduled s && s.step().is("reserve-stock"))
                               .findFirst().orElseThrow();

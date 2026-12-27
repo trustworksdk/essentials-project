@@ -87,11 +87,13 @@ final class ExternalActivityContext implements ActivityContext {
     }
 
     /**
-     * {@code <workflowId>:<stepId>} with the step's original id (the one it was scheduled under), the same on every
-     * attempt of the step, also across an upgrade that renames the step
+     * {@code <type name>:<stream id>:<stepId>} with the generation's stream id ({@link EventLogHistoryStore#streamId})
+     * and the step's original id (the one it was scheduled under). It is the same on every attempt of the step, also
+     * across an upgrade, which changes the type's version and may rename the step; another generation of the instance,
+     * or an instance of another type with the same id, has another key.
      */
-    static String idempotencyKey(WorkflowId workflowId, StepId stepId) {
-        return workflowId + ":" + stepId;
+    static String idempotencyKey(WorkflowName type, WorkflowId workflowId, int generation, StepId stepId) {
+        return type + ":" + EventLogHistoryStore.streamId(workflowId, generation) + ":" + stepId;
     }
 
     @Override

@@ -152,7 +152,7 @@ class ExternalActivityIT extends AbstractWorkflowIT {
 
         release.countDown();
         awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
-        assertThat(HistoryView.of(history(NAME, id)).result()).contains("done by attempt 1 key " + id + ":x");
+        assertThat(HistoryView.of(history(NAME, id)).result()).contains("done by attempt 1 key ExternalFlow:" + id + ":x");
         assertThat(runs).hasValue(1);
         assertThat(leaseRow(id)).isEmpty();
         assertThat(deadLetters(NAME)).isZero();

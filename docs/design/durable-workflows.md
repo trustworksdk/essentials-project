@@ -443,10 +443,13 @@ public final class ReserveStockActivity implements Activity<ReserveStock, StockR
 `ctx.step("reserve", new ReserveStock(...), …)` in the flow above runs this class: step id `"reserve"` (from the
 definition), activity type `Inventory.Reserve` (from the annotation), chosen because the request is a `ReserveStock`.
 
-- **Idempotency key.** `ctx.idempotencyKey()` is `<workflowId>:<stepId>`, the same on every attempt. An external
-  activity passes it on to the system it calls. This is the one thing the engine cannot do for the user: an external
-  activity is run **at least once**. The documentation must say this in plain words, because "atomic workflows" will
-  otherwise be read as "exactly-once side effects".
+- **Idempotency key.** `ctx.idempotencyKey()` is `<type name>:<workflowId>:<stepId>`, the same on every attempt.
+  After a `continueAsNew` the workflow id is followed by the generation (`<workflowId>~<n>`), so the next generation's
+  step of the same id is new work with a key of its own; so is the same step of another workflow type started with the
+  same id. The type's version is not in the key, so an upgrade does not change it (G78). An external activity
+  passes it on to the system it calls. This is the one thing the engine cannot do for the user: an external activity is
+  run **at least once**. The documentation must say this in plain words, because "atomic workflows" will otherwise be
+  read as "exactly-once side effects".
 - **Exactly once for in-database effects.** A transactional activity writes through the current `UnitOfWork` (an
   aggregate command, a document write), so its write commits in the transition's transaction. It must not call out:
   a call to another system from inside it would be repeated whenever the transaction rolls back.
@@ -655,10 +658,10 @@ How an upgrade runs:
 - **In-flight queue messages.** A `RunActivity` or `FireTimer` message still carries the old step id when it arrives.
   The transition maps it through the maps of the upgrades recorded since the message was queued (its `historyOrder`
   metadata). A message for a dropped step is acknowledged and counted as ignored; nothing is appended (G77).
-- **A step keeps its idempotency key.** `ActivityContext.idempotencyKey()` is built from the id the step was
-  scheduled under, mapped back through the recorded maps, so a retry after a rename carries the same key as the
-  attempts before it (G78). The causation id of a renamed step's events is found the same way, and the step's lease
-  row moves with it.
+- **A step keeps its idempotency key.** `ActivityContext.idempotencyKey()` is built from the type name (not its
+  version), the instance's id and generation, and the id the step was scheduled under, mapped back through the recorded
+  maps, so a retry after a rename carries the same key as the attempts before it (G78). The causation id of a renamed
+  step's events is found the same way, and the step's lease row moves with it.
 - **Checked before it commits.** Inside the upgrade transition, the engine replays the mapped history through the new
   version, like a shadow run. If the new version would ask for anything that contradicts the history (a divergence,
   below), the upgrade is refused, nothing is appended, and the instance stays on its old version. A refused upgrade
@@ -1062,7 +1065,7 @@ Questions the in-memory transition loop and shadow runner had to answer. Each is
 | G75 | The startup check | Refuses running instances of any type and version this engine does not register, naming type, version and count. That includes an orphaned type, of which no version is registered at all, as *Versioning* point 2 says. Engines that share a database with other types' running instances set `setAllowMissingVersions(true)`, which turns the refusal into a WARN (maintainer, 2026-12-11, amending the first draft, which skipped orphaned types) |
 | G76 | No chaining | An upgrade goes directly from the current version to a registered target: v1 to v3 needs a registered 1->3 upgrade, or two upgrades in turn. `upgradeAll` reads the ids from `wf_instances` (not stopped; `DIVERGED` instances are left to the per-instance upgrade) and upgrades each in its own unit of work. An instance refused only because an activity attempt is running is listed in `retryLater` only, not also in `refused` (`refused` holds the refusals that need something to change first) |
 | G77 | A message for a dropped step or timer | Logged at DEBUG and counted as `ignored` by the transitions meter. Nothing is appended, as for other stale messages; no `FactIgnored` is written |
-| G78 | The idempotency key across a rename | `ActivityContext.idempotencyKey()` is `<workflowId>:<original step id>`: the id the step's `ActivityScheduled` was recorded under, found by mapping back through the recorded maps (`UpgradedHistory.originalStep`). An external system sees the same key on a retry after the rename, so it does not run the side effect twice. The causation lookup of a renamed step finds its `ActivityScheduled` the same way. A lease row under the old id (a failed attempt's fence and checkpoint) is moved to the new id by the upgrade, or deleted with a dropped step; no attempt runs then, because the upgrade is refused while one does (maintainer, 2026-12-11) |
+| G78 | The idempotency key across a rename | `ActivityContext.idempotencyKey()` is `<type name>:<stream id>:<original step id>`. The stream id is `<workflowId>`, or `<workflowId>~<n>` in generation n > 0 (G3), and the type's version is left out. The original step id is the id the step's `ActivityScheduled` was recorded under, found by mapping back through the recorded maps (`UpgradedHistory.originalStep`). An external system sees the same key on a retry after the rename, so it does not run the side effect twice. The causation lookup of a renamed step finds its `ActivityScheduled` the same way. A lease row under the old id (a failed attempt's fence and checkpoint) is moved to the new id by the upgrade, or deleted with a dropped step; no attempt runs then, because the upgrade is refused while one does (maintainer, 2026-12-11) |
 | G79 | The time a resumed or upgraded diverged instance decides at | The diverging fact's recorded time, not the time of the `Resume` or upgrade, so timers started by the re-decided effects count from then and may already be due. Accepted: it keeps `decide` deterministic, since a replay of the same history gives the same effects (maintainer, 2026-12-11) |
 | G80 | A queue message without `historyOrder` metadata | Read as queued at position 0, so its step or timer id is mapped through every recorded upgrade. Accepted: every message the engine queues carries `historyOrder`, so only a hand-queued message (an operator's `Resume`, which names no step) lacks it (maintainer, 2026-12-11) |
 | G81 | A swap rename is an upgrade like any other | A map that swaps two step ids (a->b, b->a) is one-to-one, so the replay's merge refusal (G73) lets it through. `ActivityLeases.carryOver` re-keys the renamed lease rows in two passes (first under a parked id unique to the call, then to the target), so a swap never lands one row on the other's primary key |

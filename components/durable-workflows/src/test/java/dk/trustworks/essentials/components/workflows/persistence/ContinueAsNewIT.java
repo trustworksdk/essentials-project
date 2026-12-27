@@ -36,6 +36,8 @@ import static org.awaitility.Awaitility.await;
  */
 class ContinueAsNewIT extends AbstractWorkflowIT {
     static final WorkflowName NAME = WorkflowName.of("PollFlow");
+    /** The idempotency keys the attempts of both poll activities were given */
+    static final Set<String>  IDEMPOTENCY_KEYS = ConcurrentHashMap.newKeySet();
 
     public record Round(int round, int rounds, boolean waitForSignal) {
     }
@@ -70,6 +72,7 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
     public static final class PollActivity implements Activity<Poll, Integer> {
         @Override
         public Integer execute(Poll request, ActivityContext ctx) {
+            IDEMPOTENCY_KEYS.add(ctx.idempotencyKey());
             return request.round();
         }
     }
@@ -102,6 +105,7 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
     public static final class AsyncPollActivity implements AsyncActivity<AsyncPoll> {
         @Override
         public void begin(AsyncPoll request, ActivityContext ctx) {
+            IDEMPOTENCY_KEYS.add(ctx.idempotencyKey());
             TOKENS.add(ctx.token());
         }
     }
@@ -149,6 +153,9 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
             assertThat(((HistoryEvent.WorkflowStarted) history.getFirst()).input()).isEqualTo(new Round(generation, 5, false));
             assertThat(history.getLast()).isEqualTo(new HistoryEvent.WorkflowContinuedAsNew(new Round(generation + 1, 5, false), generation + 1, history.getLast().at()));
         }
+        assertThat(IDEMPOTENCY_KEYS).as("every generation's poll has a key of its own")
+                                    .contains("PollFlow:poll-5:poll", "PollFlow:poll-5~1:poll", "PollFlow:poll-5~2:poll",
+                                              "PollFlow:poll-5~3:poll", "PollFlow:poll-5~4:poll", "PollFlow:poll-5~5:poll");
         var last = history(id, 5);
         assertThat(last.getLast()).isInstanceOf(HistoryEvent.WorkflowCompleted.class);
         assertThat(((HistoryEvent.WorkflowCompleted) last.getLast()).result()).isEqualTo("polled 5");
@@ -243,6 +250,7 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
         workflows.completeActivity(ActivityToken.parse(token0.toString()), "generation 0");
         var token1 = TOKENS.poll(30, TimeUnit.SECONDS);
         assertThat(token1).isEqualTo(new ActivityToken(ASYNC_NAME, id, 1, StepId.of("poll"), 1));
+        assertThat(IDEMPOTENCY_KEYS).contains("AsyncPollFlow:" + id + ":poll", "AsyncPollFlow:" + id + "~1:poll");
         var closed = history(ASYNC_NAME, id, 0).size();
         var open = history(ASYNC_NAME, id, 1).size();
 

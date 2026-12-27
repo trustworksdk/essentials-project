@@ -900,7 +900,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 var executable = (Activity<Object, Object>) activity.activity();
                 result = executable.execute(scheduled.request(), new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(),
                                                                                                    tx.generation, run.stepId(), run.attempt(),
-                                                                                                   tx.idempotencyKey(run.workflowId(), run.stepId()), tokenSigner));
+                                                                                                   tx.idempotencyKey(name, run.workflowId(), run.stepId()), tokenSigner));
                 // G49: inside the savepoint, so an oversized result rolls the activity's writes back
                 limits.checkPayload("result of step '" + run.stepId() + "'", name, run.workflowId(), result);
                 // Not released here (phase 11, Q2.1: one round trip less): the transition's own release of
@@ -931,7 +931,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var view = tx.view;
         var definition = definitionOf(name, run.workflowId(), view);
         var context = new TransactionalActivityContext(recordedType(view, name, run.workflowId()), run.workflowId(), tx.generation, run.stepId(), run.attempt(),
-                                                       tx.idempotencyKey(run.workflowId(), run.stepId()), tokenSigner);
+                                                       tx.idempotencyKey(name, run.workflowId(), run.stepId()), tokenSigner);
         @SuppressWarnings("unchecked")
         var executable = (Activity<Object, Object>) activity.activity();
         var outcome = rollbackOnly.run(activity.activityType(), tx.eventIdOf(scheduled), () -> executable.execute(scheduled.request(), context));
@@ -986,7 +986,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             enqueue(name, run.workflowId(), tx.history.size() + 1, new ActivityDeadline(run.workflowId(), tx.generation, run.stepId(), run.attempt()), delayUntil(deadline));
             seams.reached(TransitionSeams.Point.MESSAGES_ENQUEUED);
             return new Claim(permit.get(), key, recordedType(tx.view, name, run.workflowId()), scheduled, activity, run.attempt(), checkpoint.orElse(null),
-                             tx.idempotencyKey(run.workflowId(), run.stepId()));
+                             tx.idempotencyKey(name, run.workflowId(), run.stepId()));
         } catch (RuntimeException | Error e) {
             permit.get().release();
             throw e;
@@ -1712,9 +1712,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             return index.isPresent() ? Optional.of(entries.get(index.getAsInt() - entriesOffset).eventId()) : Optional.empty();
         }
 
-        /** The step's idempotency key, built from its original id so an upgrade that renames the step does not change it */
-        String idempotencyKey(WorkflowId workflowId, StepId step) {
-            return ExternalActivityContext.idempotencyKey(workflowId, UpgradedHistory.originalStep(history, step));
+        /** The step's idempotency key in this {@link #generation}, built from its original id so an upgrade that renames the step does not change it */
+        String idempotencyKey(WorkflowName type, WorkflowId workflowId, StepId step) {
+            return ExternalActivityContext.idempotencyKey(type, workflowId, generation, UpgradedHistory.originalStep(history, step));
         }
 
         Optional<EventId> lastEntry(java.util.function.Predicate<HistoryEvent> match) {
