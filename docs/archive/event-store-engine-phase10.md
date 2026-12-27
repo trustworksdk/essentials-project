@@ -246,6 +246,7 @@ instances, three runs per arm per instance count, palindrome order (classic, eve
 with equal `steadyState.bursts` are compared.
 
 **Pass (Proposed):** for each instance count, the median over runs of
+
 - completed business operations (orders placed→booked, deposits, withdrawals) not below the classic arm's,
 - booked p99 outside bursts not above 1.1× the classic arm's (p99 is noisy; 10 % is the noise band seen in earlier A/Bs),
 - zero lost or duplicated view rows (row counts and an end-of-run consistency query per projection against the events),
