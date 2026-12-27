@@ -116,8 +116,9 @@ sealed interface HoldResult {
  * exercises the actual inbound path rather than a shortcut into the Inbox.
  *
  * Every dial is in [WebshopPaymentProperties]: which amounts decline, which amounts authorize and then fail to
- * settle, how long accepting a capture blocks the caller, how long the callback takes, whether it is delivered twice (it is), and which amounts never get a
- * callback at all. A real implementation would be the only thing that changes, and only this file would know.
+ * settle, how long accepting a capture blocks the caller, how long the callback takes, whether it is delivered
+ * twice (it is), and which amounts never get a callback at all. A real implementation would be the only thing
+ * that changes, and only this file would know.
  */
 @Service
 class InMemoryPaymentGateway(
@@ -127,6 +128,10 @@ class InMemoryPaymentGateway(
 
     companion object {
         private val logger = LoggerFactory.getLogger(InMemoryPaymentGateway::class.java)
+
+        private const val AUTHORIZATION_CODE_LENGTH = 8
+        private const val REFERENCE_LENGTH = 6
+        private const val DUPLICATE_WEBHOOK_DELAY_MILLIS = 800L
     }
 
     /** What this gateway believes about each charge. A real one has a database; the shape is the same. */
@@ -149,7 +154,7 @@ class InMemoryPaymentGateway(
         return if (amount.compareTo(properties.declineHoldAbove) > 0) {
             HoldResult.Declined("Amount $amount exceeds the authorization limit")
         } else {
-            HoldResult.Authorized(UUID.randomUUID().toString().take(8).uppercase())
+            HoldResult.Authorized(UUID.randomUUID().toString().take(AUTHORIZATION_CODE_LENGTH).uppercase())
         }
     }
 
@@ -208,11 +213,16 @@ class InMemoryPaymentGateway(
             }
             deliver(key, orderId, outcome)
             if (properties.duplicateWebhook) {
-                callbacks.schedule({ deliver(key, orderId, outcome) }, 800, TimeUnit.MILLISECONDS)
+                callbacks.schedule(
+                    { deliver(key, orderId, outcome) },
+                    DUPLICATE_WEBHOOK_DELAY_MILLIS,
+                    TimeUnit.MILLISECONDS
+                )
             }
         }, properties.webhookDelay.toMillis(), TimeUnit.MILLISECONDS)
     }
 
+    @Suppress("TooGenericExceptionCaught") // Every failure must be logged here - see the comment in the catch
     private fun deliver(key: String, orderId: OrderId, outcome: CaptureState) {
         val body = CaptureOutcomeWebhook(
             idempotencyKey = key,
@@ -232,12 +242,14 @@ class InMemoryPaymentGateway(
         } catch (e: Exception) {
             // A real gateway retries a failed callback for hours and then gives up. Ours logs and leaves the
             // charge for the reconciler, which is the same outcome by a shorter route.
+            // Catches every Exception, a malformed webhookBaseUrl included: this runs on the callback scheduler and
+            // nobody reads the scheduled task's future, so a failure not logged here would vanish.
             logger.warn("Delivering the capture callback for order '{}' failed: {}", orderId, e.message)
         }
     }
 
     private fun referenceFor(key: String): String =
-        "CAP-" + Integer.toHexString(key.hashCode()).uppercase().takeLast(6)
+        "CAP-" + Integer.toHexString(key.hashCode()).uppercase().takeLast(REFERENCE_LENGTH)
 
     private fun Amount.cents(): Int =
         value().remainder(java.math.BigDecimal.ONE).movePointRight(2).abs().toInt()
