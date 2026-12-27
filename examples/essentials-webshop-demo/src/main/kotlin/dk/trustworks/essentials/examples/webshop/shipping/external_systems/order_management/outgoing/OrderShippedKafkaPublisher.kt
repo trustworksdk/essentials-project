@@ -78,6 +78,7 @@ class OrderShippedKafkaPublisher(
      * A broker that is down is worth twenty attempts with backoff. A message the broker rejects as malformed
      * will be rejected identically every time, so redelivering it twenty times only delays everything behind it.
      */
+    @Suppress("MagicNumber") // each builder setter names the value it is given
     override fun inboxRedeliveryPolicy(): RedeliveryPolicy =
         RedeliveryPolicy.exponentialBackoff()
             .setInitialRedeliveryDelay(Duration.ofMillis(200))
