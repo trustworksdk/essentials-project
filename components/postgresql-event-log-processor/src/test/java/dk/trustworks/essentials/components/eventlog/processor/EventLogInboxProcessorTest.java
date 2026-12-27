@@ -52,6 +52,7 @@ class EventLogInboxProcessorTest {
 
     class Handlers extends EventLogInboxProcessor {
         final List<String> seen = new CopyOnWriteArrayList<>();
+        final List<String> keys = new CopyOnWriteArrayList<>();
         int                pageSize;
 
         Handlers() {
@@ -64,7 +65,8 @@ class EventLogInboxProcessorTest {
         }
 
         @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
-        void on(Added added) {
+        void on(Added added, OrderedMessage message) {
+            keys.add(message.getKey());
             seen.add(added.orderId() + " caused by " + CausationContext.current().map(Object::toString).orElse("nothing"));
         }
     }
@@ -117,6 +119,27 @@ class EventLogInboxProcessorTest {
         var event    = deliveredEvent(new Added("o1", 1), EventMetaData.of("traceId", "t-1"));
         var metaData = EventLogInboxProcessor.messageMetaData(event);
         assertThat(metaData).containsEntry("traceId", "t-1").containsEntry(EventLogInboxProcessor.EVENT_ID_METADATA_KEY, event.eventId().toString());
+    }
+
+    @Test
+    void a_forwarded_event_is_keyed_by_aggregate_type_and_id_and_carries_both_metadata_keys() {
+        var event   = deliveredEvent(new Added("o1", 1), EventMetaData.of("traceId", "t-1"));
+        var message = EventLogInboxProcessor.toMessage(event);
+        assertThat(message).isInstanceOf(IdentifiedByKeyAndOrder.class);
+        assertThat(message.getKey()).isEqualTo("Orders|o1");
+        assertThat(message.getOrder()).isZero();
+        assertThat(message.getMetaData()).containsEntry("traceId", "t-1")
+                                         .containsEntry(EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY, "Orders")
+                                         .containsEntry(EventLogInboxProcessor.EVENT_ID_METADATA_KEY, event.eventId().toString());
+    }
+
+    @Test
+    void the_inbox_consumer_hands_the_handlers_the_plain_aggregate_id() {
+        var processor = new Handlers();
+        var consumer  = processor.inboxConsumer();
+        consumer.accept(EventLogInboxProcessor.toMessage(deliveredEvent(new Added("o1", 1), EventMetaData.empty())));
+        consumer.accept(new OrderedMessage(new Added("o2", 2), "Orders|o2", 0, new MessageMetaData(Map.of())));
+        assertThat(processor.keys).as("a message naming no aggregate type keeps its key").containsExactly("o1", "Orders|o2");
     }
 
     @Test

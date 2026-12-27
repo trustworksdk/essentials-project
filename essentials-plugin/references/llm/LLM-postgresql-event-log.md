@@ -242,8 +242,13 @@ public class PaymentRouterReaction extends EventLogInboxProcessor {
 A page of up to `forwardPageSize()` events is enqueued in one page transaction that also moves the resume point, so
 each event is forwarded **exactly once**. The `unitOfWorkFactory` passed in must be the one the page transactions and
 the inbox's queues share (in Spring, the transaction-aware one); outside a page the enqueue fails. The forwarded message
-carries the payload, is keyed by aggregate id and ordered by event order, and carries the event's metadata plus its event
-id under `EventLogInboxProcessor.EVENT_ID_METADATA_KEY`. Hooks, named as the classic ones without `get`:
+carries the payload, is queued under the key `<aggregateType>|<aggregateId>` (`EventLogPartitionedViewProcessor.qualifiedKey`)
+and ordered by event order, and carries the event's metadata plus its aggregate type and event id under
+`EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` / `EVENT_ID_METADATA_KEY`. A handler's `OrderedMessage.getKey()` is the
+plain aggregate id; ask `inbox().hasOrderedMessageQueuedForKey(...)` with the qualified key. Events of two aggregate types
+sharing an id have no order between them and may be handled at the same time when more than one consumer, in one instance
+or across instances, serves the inbox: a handler that reads and saves one row for both types must guard against a lost
+update. Hooks, named as the classic ones without `get`:
 `inboxMessageConsumptionMode()`, `numberOfParallelInboxMessageConsumers()`, `inboxRedeliveryPolicy()` (a
 `FailoverRedeliveryPolicy` by default), `forwardPageSize()` (the classic `getForwardBatchSize()`; the engine's
 `page-size` by default), `errorSettings()`, `startFrom()` (see [Processors](#processors)).

@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-16 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-postgresql-event-log.md` gives the new key of the messages an `EventLogInboxProcessor` queues,
+  `<aggregateType>|<aggregateId>`: handlers still see the plain aggregate id, and events of two aggregate types sharing an
+  id have no order between them, so a handler that reads and saves one row for both must guard against a lost update.
+
 ## 0.61.1-15 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` names a wrapper around the shared `JSONEventSerializer` as the supported

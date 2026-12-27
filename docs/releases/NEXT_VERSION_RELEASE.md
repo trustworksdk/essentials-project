@@ -328,8 +328,12 @@ method as the old processor did - payload, optionally an `OrderedMessage`, `@Mes
 `CausationContext` bound to the event, failures under the inbox's `RedeliveryPolicy`. A page of up to
 `forwardPageSize()` events is enqueued in one page transaction that also moves the resume point, so each event is
 forwarded exactly once; the enqueue joins that transaction through the `UnitOfWorkFactory` passed in, which must be the
-one the page transactions and the inbox's queues share. The event travels with its payload, keyed by aggregate id and
-ordered by event order, with its metadata plus its event id under `EventLogInboxProcessor.EVENT_ID_METADATA_KEY`. Hooks,
+one the page transactions and the inbox's queues share. The event travels with its payload, queued under
+the key `<aggregateType>|<aggregateId>` and ordered by event order, with its metadata plus its aggregate type and event id
+under `EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` and `EVENT_ID_METADATA_KEY`; a handler's `OrderedMessage#getKey()`
+is the plain aggregate id. Events of two aggregate types sharing an id therefore stay separate messages, with no order
+between them, and may be handled at the same time when more than one consumer, in one instance or across instances, serves
+the inbox: a handler that reads and saves one row for both types must guard against a lost update. Hooks,
 named as the old processor's without the `get`: `inboxMessageConsumptionMode()`, `numberOfParallelInboxMessageConsumers()`,
 `inboxRedeliveryPolicy()` (a `FailoverRedeliveryPolicy` by default), `forwardPageSize()` (the old `getForwardBatchSize()`;
 the engine's page size by default), `errorSettings()`. The trading demo's six inbox reactions run on it.
@@ -876,6 +880,7 @@ that appends events or uses a repository, switch to the unit of work's methods.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-16** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5).
 - **0.61.1-15** — the event-log reference names a shared `JSONEventSerializer` wrapper as the place to convert old
   event shapes (§6).
 - **0.61.1-14** — the foundation reference documents the unit of work's savepoints (§2.21).
