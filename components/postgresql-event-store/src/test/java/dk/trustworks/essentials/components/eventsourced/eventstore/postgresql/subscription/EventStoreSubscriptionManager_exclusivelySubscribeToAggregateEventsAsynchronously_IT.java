@@ -50,7 +50,6 @@ import java.util.concurrent.atomic.*;
 import java.util.stream.*;
 
 import static dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.table_per_aggregate_type.SeparateTablePerAggregateEventStreamConfiguration.standardSingleTenantConfiguration;
-import static dk.trustworks.essentials.shared.MessageFormatter.msg;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Testcontainers
@@ -145,12 +144,10 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                 new FencedLockAwareSubscriber() {
                     @Override
                     public void onLockAcquired(FencedLock fencedLock, SubscriptionResumePoint resumeFromAndIncluding) {
-                        System.out.println("Lock acquired: " + fencedLock);
                     }
 
                     @Override
                     public void onLockReleased(FencedLock fencedLock) {
-                        System.out.println("Lock released: " + fencedLock);
                     }
                 },
                 new PersistedEventHandler() {
@@ -161,11 +158,9 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
 
                     @Override
                     public void handle(PersistedEvent event) {
-                        System.out.println("Received Product event: " + event);
                         productEventsReceived.add(event);
                     }
                 });
-        System.out.println("productsSubscription: " + productsSubscription);
 
         var orderEventsReceived = new ArrayList<PersistedEvent>();
         var ordersSubscription = eventStoreSubscriptionManagerNode1.exclusivelySubscribeToAggregateEventsAsynchronously(
@@ -176,12 +171,10 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                 new FencedLockAwareSubscriber() {
                     @Override
                     public void onLockAcquired(FencedLock fencedLock, SubscriptionResumePoint resumeFromAndIncluding) {
-                        System.out.println("Lock acquired: " + fencedLock);
                     }
 
                     @Override
                     public void onLockReleased(FencedLock fencedLock) {
-                        System.out.println("Lock released: " + fencedLock);
                     }
                 },
                 new PersistedEventHandler() {
@@ -192,21 +185,14 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
 
                     @Override
                     public void handle(PersistedEvent event) {
-                        System.out.println("Received Order event: " + event);
                         orderEventsReceived.add(event);
                     }
                 });
-
-        System.out.println("ordersSubscription: " + ordersSubscription);
 
         // Persist all test events
         testEvents.forEach((aggregateType, aggregatesAndEvents) -> {
             aggregatesAndEvents.forEach((aggregateId, events) -> {
                 var unitOfWork = unitOfWorkFactory.getOrCreateNewUnitOfWork();
-                System.out.println(msg("Persisting {} {} events related to aggregate id {}",
-                                       events.size(),
-                                       aggregateType,
-                                       aggregateId));
                 var aggregateEventStream = eventStore.appendToStream(aggregateType,
                                                                      aggregateId,
                                                                      events);
@@ -224,7 +210,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                                                    .map(List::size)
                                                    .reduce(Integer::sum)
                                                    .get();
-        System.out.println("subscribe - Total number of Product Events: " + totalNumberOfProductEvents);
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .untilAsserted(() -> assertThat(productEventsReceived.size()).isEqualTo(totalNumberOfProductEvents));
         // Verify we only have Product related events
@@ -244,7 +229,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                                                  .map(List::size)
                                                  .reduce(Integer::sum)
                                                  .get();
-        System.out.println("subscribe - Total number of Order Events: " + totalNumberOfOrderEvents);
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .untilAsserted(() -> assertThat(orderEventsReceived.size()).isEqualTo(totalNumberOfOrderEvents));
         assertThat(orderEventsReceived.stream().filter(persistedEvent -> !persistedEvent.aggregateType().equals(ORDERS)).findAny()).isEmpty();
@@ -373,8 +357,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
 
     @Test
     void test_start_and_stop_subscription() {
-        System.out.println("********** Start test_start_and_stop_subscription ***********");
-
         var durableSubscriptionRepository = new PostgresqlDurableSubscriptionRepository(jdbi, eventStore);
         eventStoreSubscriptionManagerNode1 = EventStoreSubscriptionManager.createFor(eventStore,
                                                                                      50,
@@ -395,8 +377,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
         var orderEventsReceived = new ConcurrentLinkedDeque<PersistedEvent>();
         var ordersSubscription  = createOrderSubscription(orderEventsReceived);
 
-        System.out.println("ordersSubscription: " + ordersSubscription);
-
         // Persist all test events
         var counter = new AtomicInteger();
         testEvents.forEach((aggregateType, aggregatesAndEvents) -> {
@@ -416,10 +396,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                     assertThat(eventStoreSubscriptionManagerNode1.hasSubscription(ordersSubscription)).isTrue();
                 }
                 var unitOfWork = unitOfWorkFactory.getOrCreateNewUnitOfWork();
-                System.out.println(msg("Persisting {} {} events related to aggregate id {}",
-                                       events.size(),
-                                       aggregateType,
-                                       aggregateId));
                 var aggregateEventStream = eventStore.appendToStream(aggregateType,
                                                                      aggregateId,
                                                                      events);
@@ -438,21 +414,16 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                                                  .map(List::size)
                                                  .reduce(Integer::sum)
                                                  .get();
-        System.out.println("test_start_and_stop_subscription - Total number of Order Events: " + totalNumberOfOrderEvents);
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .untilAsserted(() -> {
                       var receivedGlobalOrders = orderEventsReceived.stream()
                                                                     .map(persistedEvent -> persistedEvent.globalEventOrder().longValue())
                                                                     .collect(Collectors.toList());
-                      if (orderEventsReceived.size() > totalNumberOfOrderEvents) {
-                          System.out.println("******************** test_start_and_stop_subscription RECEIVED MORE EVENTS THAN EXPECTED ********************");
-                          System.out.println("Received orderEventsReceived      : " + orderEventsReceived.size());
-                          System.out.println("Expected totalNumberOfOrderEvents : " + totalNumberOfOrderEvents);
-                          System.out.println("orderEventsReceived - globalOrders: " + receivedGlobalOrders);
-                          System.out.println("******************** test_start_and_stop_subscription  ********************");
-                      }
-                      assertThat(orderEventsReceived).doesNotHaveDuplicates();
-                      assertThat(orderEventsReceived.size()).isEqualTo(totalNumberOfOrderEvents);
+                      var receivedAndExpected = "received %d Order events, expected %d, received global orders %s".formatted(receivedGlobalOrders.size(),
+                                                                                                                             totalNumberOfOrderEvents,
+                                                                                                                             receivedGlobalOrders);
+                      assertThat(orderEventsReceived).as(receivedAndExpected).doesNotHaveDuplicates();
+                      assertThat(orderEventsReceived.size()).as(receivedAndExpected).isEqualTo(totalNumberOfOrderEvents);
                   });
         assertThat(orderEventsReceived.stream().filter(persistedEvent -> !persistedEvent.aggregateType().equals(ORDERS)).findAny()).isEmpty();
         assertThat(orderEventsReceived.stream()
@@ -472,12 +443,10 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
         var ordersSubscriptionResumePoint = durableSubscriptionRepository.getResumePoint(ordersSubscription.subscriberId(), ordersSubscription.aggregateType());
         assertThat(ordersSubscriptionResumePoint).isPresent();
         assertThat(ordersSubscriptionResumePoint.get().getResumeFromAndIncluding()).isEqualTo(lastEventOrder.globalEventOrder().increment()); // // When the subscriber is stopped we store the next global event order
-        System.out.println("********** test_start_and_stop_subscription Completed ***********");
     }
 
     @Test
     void test_with_resubscription() {
-        System.out.println("********** Start test_with_resubscription ***********");
         var durableSubscriptionRepository = new PostgresqlDurableSubscriptionRepository(jdbi, eventStore);
         eventStoreSubscriptionManagerNode1 = EventStoreSubscriptionManager.createFor(eventStore,
                                                                                      50,
@@ -498,8 +467,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
         var orderEventsReceived = new ConcurrentLinkedDeque<PersistedEvent>();
         var ordersSubscription  = new AtomicReference<>(createOrderSubscription(orderEventsReceived));
 
-        System.out.println("ordersSubscription: " + ordersSubscription);
-
         // Persist all test events
         var counter = new AtomicInteger();
         testEvents.forEach((aggregateType, aggregatesAndEvents) -> {
@@ -519,10 +486,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                     assertThat(eventStoreSubscriptionManagerNode1.hasSubscription(ordersSubscription.get())).isTrue();
                 }
                 var unitOfWork = unitOfWorkFactory.getOrCreateNewUnitOfWork();
-                System.out.println(msg("Persisting {} {} events related to aggregate id {}",
-                                       events.size(),
-                                       aggregateType,
-                                       aggregateId));
                 var aggregateEventStream = eventStore.appendToStream(aggregateType,
                                                                      aggregateId,
                                                                      events);
@@ -541,21 +504,16 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                                                  .map(List::size)
                                                  .reduce(Integer::sum)
                                                  .get();
-        System.out.println("test_with_resubscription - Total number of Order Events: " + totalNumberOfOrderEvents);
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .untilAsserted(() -> {
                       var receivedGlobalOrders = orderEventsReceived.stream()
                                                                     .map(persistedEvent -> persistedEvent.globalEventOrder().longValue())
                                                                     .collect(Collectors.toList());
-                      if (orderEventsReceived.size() > totalNumberOfOrderEvents) {
-                          System.out.println("******************** test_with_resubscription - RECEIVED MORE EVENTS THAN EXPECTED ********************");
-                          System.out.println("Received orderEventsReceived      : " + orderEventsReceived.size());
-                          System.out.println("Expected totalNumberOfOrderEvents : " + totalNumberOfOrderEvents);
-                          System.out.println("orderEventsReceived - globalOrders: " + receivedGlobalOrders);
-                          System.out.println("******************** test_with_resubscription  ********************");
-                      }
-                      assertThat(orderEventsReceived).doesNotHaveDuplicates();
-                      assertThat(orderEventsReceived.size()).isEqualTo(totalNumberOfOrderEvents);
+                      var receivedAndExpected = "received %d Order events, expected %d, received global orders %s".formatted(receivedGlobalOrders.size(),
+                                                                                                                             totalNumberOfOrderEvents,
+                                                                                                                             receivedGlobalOrders);
+                      assertThat(orderEventsReceived).as(receivedAndExpected).doesNotHaveDuplicates();
+                      assertThat(orderEventsReceived.size()).as(receivedAndExpected).isEqualTo(totalNumberOfOrderEvents);
                   });
         assertThat(orderEventsReceived.stream().filter(persistedEvent -> !persistedEvent.aggregateType().equals(ORDERS)).findAny()).isEmpty();
         assertThat(orderEventsReceived.stream()
@@ -575,7 +533,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
         var ordersSubscriptionResumePoint = durableSubscriptionRepository.getResumePoint(ordersSubscription.get().subscriberId(), ordersSubscription.get().aggregateType());
         assertThat(ordersSubscriptionResumePoint).isPresent();
         assertThat(ordersSubscriptionResumePoint.get().getResumeFromAndIncluding()).isEqualTo(lastEventOrder.globalEventOrder().increment()); // // When the subscriber is stopped we store the next global event order
-        System.out.println("********** test_with_resubscription Completed ***********");
     }
 
     /**
@@ -636,12 +593,10 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
                 new FencedLockAwareSubscriber() {
                     @Override
                     public void onLockAcquired(FencedLock fencedLock, SubscriptionResumePoint resumeFromAndIncluding) {
-                        System.out.println("Lock acquired: " + fencedLock);
                     }
 
                     @Override
                     public void onLockReleased(FencedLock fencedLock) {
-                        System.out.println("Lock released: " + fencedLock);
                     }
                 },
                 new PersistedEventHandler() {
@@ -652,7 +607,6 @@ class EventStoreSubscriptionManager_exclusivelySubscribeToAggregateEventsAsynchr
 
                     @Override
                     public void handle(PersistedEvent event) {
-                        System.out.println("Received Order event: " + event);
                         orderEventsReceived.add(event);
                     }
                 });
