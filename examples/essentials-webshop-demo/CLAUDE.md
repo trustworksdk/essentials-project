@@ -235,7 +235,12 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   `nullable = false`), as `OrderSummaryView` and `OrderReadyForPackagingView` have: without it the slower save
   silently overwrites the other's columns with stale values (`WebshopFlowIT`'s capture scenario saw `paymentStatus`
   stay `NOT_REQUIRED` after `CreditCardHoldPlaced`). With it the stale page fails and is retried (10 ms backoff).
-  Consumer-facing: `LLM/LLM-traps.md#ess-152`.
+  Consumer-facing: `LLM/LLM-traps.md#ess-152`. Payment automations' rows `OrderAwaitingHold` and
+  `OrderAwaitingCapture` have same `@Version`: inbox keys hold aggregate type, so events of two types for one order
+  run concurrently once more than one consumer serves inbox (`numberOfParallelInboxMessageConsumers()` > 1, or
+  shard-owned queues with several instances; not demo default: `PostgresqlDurableQueues` = `SingleGlobalConsumer`,
+  one consumer). Slower save fails, inbox redelivers.
+  `HoldFundsOnOrderPlacedPolicy` must `saveAndFlush`: gateway call sits in same transaction, after save.
 - **Automations and the Kafka publisher** extend `EventLogInboxProcessor`: each event a handler takes is forwarded,
   exactly once, into the `Inbox` named after the processor, and consumed under the inbox's `RedeliveryPolicy` —
   so `WorkItemNotReadyException`/`CaptureNotYetRequestedException` retries, `UnitOfWorkMode.NONE`, `OrderedMessage`

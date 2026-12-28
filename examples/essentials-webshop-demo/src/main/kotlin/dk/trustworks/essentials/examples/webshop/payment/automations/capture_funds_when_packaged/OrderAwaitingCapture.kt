@@ -23,6 +23,7 @@ import jakarta.persistence.Convert
 import jakarta.persistence.Entity
 import jakarta.persistence.Id
 import jakarta.persistence.Table
+import jakarta.persistence.Version
 import org.hibernate.annotations.ColumnDefault
 import org.springframework.data.jpa.repository.JpaRepository
 
@@ -54,7 +55,17 @@ data class OrderAwaitingCapture(
     @ColumnDefault("false")
     var packaged: Boolean = false,
 
-    var outcome: String? = null
+    var outcome: String? = null,
+
+    /**
+     * Optimistic lock, for the same reason as `OrderAwaitingHold.version`: a `CreditCardHolds` and a
+     * `ShippingOrders` event of one order can be handled at the same time when more than one consumer serves the
+     * policy's inbox, and the slower save must fail and be redelivered instead of putting back an old value.
+     */
+    @Version
+    @ColumnDefault("0")
+    @Column(nullable = false)
+    var version: Long? = null
 ) {
     /** A packed order with money authorized against it, and no settlement yet, is work waiting to be done. */
     fun needsCapture(): Boolean = packaged && authorizedAmount != null && outcome == null

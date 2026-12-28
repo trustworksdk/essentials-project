@@ -23,6 +23,8 @@ import jakarta.persistence.Convert
 import jakarta.persistence.Entity
 import jakarta.persistence.Id
 import jakarta.persistence.Table
+import jakarta.persistence.Version
+import org.hibernate.annotations.ColumnDefault
 import org.springframework.data.jpa.repository.JpaRepository
 
 /**
@@ -58,7 +60,29 @@ data class OrderAwaitingHold(
 
     var placed: Boolean = false,
 
-    var outcome: String? = null
+    var outcome: String? = null,
+
+    /**
+     * Optimistic lock. This row is written from events of three aggregate types (`ShoppingBaskets`, `Orders` and
+     * `CreditCardHolds`). Events of different types have no order between them, even for the same order, and when
+     * more than one consumer serves the policy's inbox they can be handled at the same time. Each handler reads the
+     * whole row, changes it and saves the whole row back, so without a version check the slower one silently puts
+     * back the other's old value. With it the slower save fails and the inbox redelivers its event, which then reads
+     * the fresh row.
+     *
+     * As configured, this demo has one consumer per inbox across all its instances (`PostgresqlDurableQueues`). An
+     * inbox gets several when the policy overrides `numberOfParallelInboxMessageConsumers()` to more than 1, or when
+     * several instances run on queues that keep key order across instances (the shard-owned engine). The version
+     * check guards the row in both cases.
+     *
+     * Nullable so a new row is persisted rather than merged: two handlers that both create the row get a duplicate
+     * key, which is redelivered the same way. `@ColumnDefault("0")` and `nullable = false` give rows of an existing
+     * database a version when `ddl-auto: update` adds the column.
+     */
+    @Version
+    @ColumnDefault("0")
+    @Column(nullable = false)
+    var version: Long? = null
 ) {
     /** A card order that is placed, priced and not yet authorized is work waiting to be done. */
     fun needsHold(cardPaymentMethod: String): Boolean =

@@ -118,6 +118,10 @@ class HoldFundsOnOrderPlacedPolicy(
      *
      * Every write here is an assignment rather than an increment, so applying the same event twice leaves the
      * same row - the cheapest form of idempotence, and the reason no handler compares event orders.
+     *
+     * That covers redelivery, not two handlers changing the same row at the same time: [OrderAwaitingHold.version]
+     * does. The save is flushed because this handler is one transaction: without the flush, a conflict would only
+     * show at commit, after [placeHold] had asked the gateway for a hold on the strength of a stale row.
      */
     private fun updateThenAct(orderId: OrderId, change: (OrderAwaitingHold) -> Unit) {
         val row = awaitingHold.findById(orderId.toString())
@@ -130,7 +134,7 @@ class HoldFundsOnOrderPlacedPolicy(
             row.outcome = "NOT_REQUIRED"
             logger.info("Order '{}' pays by {} - no card hold is needed", orderId, row.paymentMethod)
         }
-        awaitingHold.save(row)
+        awaitingHold.saveAndFlush(row)
 
         if (!row.needsHold(CARD)) {
             return

@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.Ev
 import dk.trustworks.essentials.examples.webshop.payment.config.PaymentAggregateTypes
 import dk.trustworks.essentials.examples.webshop.payment.events.FundsCaptureRequested
 import dk.trustworks.essentials.examples.webshop.payment.external_systems.payment_gateway.CaptureAccepted
+import dk.trustworks.essentials.examples.webshop.payment.external_systems.payment_gateway.HoldResult
 import dk.trustworks.essentials.examples.webshop.payment.external_systems.payment_gateway.InMemoryPaymentGateway
 import dk.trustworks.essentials.examples.webshop.payment.external_systems.payment_gateway.PaymentGateway
 import dk.trustworks.essentials.examples.webshop.payment.types.IdempotencyKey
@@ -167,6 +168,14 @@ abstract class AbstractWebshopFlowIT {
         private val eventStore: EventStore
     ) : PaymentGateway by delegate {
         val captureCalls = ConcurrentHashMap<OrderId, CaptureCall>()
+
+        /** The orders a hold was asked for. */
+        val holdCalls: MutableSet<OrderId> = ConcurrentHashMap.newKeySet()
+
+        override fun placeHold(orderId: OrderId, amount: Amount): HoldResult {
+            holdCalls.add(orderId)
+            return delegate.placeHold(orderId, amount)
+        }
 
         override fun requestCapture(idempotencyKey: IdempotencyKey, orderId: OrderId, amount: Amount): CaptureAccepted {
             val unitOfWorkActive = eventStore.unitOfWorkFactory.currentUnitOfWork.isPresent

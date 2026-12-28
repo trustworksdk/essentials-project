@@ -1066,6 +1066,16 @@ Not published; listed because they are the reference for how to use the framewor
   change (seen as an order's payment status staying `NOT_REQUIRED` after its hold was placed). With the version
   check the stale write fails and its page is retried. A view of your own with the same shape needs the same - see
   `LLM-traps.md` `ESS-152`.
+  The state rows of its two payment automations, `orders_awaiting_hold` and `orders_awaiting_capture`, carry the same
+  `@Version` column. An `EventLogInboxProcessor` keeps no order between events of different aggregate types, so with
+  more than one consumer on its inbox, two handlers could change one order's row at the same time and one of the changes
+  could be lost, which could leave an order whose funds were never held or captured. The demo as configured, on
+  `PostgresqlDurableQueues`, has one consumer per inbox across all its instances. An inbox gets several when the
+  processor overrides `numberOfParallelInboxMessageConsumers()` to more than 1, or when several instances run on queues
+  that keep key order across instances (the shard-owned engine). The version check guards the rows if the demo is
+  changed that way or an automation is copied into such a setup: the slower save fails and the inbox redelivers its
+  event. The hold automation flushes its save before it calls the gateway, so a handler that read a stale row fails
+  before it asks for a hold.
   Its Kafka publisher, `OrderShippedKafkaPublisher`, waits for the broker to accept each record before its handler
   returns. An earlier version ignored the future `KafkaTemplate.send` returns, so the inbox deleted its message while
   the record was only in the producer's memory, and an outage longer than the producer's delivery timeout, or a stop of

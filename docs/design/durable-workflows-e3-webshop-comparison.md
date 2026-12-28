@@ -151,9 +151,9 @@ policy for the switch is not counted, nor is the one-line `@Suppress` on `OrderF
 |---|---|---|
 | Flow | `OrderFulfilment` 36 | none: the flow is the sum of the conditions below |
 | Step code | `OrderFulfilmentActivities` 91 + `OrderFulfilmentMessages` 24 = 115 | `HoldFundsOnOrderPlacedPolicy` 65 + `CaptureFundsWhenPackagedPolicy` 62 + `CaptureReconciler` 48 = 175 |
-| State | none (the history) | `OrderAwaitingHold` 20 + `OrderAwaitingCapture` 16 = 36 |
+| State | none (the history) | `OrderAwaitingHold` 24 + `OrderAwaitingCapture` 20 = 44 |
 | Events to signals | `OrderFulfilmentSignals` 52 | none |
-| **Orchestration total** | **203** | **211** |
+| **Orchestration total** | **203** | **219** |
 | Wiring (not orchestration) | `OrderFulfilmentConfiguration` 7, `application-workflow.yml` 6 lines of settings, two starter dependencies | none beyond the beans themselves |
 | Shared to-do view the scheduler reads | not needed (still shown on the shop page) | `captures_awaiting_outcome`, 63 lines over three files |
 

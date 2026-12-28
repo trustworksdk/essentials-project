@@ -149,6 +149,10 @@ class CaptureFundsWhenPackagedPolicy(
         callGateway(orderId, requested)
     }
 
+    /**
+     * A stale row fails at the latest when the unit of work commits ([OrderAwaitingCapture.version]). That is before
+     * the gateway call in [updateThenCapture], so no flush is needed here.
+     */
     private fun update(orderId: OrderId, change: (OrderAwaitingCapture) -> Unit): OrderAwaitingCapture {
         val row = awaitingCapture.findById(orderId.toString())
             .orElseGet { OrderAwaitingCapture(id = orderId.toString()) }
