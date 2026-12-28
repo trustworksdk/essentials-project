@@ -16,13 +16,19 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.*;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.interceptor.*;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.operations.FetchStream;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.dsl.*;
+import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Predicate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -158,6 +164,147 @@ class HistorySnapshotsIT extends AbstractWorkflowIT {
         workflows.signal(SnapshotFlow.class, longId, new Go("ops"));
         awaitStatus(NAME, longId, WorkflowInstanceStatus.COMPLETED);
         assertThat(HistoryViewResult.of(history(NAME, longId))).isEqualTo(expected(new Input(30, 0)));
+    }
+
+    static final WorkflowName FAN_OUT = WorkflowName.of("FanOutFlow");
+
+    public record Chunk(long i) {
+    }
+
+    /** {@code n} external steps scheduled in one transition, then a timer */
+    public static final class FanOutFlow extends StepWorkflow<Integer, Integer> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of(FAN_OUT.toString(), 1);
+        }
+
+        @Override
+        protected Integer run(Integer n, StepContext ctx) {
+            var results = ctx.forEachChunk("chunk", n, 1, n, Chunk::new, Integer.class);
+            ctx.sleep("nap", Duration.ofMillis(100));
+            return results.size();
+        }
+    }
+
+    @WorkflowActivity("Snapshot.Chunk")
+    public static final class ChunkActivity implements Activity<Chunk, Integer> {
+        @Override
+        public Integer execute(Chunk request, ActivityContext ctx) {
+            return 1;
+        }
+    }
+
+    /** Records the streams read whole, from the first entry with no upper bound, as a transition's full load reads them */
+    static final class FullLoads implements EventStoreInterceptor {
+        final List<String> streams = new CopyOnWriteArrayList<>();
+
+        @Override
+        public <ID> Optional<AggregateEventStream<ID>> intercept(FetchStream<ID> operation,
+                                                                 EventStoreInterceptorChain<FetchStream<ID>, Optional<AggregateEventStream<ID>>> chain) {
+            var stream = chain.proceed();
+            var range = operation.getEventOrderRange();
+            if (range.fromInclusive == 0 && range.isOpenRange() && stream.isPresent()) {
+                streams.add(operation.getAggregateId().toString());
+            }
+            return stream;
+        }
+    }
+
+    /** Waits on the instances view, which reads no history with an open range, so the wait is not counted by {@link FullLoads} */
+    private void awaitCompletedInView(WorkflowName type, WorkflowId id) {
+        await().atMost(Duration.ofSeconds(20))
+               .until(() -> workflows.queries().find(type, id).map(s -> s.status() == WorkflowInstanceStatus.COMPLETED).orElse(false));
+    }
+
+    /** Every entry that has a cause as {@code <entry> <- <causing entry>}, each named by its record and its step or timer */
+    private List<String> causes(WorkflowName type, WorkflowId id) {
+        var events = persistedEvents(type, id);
+        var names = new HashMap<Object, String>();
+        events.forEach(e -> names.put(e.eventId(), name(HistoryEventSerializer.deserialize(e.event()))));
+        return events.stream().filter(e -> e.causedByEventId().isPresent())
+                     .map(e -> names.get(e.eventId()) + " <- " + names.get(e.causedByEventId().get())).sorted().toList();
+    }
+
+    private static String name(HistoryEvent event) {
+        return event.getClass().getSimpleName() + switch (event) {
+            case HistoryEvent.ActivityScheduled e -> " " + e.step();
+            case HistoryEvent.ActivityStarted e -> " " + e.step();
+            case HistoryEvent.ActivityCompleted e -> " " + e.step();
+            case HistoryEvent.TimerStarted e -> " " + e.timer();
+            case HistoryEvent.TimerFired e -> " " + e.timer();
+            default -> "";
+        };
+    }
+
+    @Test
+    void steps_and_timers_started_before_the_snapshot_run_without_loading_the_full_history_and_keep_their_causes() {
+        var fullLoads = new FullLoads();
+        eventStore.addEventStoreInterceptor(fullLoads);
+        var registry = new WorkflowRegistry().register(new FanOutFlow()).registerActivity(new ChunkActivity());
+        var steps = 6;
+        // a snapshot in every transition: each step's ActivityScheduled and the TimerStarted are always covered by it
+        startWorkflows(registry, b -> b.setSnapshotEvery(1));
+        var snapshotted = WorkflowId.of("fan-snapshotted");
+        workflows.start(FanOutFlow.class, snapshotted, steps);
+        awaitCompletedInView(FAN_OUT, snapshotted);
+        assertThat(fullLoads.streams).as("no claim, completion or timer read the whole history").isEmpty();
+        workflows.stop();
+
+        startWorkflows(registry, b -> b.setSnapshotEvery(0));
+        var plain = WorkflowId.of("fan-plain");
+        workflows.start(FanOutFlow.class, plain, steps);
+        awaitCompletedInView(FAN_OUT, plain);
+        assertThat(fullLoads.streams).as("without snapshots every transition reads it").contains(plain.toString());
+
+        // the chunk that completes last starts the timer, and which one that is differs between the runs
+        Predicate<String> startsTimer = cause -> cause.startsWith("TimerStarted nap <- ");
+        var snapshottedCauses = causes(FAN_OUT, snapshotted);
+        var plainCauses = causes(FAN_OUT, plain);
+        assertThat(snapshottedCauses.stream().filter(startsTimer)).singleElement().asString()
+                                                                  .startsWith("TimerStarted nap <- ActivityScheduled chunk#chunk-");
+        assertThat(snapshottedCauses.stream().filter(startsTimer.negate()))
+                .containsExactlyElementsOf(plainCauses.stream().filter(startsTimer.negate()).toList())
+                .contains("ActivityStarted chunk#chunk-0003 <- ActivityScheduled chunk#chunk-0003",
+                          "ActivityCompleted chunk#chunk-0003 <- ActivityScheduled chunk#chunk-0003",
+                          "TimerFired nap <- TimerStarted nap");
+    }
+
+    /** {@link UpgradeFlow#V1} and {@link UpgradeFlow#V2} with their state snapshotted */
+    static final UpgradeFlow SNAPSHOTTED_V1 = new UpgradeFlow(1, "reserve-stock", "deadline", "reserve:", false, false, false) {
+        @Override
+        public boolean snapshotState() {
+            return true;
+        }
+    };
+    static final UpgradeFlow SNAPSHOTTED_V2 = new UpgradeFlow(2, "reserve", "deadline-v2", "reserve:", false, false, false) {
+        @Override
+        public boolean snapshotState() {
+            return true;
+        }
+    };
+
+    @Test
+    void a_step_and_a_timer_an_upgrade_renamed_before_the_snapshot_keep_key_and_cause_without_loading_the_full_history() {
+        var fullLoads = new FullLoads();
+        eventStore.addEventStoreInterceptor(fullLoads);
+        startWorkflows(UpgradeFlow.registry(SNAPSHOTTED_V1, SNAPSHOTTED_V2), b -> b.setSnapshotEvery(1));
+        var id = WorkflowId.of("up-snapshotted");
+        // the step's and the timer's messages commit together with the upgrade, so both are handled after it
+        unitOfWorkFactory.usingUnitOfWork(uow -> {
+            // the timer is due well after the reserve step has run: a timer that fires first completes the instance without it
+            workflows.start(SNAPSHOTTED_V1.type(), id, new UpgradeFlow.Input(id.toString(), false, true, Duration.ofSeconds(2)));
+            workflows.upgrade(UpgradeFlow.NAME, id, 2);
+            // the upgrade itself reads the whole history
+            fullLoads.streams.clear();
+        });
+        awaitCompletedInView(UpgradeFlow.NAME, id);
+
+        assertThat(fullLoads.streams).isEmpty();
+        List<String> keys = jdbi.withHandle(h -> h.createQuery("SELECT detail FROM effects WHERE workflow_id = :id AND step = 'reserve'")
+                                                  .bind("id", id.toString()).mapTo(String.class).list());
+        assertThat(keys).containsExactly("UpgradeFlow:" + id + ":reserve-stock");
+        assertThat(causes(UpgradeFlow.NAME, id)).contains("ActivityCompleted reserve <- ActivityScheduled reserve-stock",
+                                                          "TimerFired deadline-v2 <- TimerStarted deadline");
     }
 
     static final class HistoryViewResult {

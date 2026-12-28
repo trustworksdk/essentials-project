@@ -53,6 +53,10 @@ public final class HistoryView {
     private boolean                                  cancelRequested;
     private final Set<String>                        signalIds         = new LinkedHashSet<>();
     private final Set<String>                        previousSignalIds = new LinkedHashSet<>();
+    /** The stored position of each open step's {@code ActivityScheduled}, in scheduling order */
+    private final Map<StepId, Integer>               openStepOrders     = new LinkedHashMap<>();
+    /** The stored position of each pending timer's {@code TimerStarted} */
+    private final Map<TimerId, Integer>              pendingTimerOrders = new HashMap<>();
 
     private HistoryView() {
     }
@@ -70,7 +74,14 @@ public final class HistoryView {
         }
         var view = new HistoryView();
         // events before an upgrade are read through its step id map (phase 7); size() stays the stored history's size
-        UpgradedHistory.map(history).forEach(view::apply);
+        if (UpgradedHistory.hasUpgrades(history)) {
+            var mapped = UpgradedHistory.mapWithOrders(history);
+            for (int i = 0; i < mapped.events().size(); i++) {
+                view.applyAt(mapped.events().get(i), mapped.orders()[i]);
+            }
+        } else {
+            history.forEach(view::apply);
+        }
         view.size = history.size();
         return view;
     }
@@ -117,6 +128,7 @@ public final class HistoryView {
      * @param cancelRequested whether a cancel was recorded
      * @param signalIds       the ids of the signals received, in the order they arrived
      * @param previousSignalIds the signal ids this generation was started with ({@link WorkflowStarted#previousSignalIds()})
+     * @param openStepOrders  per open step, the position in the stored history of its {@code ActivityScheduled}
      */
     public record Memento(WorkflowType type,
                           List<ActivityScheduled> scheduled,
@@ -134,7 +146,8 @@ public final class HistoryView {
                           String lastError,
                           boolean cancelRequested,
                           List<String> signalIds,
-                          List<String> previousSignalIds) {
+                          List<String> previousSignalIds,
+                          List<StepOrder> openStepOrders) {
         public Memento {
             scheduled = List.copyOf(requireNonNull(scheduled, "No scheduled provided"));
             closedSteps = List.copyOf(requireNonNull(closedSteps, "No closedSteps provided"));
@@ -144,11 +157,24 @@ public final class HistoryView {
             started = List.copyOf(requireNonNull(started, "No started provided"));
             signalIds = List.copyOf(requireNonNull(signalIds, "No signalIds provided"));
             previousSignalIds = List.copyOf(requireNonNull(previousSignalIds, "No previousSignalIds provided"));
+            openStepOrders = List.copyOf(requireNonNull(openStepOrders, "No openStepOrders provided"));
         }
     }
 
-    /** A pending timer in a {@link Memento} */
-    public record PendingTimer(TimerId timer, Instant dueAt) {
+    /**
+     * A pending timer in a {@link Memento}
+     *
+     * @param order the position in the stored history of its {@code TimerStarted}
+     */
+    public record PendingTimer(TimerId timer, Instant dueAt, int order) {
+    }
+
+    /**
+     * An open step in a {@link Memento}
+     *
+     * @param order the position in the stored history of its {@code ActivityScheduled}
+     */
+    public record StepOrder(StepId step, int order) {
     }
 
     /** A step's failed attempts in a {@link Memento} */
@@ -162,7 +188,7 @@ public final class HistoryView {
         return new Memento(type,
                            List.copyOf(scheduled.values()),
                            closedSteps.stream().sorted(Comparator.comparing(StepId::toString)).toList(),
-                           pendingTimers.entrySet().stream().map(e -> new PendingTimer(e.getKey(), e.getValue())).toList(),
+                           pendingTimers.entrySet().stream().map(e -> new PendingTimer(e.getKey(), e.getValue(), pendingTimerOrders.get(e.getKey()))).toList(),
                            status,
                            result,
                            stopReason,
@@ -176,7 +202,8 @@ public final class HistoryView {
                            lastError,
                            cancelRequested,
                            List.copyOf(signalIds),
-                           List.copyOf(previousSignalIds));
+                           List.copyOf(previousSignalIds),
+                           openStepOrders.entrySet().stream().map(e -> new StepOrder(e.getKey(), e.getValue())).toList());
     }
 
     /**
@@ -188,7 +215,11 @@ public final class HistoryView {
         view.type = memento.type();
         memento.scheduled().forEach(s -> view.scheduled.put(s.step(), s));
         view.closedSteps.addAll(memento.closedSteps());
-        memento.pendingTimers().forEach(t -> view.pendingTimers.put(t.timer(), t.dueAt()));
+        memento.pendingTimers().forEach(t -> {
+            view.pendingTimers.put(t.timer(), t.dueAt());
+            view.pendingTimerOrders.put(t.timer(), t.order());
+        });
+        memento.openStepOrders().forEach(s -> view.openStepOrders.put(s.step(), s.order()));
         view.status = memento.status();
         view.result = memento.result();
         view.stopReason = memento.stopReason();
@@ -224,10 +255,18 @@ public final class HistoryView {
         copy.cancelRequested = cancelRequested;
         copy.signalIds.addAll(signalIds);
         copy.previousSignalIds.addAll(previousSignalIds);
+        copy.openStepOrders.putAll(openStepOrders);
+        copy.pendingTimerOrders.putAll(pendingTimerOrders);
         return copy;
     }
 
+    /** Applies the entry that directly follows the {@link #size()} entries this view covers */
     void apply(HistoryEvent event) {
+        applyAt(event, size);
+    }
+
+    /** @param order the position of {@code event} in the stored history */
+    private void applyAt(HistoryEvent event, int order) {
         size++;
         lastAt = event.at();
         switch (event) {
@@ -237,12 +276,12 @@ public final class HistoryView {
                 businessKey = started.businessKey();
                 previousSignalIds.addAll(started.previousSignalIds());
             }
-            case HistoryEvent.ActivityCompleted completed -> closedSteps.add(completed.step());
+            case HistoryEvent.ActivityCompleted completed -> close(completed.step());
             case HistoryEvent.ActivityFailed failed -> {
-                closedSteps.add(failed.step());
+                close(failed.step());
                 lastError = describe(failed.failure());
             }
-            case HistoryEvent.TimerFired fired -> pendingTimers.remove(fired.timer());
+            case HistoryEvent.TimerFired fired -> removeTimer(fired.timer());
             case HistoryEvent.SignalReceived signal -> {
                 if (signal.signalId() != null) {
                     signalIds.add(signal.signalId());
@@ -257,9 +296,17 @@ public final class HistoryView {
                     status = WorkflowInstanceStatus.CANCELLING;
                 }
             }
-            case ActivityScheduled s -> scheduled.put(s.step(), s);
-            case TimerStarted s -> pendingTimers.put(s.timer(), s.dueAt());
-            case TimerCancelled c -> pendingTimers.remove(c.timer());
+            case ActivityScheduled s -> {
+                scheduled.put(s.step(), s);
+                if (isOpen(s.step())) {
+                    openStepOrders.put(s.step(), order);
+                }
+            }
+            case TimerStarted s -> {
+                pendingTimers.put(s.timer(), s.dueAt());
+                pendingTimerOrders.put(s.timer(), order);
+            }
+            case TimerCancelled c -> removeTimer(c.timer());
             case WorkflowCompleted c -> {
                 status = WorkflowInstanceStatus.COMPLETED;
                 result = c.result();
@@ -283,6 +330,7 @@ public final class HistoryView {
                 status = WorkflowInstanceStatus.TERMINATED;
                 stopReason = t.reason();
                 pendingTimers.clear();
+                pendingTimerOrders.clear();
             }
             case WorkflowContinuedAsNew ignored -> status = WorkflowInstanceStatus.COMPLETED;
             case FactIgnored ignored -> {
@@ -293,6 +341,16 @@ public final class HistoryView {
             }
             case WorkflowResumed ignored -> runAgainIfDiverged();
         }
+    }
+
+    private void close(StepId step) {
+        closedSteps.add(step);
+        openStepOrders.remove(step);
+    }
+
+    private void removeTimer(TimerId timer) {
+        pendingTimers.remove(timer);
+        pendingTimerOrders.remove(timer);
     }
 
     private void runAgainIfDiverged() {
@@ -372,6 +430,30 @@ public final class HistoryView {
      */
     public List<ActivityScheduled> openSteps() {
         return scheduled.values().stream().filter(s -> !closedSteps.contains(s.step())).toList();
+    }
+
+    /**
+     * The position in the stored history (0-based) of the {@code ActivityScheduled} of an open step, which holds the id
+     * the step was scheduled under when an upgrade has renamed it since. It is known without reading the history, also
+     * when a snapshot covers the entry.
+     *
+     * @param step the step's current id
+     * @return empty when the step is not {@linkplain #isOpen open}
+     */
+    public OptionalInt openStepOrder(StepId step) {
+        var order = openStepOrders.get(requireNonNull(step, "No step provided"));
+        return order == null ? OptionalInt.empty() : OptionalInt.of(order);
+    }
+
+    /**
+     * {@link #openStepOrder} for the {@code TimerStarted} of a pending timer
+     *
+     * @param timer the timer's current id
+     * @return empty when the timer is not pending
+     */
+    public OptionalInt pendingTimerOrder(TimerId timer) {
+        var order = pendingTimerOrders.get(requireNonNull(timer, "No timer provided"));
+        return order == null ? OptionalInt.empty() : OptionalInt.of(order);
     }
 
     /**

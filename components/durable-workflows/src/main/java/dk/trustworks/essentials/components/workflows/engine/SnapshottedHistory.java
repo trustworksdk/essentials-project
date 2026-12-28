@@ -28,9 +28,10 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * <p>
  * It is the whole history as a {@link List}: {@link #size()} is the full size, and an entry after the snapshot is read
  * from the tail. Reading an entry the snapshot covers loads the full history once, through the supplier given at
- * construction, so code that needs the prefix (an upgrade, a renamed step's original id) stays correct; only the hot
- * paths, {@link HistoryView#of(List)}, the {@link TransitionLoop}'s fold and the {@link UpgradedHistory} lookups of
- * queued ids, use the snapshot instead.
+ * construction, so code that needs the prefix (for example an upgrade, the resume of a diverged instance, or a repeated
+ * start, which compares the recorded input) stays correct; only the hot paths, {@link HistoryView#of(List)}, the {@link TransitionLoop}'s fold and the {@link UpgradedHistory} lookups of
+ * queued ids, use the snapshot instead. Code that needs one entry of an open step or a pending timer takes its position
+ * from {@link HistoryView#openStepOrder} or {@link HistoryView#pendingTimerOrder} and reads that entry alone.
  * <p>
  * The snapshot is {@link #usable() usable} only while the tail holds no {@code WorkflowUpgraded}: an upgrade renames
  * step ids in the entries before it, the snapshot's among them.

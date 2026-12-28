@@ -1356,8 +1356,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 return null;
             }
             var definition = definitionOf(name, fire.workflowId(), view);
-            var startedEntry = tx.lastEntry(e -> e instanceof TimerStarted s && s.timer().equals(fire.timerId()));
-            return CausationContext.where(startedEntry).call(() -> {
+            return CausationContext.where(tx.timerStartedEventId(fire.timerId())).call(() -> {
                 tx.appended(tx.loop.transition(definition, fire.workflowId(), new Fact.TimerFired(fire.timerId()), tx.at, tx.history));
                 return null;
             });
@@ -1612,6 +1611,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                     tx.entriesOffset = snapshot.get().size();
                     var store = tx.store;
                     tx.loadAllEntries = () -> store.loadEntries(type, id);
+                    tx.loadEntry = order -> store.loadEntry(type, id, order);
                     tx.history = new SnapshottedHistory(snapshot.get(), tail.stream().map(EventLogHistoryStore.Entry::event).toList(), tx::materialize);
                     tx.snapshotSize = snapshot.get().size();
                     metrics.snapshotLoaded(type, true);
@@ -1822,6 +1822,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         int                              entriesOffset;
         /** Loads every entry when {@link #entries} holds only a snapshot's tail */
         java.util.function.Supplier<List<EventLogHistoryStore.Entry>> loadAllEntries;
+        /** Loads the one entry at a position when {@link #entries} holds only a snapshot's tail */
+        Function<Integer, EventLogHistoryStore.Entry> loadEntry;
+        /** The entries {@link #loadEntry} loaded, by position */
+        final Map<Integer, EventLogHistoryStore.Entry> loadedEntries = new HashMap<>(2);
         /** The size the loaded snapshot covers; 0: none */
         int                              snapshotSize;
         List<HistoryEvent>               history;
@@ -1849,34 +1853,40 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             return entries.stream().map(EventLogHistoryStore.Entry::event).toList();
         }
 
-        Optional<EventId> eventIdOf(HistoryEvent event) {
-            var same = entries.stream().filter(e -> e.event() == event).map(EventLogHistoryStore.Entry::eventId).findFirst();
-            if (same.isPresent() || !(event instanceof ActivityScheduled scheduled)) {
-                return same;
-            }
-            // a step an upgrade renamed: the view holds a mapped copy, the stored record keeps the id it was scheduled under
-            var index = UpgradedHistory.scheduledIndex(history, scheduled.step());
-            // a step scheduled before the snapshot: scheduledIndex read the prefix, which loaded every entry
-            return index.isPresent() ? Optional.of(entries.get(index.getAsInt() - entriesOffset).eventId()) : Optional.empty();
+        /** The stored entry at {@code order}; one the snapshot covers is read alone, once, never with the whole prefix */
+        private EventLogHistoryStore.Entry entryAt(int order) {
+            return order >= entriesOffset ? entries.get(order - entriesOffset) : loadedEntries.computeIfAbsent(order, loadEntry);
         }
 
-        /** The step's idempotency key in this {@link #generation}, built from its original id so an upgrade that renames the step does not change it */
+        /**
+         * The event id of an open step's {@code ActivityScheduled}, found by its position: after an upgrade renamed the
+         * step, the view holds a mapped copy of the stored record, and a snapshot may cover the record
+         */
+        Optional<EventId> eventIdOf(ActivityScheduled scheduled) {
+            return eventIdAt(view.openStepOrder(scheduled.step()));
+        }
+
+        /** The event id of a pending timer's {@code TimerStarted}, found as {@link #eventIdOf} finds a step's */
+        Optional<EventId> timerStartedEventId(TimerId timer) {
+            return eventIdAt(view.pendingTimerOrder(timer));
+        }
+
+        private Optional<EventId> eventIdAt(OptionalInt order) {
+            return order.isPresent() ? Optional.of(entryAt(order.getAsInt()).eventId()) : Optional.empty();
+        }
+
+        /** An open step's idempotency key in this {@link #generation}, built from its original id so an upgrade that renames the step does not change it */
         String idempotencyKey(WorkflowName type, WorkflowId workflowId, StepId step) {
-            return ExternalActivityContext.idempotencyKey(type, workflowId, generation, UpgradedHistory.originalStep(history, step));
+            return ExternalActivityContext.idempotencyKey(type, workflowId, generation, originalStep(step));
         }
 
-        Optional<EventId> lastEntry(java.util.function.Predicate<HistoryEvent> match) {
-            for (int i = entries.size() - 1; i >= 0; i--) {
-                if (match.test(entries.get(i).event())) {
-                    return Optional.of(entries.get(i).eventId());
-                }
+        /** {@link UpgradedHistory#originalStep} of an open step, without reading the entries a snapshot covers but the step's own */
+        private StepId originalStep(StepId step) {
+            var order = view.openStepOrder(step);
+            if (order.isEmpty() || !UpgradedHistory.hasUpgrades(history)) {
+                return UpgradedHistory.originalStep(history, step);
             }
-            if (entriesOffset > 0 && history instanceof SnapshottedHistory snapshotted) {
-                // not in the snapshot's tail: read the prefix too
-                snapshotted.full();
-                return lastEntry(match);
-            }
-            return Optional.empty();
+            return ((ActivityScheduled) entryAt(order.getAsInt()).event()).step();
         }
     }
 

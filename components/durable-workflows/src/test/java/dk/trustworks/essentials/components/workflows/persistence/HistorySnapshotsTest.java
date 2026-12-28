@@ -158,6 +158,41 @@ class HistorySnapshotsTest {
     }
 
     @Test
+    void a_snapshot_knows_where_open_steps_and_pending_timers_were_recorded_also_after_an_upgrade_renamed_them() {
+        var options = ActivityOptions.defaults();
+        var v1 = WorkflowType.of("LongFlow", 1);
+        var v2 = WorkflowType.of("LongFlow", 2);
+        var renames = StepIdMap.builder().drop("gone").rename("open", "open-2").rename("nap", "nap-2").build();
+        var covered = List.<HistoryEvent>of(new HistoryEvent.WorkflowStarted(v1, 8, START),
+                                            new HistoryEvent.ActivityScheduled(StepId.of("gone"), "A", 0, options, START),
+                                            new HistoryEvent.ActivityScheduled(StepId.of("closed"), "A", 1, options, START),
+                                            new HistoryEvent.ActivityScheduled(StepId.of("open"), "A", 2, options, START),
+                                            new HistoryEvent.TimerStarted(TimerId.of("nap"), START.plusSeconds(60), START),
+                                            new HistoryEvent.TimerStarted(TimerId.of("fired"), START.plusSeconds(1), START),
+                                            new HistoryEvent.ActivityCompleted(StepId.of("closed"), 1, START),
+                                            new WorkflowUpgraded(v1, v2, renames, START));
+        var tail = List.<HistoryEvent>of(new HistoryEvent.TimerFired(TimerId.of("fired"), START.plusSeconds(1)),
+                                         new HistoryEvent.ActivityScheduled(StepId.of("late"), "A", 3, options, START.plusSeconds(1)));
+        var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(covered), runTo(1, 8).state(new LongFlow(), ID).orElseThrow(),
+                                               HistorySnapshot.upgradesIn(covered, 0)).orElseThrow();
+        var full = new ArrayList<>(covered);
+        full.addAll(tail);
+        var snapshotted = new SnapshottedHistory(WorkflowSnapshots.decode(encoded).orElseThrow(), tail, () -> full);
+
+        for (var view : List.of(HistoryView.of(full), HistoryView.of(snapshotted))) {
+            assertThat(view.openStepOrder(StepId.of("open-2"))).hasValue(3);
+            assertThat(view.openStepOrder(StepId.of("open-2"))).isEqualTo(UpgradedHistory.scheduledIndex(full, StepId.of("open-2")));
+            assertThat(view.openStepOrder(StepId.of("late"))).hasValue(9);
+            assertThat(view.pendingTimerOrder(TimerId.of("nap-2"))).hasValue(4);
+            assertThat(view.openStepOrder(StepId.of("closed"))).as("closed").isEmpty();
+            assertThat(view.openStepOrder(StepId.of("gone"))).as("dropped by the upgrade").isEmpty();
+            assertThat(view.openStepOrder(StepId.of("open"))).as("the old id").isEmpty();
+            assertThat(view.pendingTimerOrder(TimerId.of("fired"))).as("fired").isEmpty();
+        }
+        assertThat(snapshotted.isMaterialized()).as("the prefix was not loaded").isFalse();
+    }
+
+    @Test
     void a_snapshot_that_cannot_be_read_is_ignored() {
         var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(runTo(3, 8).store().load(WorkflowName.of("LongFlow"), ID)),
                                                runTo(3, 8).state(new LongFlow(), ID).orElseThrow(), List.of()).orElseThrow();

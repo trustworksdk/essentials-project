@@ -115,6 +115,19 @@ public final class EventLogHistoryStore implements HistoryStore {
     }
 
     /**
+     * @return the entry at position {@code order} (0-based), read alone
+     * @throws IllegalStateException when the history has no entry at that position
+     */
+    Entry loadEntry(WorkflowName type, WorkflowId id, long order) {
+        var streamId = streamId(id, generation);
+        var entries = loadEntries(type, streamId, LongRange.only(order));
+        if (entries.isEmpty()) {
+            throw new IllegalStateException("Workflow " + type + "/" + streamId + " has no entry at position " + order + " of its history");
+        }
+        return entries.getFirst();
+    }
+
+    /**
      * @return the history entries of stream {@code streamId} up to and including event order {@code upToEventOrder}, as
      * the instances view reads them: never past the event it was delivered
      */
