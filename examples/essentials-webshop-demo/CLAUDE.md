@@ -46,7 +46,8 @@ The flow after placement (hold, capture, re-asking an unanswered capture) exists
   each marked `@ProcessorOrderFlow`. Everything under Gotchas about the payment automations is about these.
 - `workflow` (profile `workflow`, `application-workflow.yml`): the durable workflow `fulfilment/workflow/OrderFulfilment`
   (Kotlin on the Java step DSL), its activities, and `OrderFulfilmentSignals`, the inbox processor that starts an
-  instance on `OrderPlaced` and turns later events into signals. Beans marked `@WorkflowOrderFlow`.
+  instance on `OrderPlaced` and turns later events into signals, each with event's id as signal id (inbox may deliver
+  an event twice). Beans marked `@WorkflowOrderFlow`.
 
 Both use the same deciders, commands, events, gateway and views, so they record the same events; `WebshopFlowIT` and
 `WebshopWorkflowFlowIT` run the same scenarios (`AbstractWebshopFlowIT`), each on its own container, and

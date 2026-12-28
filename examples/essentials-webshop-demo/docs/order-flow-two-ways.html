@@ -479,7 +479,7 @@ svg .ctr { text-anchor: middle; }
       <tr><td>OrderFulfilment.kt</td><td>the flow above</td></tr>
       <tr><td>OrderFulfilmentActivities.kt</td><td>five activities: LookUpPaymentTerms, PlaceHold, RecordCaptureRequest, RequestCapture, AskGatewayAboutCapture; each sends the same command or makes the same gateway call as the matching policy code</td></tr>
       <tr><td>OrderFulfilmentMessages.kt</td><td>input, activity requests and results, signals, outcome; persisted in the history as JSON ("add, never rename")</td></tr>
-      <tr><td>OrderFulfilmentSignals.kt</td><td>an EventLogInboxProcessor on Orders, ShippingOrders and CreditCardHolds: start on OrderPlaced, signal on five events, retry when the instance is not started yet, drop when it has ended</td></tr>
+      <tr><td>OrderFulfilmentSignals.kt</td><td>an EventLogInboxProcessor on Orders, ShippingOrders and CreditCardHolds: start on OrderPlaced, signal on five events with the event's id as the signal id, retry when the instance is not started yet, drop when it has ended</td></tr>
       <tr><td>OrderFulfilmentConfiguration.kt</td><td>registers the definition</td></tr>
     </tbody>
   </table>
@@ -615,10 +615,10 @@ if (payment.byCard) {
       <figure class="code w">
         <figcaption>fulfilment/workflow/OrderFulfilmentSignals.kt (the warehouse's events become one signal type)</figcaption>
 <pre>@MessageHandler
-fun on(e: OrderPackagingRequested) = signal(e.id, WarehouseDecision.Packed(e.id))
+fun on(e: OrderPackagingRequested, message: OrderedMessage) = signal(e.id, WarehouseDecision.Packed(e.id), message)
 
 @MessageHandler
-fun on(e: OrderCancelled) = signal(e.id, WarehouseDecision.Cancelled(e.id, e.reason))</pre>
+fun on(e: OrderCancelled, message: OrderedMessage) = signal(e.id, WarehouseDecision.Cancelled(e.id, e.reason), message)</pre>
       </figure>
       <p class="small muted">A cancel after packing is not waited for: the flow has moved past the <code>"warehouse"</code> wait. In the processor version a cancel is not seen by the capture policy at all.</p>
     </div>
@@ -691,7 +691,7 @@ fun reconcileUnansweredCaptures() {
       <tr><th>Transaction around the gateway call</th><td><code>UnitOfWorkMode.NONE</code> and a hand-drawn <code>withUnitOfWork { }</code> that the module's CLAUDE.md warns not to break.</td><td>The default for a non-<code>transactional</code> activity.</td></tr>
       <tr><th>Compensation and cancel</th><td>Written by hand when needed; not needed here.</td><td><code>failAndCompensate</code>, step compensations and <code>cancel</code> exist; this flow uses only <code>failAndCompensate</code> after 20 re-asks, with nothing registered to compensate. The gateway port cannot release a hold, and capture waits for packing so a refused capture costs nothing. Cancel is a signal the flow waits for, because a person cancels through <code>sales</code>.</td></tr>
       <tr><th>Testing the flow</th><td><code>WebshopFlowIT</code>: 6 scenarios, about 13 s, PostgreSQL container and Spring context.</td><td>Same 6 IT scenarios (<code>WebshopWorkflowFlowIT</code>, about 18.5 s) plus <code>OrderFulfilmentShadowTest</code>: 9 shadow runs, timers on a virtual clock, no database, about a second.</td></tr>
-      <tr><th>Coupling it adds</th><td>Each policy knows only its events and its row. Deleting the hold policy changes nothing in <code>sales</code>.</td><td>All steps sit in one definition, so a change to any step is a change to the definition. The 52-line signal adapter couples the workflow to five event types across three aggregate types. Messages are a persisted JSON contract; renaming a class breaks running instances.</td></tr>
+      <tr><th>Coupling it adds</th><td>Each policy knows only its events and its row. Deleting the hold policy changes nothing in <code>sales</code>.</td><td>All steps sit in one definition, so a change to any step is a change to the definition. The 55-line signal adapter couples the workflow to five event types across three aggregate types. Messages are a persisted JSON contract; renaming a class breaks running instances.</td></tr>
       <tr><th>Write path</th><td>The events, and one row write per handled event.</td><td>Every transition locks the instance head row, appends history and enqueues the next work: a shipped card order takes eight transitions. The E3 comparison measured 0.76x the processor version's throughput; phase 11's gate measured 0.72x the hand-written baseline for E2 in the trading demo.</td></tr>
     </tbody>
   </table>
@@ -722,8 +722,8 @@ fun reconcileUnansweredCaptures() {
     <thead><tr><th>Measure</th><th class="s">Event processors</th><th class="w">Durable workflow</th><th>How counted</th></tr></thead>
     <tbody>
       <tr><th>Files only in this version</th><td class="n">5</td><td class="n">5 + 1 yml</td><td>Processors: 3 classes + 2 JPA rows under <code>payment/automations/</code>. Workflow: the 5 files in <code>fulfilment/workflow/</code> and <code>application-workflow.yml</code>. <code>config/OrderFlow.kt</code> (the switch) is shared.</td></tr>
-      <tr><th>Code lines, orchestration</th><td class="n">219</td><td class="n">203</td><td>Lines in <code>src/main</code> after stripping <code>/* */</code> blocks (licence, KDoc), <code>//</code> lines, blank, <code>package</code> and <code>import</code> lines; one <code>@ProcessorOrderFlow</code> line removed per processor class, and the <code>@Suppress</code> line on <code>OrderFulfilment.run</code>. Processors: Hold 65, Capture 62, Reconciler 48, rows 24 + 20. Workflow: flow 36, activities 91, messages 24, signals 52; configuration 7 not included.</td></tr>
-      <tr><th>Lines with comments</th><td class="n">636</td><td class="n">505</td><td><code>wc -l</code> of the same files (workflow incl. configuration). Both are heavily commented teaching code.</td></tr>
+      <tr><th>Code lines, orchestration</th><td class="n">219</td><td class="n">206</td><td>Lines in <code>src/main</code> after stripping <code>/* */</code> blocks (licence, KDoc), <code>//</code> lines, blank, <code>package</code> and <code>import</code> lines; one <code>@ProcessorOrderFlow</code> line removed per processor class, and the <code>@Suppress</code> line on <code>OrderFulfilment.run</code>. Processors: Hold 65, Capture 62, Reconciler 48, rows 24 + 20. Workflow: flow 36, activities 91, messages 24, signals 55; configuration 7 not included.</td></tr>
+      <tr><th>Lines with comments</th><td class="n">636</td><td class="n">513</td><td><code>wc -l</code> of the same files (workflow incl. configuration). Both are heavily commented teaching code.</td></tr>
       <tr><th>Lines that state the order of steps</th><td class="n">0</td><td class="n">36</td><td>The body of <code>OrderFulfilment</code>. No processor file states the sequence.</td></tr>
       <tr><th>Event handlers</th><td class="n">9</td><td class="n">6</td><td><code>fun on(e:</code> methods: Hold policy 5, Capture policy 4; signal adapter 6 (1 start, 5 signals).</td></tr>
       <tr><th>Activities / step kinds</th><td class="n">n/a</td><td class="n">5</td><td><code>@WorkflowActivity</code> classes.</td></tr>

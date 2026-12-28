@@ -1084,6 +1084,9 @@ Not published; listed because they are the reference for how to use the framewor
   database connection while it waits, and the producer's `max.block.ms` and `delivery.timeout.ms` are 10 seconds, so an
   attempt ends before the queue's 30-second `message-handling-timeout`. A handler of your own that calls
   `KafkaTemplate.send` needs the same wait.
+  Under the `workflow` profile, `OrderFulfilmentSignals` passes the event's id as the signal id of each signal it sends
+  to the `OrderFulfilment` workflow. An inbox can deliver an event more than once; while the order's
+  workflow runs, the repeat is now recorded as ignored instead of being a second signal.
 - **The trading demo's `run-instance.sh` and `run-faults.sh` start on macOS again.** macOS ships bash 3.2, which treats
   an empty array as unbound under `set -u`: `run-instance.sh` stopped with `COMPOSE_FLAGS[@]: unbound variable` whenever
   neither `simulators` nor `observability` was among its profiles, and `run-faults.sh` would stop the same way with a

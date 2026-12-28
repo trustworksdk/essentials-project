@@ -62,7 +62,7 @@ All in `fulfilment/workflow/`:
 | `OrderFulfilment` | the flow, one `StepWorkflow` (below) |
 | `OrderFulfilmentActivities` | five activities: look up the payment terms, place the hold, record the capture request, request the capture, ask the gateway about an unanswered capture. Each is what the matching policy code does, through the same gateway and commands |
 | `OrderFulfilmentMessages` | the input, each activity's request and result, the signals, the result |
-| `OrderFulfilmentSignals` | an `EventLogInboxProcessor`: `OrderPlaced` starts an instance (order id = workflow id); `OrderPackagingRequested`, `OrderCancelled`, `FundsCaptured`, `FundsCaptureFailed` and `OrderShipped` become signals |
+| `OrderFulfilmentSignals` | an `EventLogInboxProcessor`: `OrderPlaced` starts an instance (order id = workflow id); `OrderPackagingRequested`, `OrderCancelled`, `FundsCaptured`, `FundsCaptureFailed` and `OrderShipped` become signals, each with the event's id as its signal id |
 | `OrderFulfilmentConfiguration` | registers the definition |
 
 The three policies carry `@ProcessorOrderFlow` and the workflow's beans `@WorkflowOrderFlow`
@@ -152,14 +152,14 @@ policy for the switch is not counted, nor is the one-line `@Suppress` on `OrderF
 | Flow | `OrderFulfilment` 36 | none: the flow is the sum of the conditions below |
 | Step code | `OrderFulfilmentActivities` 91 + `OrderFulfilmentMessages` 24 = 115 | `HoldFundsOnOrderPlacedPolicy` 65 + `CaptureFundsWhenPackagedPolicy` 62 + `CaptureReconciler` 48 = 175 |
 | State | none (the history) | `OrderAwaitingHold` 24 + `OrderAwaitingCapture` 20 = 44 |
-| Events to signals | `OrderFulfilmentSignals` 52 | none |
-| **Orchestration total** | **203** | **219** |
+| Events to signals | `OrderFulfilmentSignals` 55 | none |
+| **Orchestration total** | **206** | **219** |
 | Wiring (not orchestration) | `OrderFulfilmentConfiguration` 7, `application-workflow.yml` 6 lines of settings, two starter dependencies | none beyond the beans themselves |
 | Shared to-do view the scheduler reads | not needed (still shown on the shop page) | `captures_awaiting_outcome`, 63 lines over three files |
 
 The totals are close; the shapes are not. In the workflow version 36 lines answer "what happens to an order?", and
 the rest is one adapter per step. In the processor version no part answers it; each part answers "what do I do when
-this event arrives?". The event-to-signal adapter (52 lines) is the price of driving the workflow from events the
+this event arrives?". The event-to-signal adapter (55 lines) is the price of driving the workflow from events the
 deciders already record: a workflow written from the start would be signalled where the commands are handled, or
 would send the commands itself.
 
