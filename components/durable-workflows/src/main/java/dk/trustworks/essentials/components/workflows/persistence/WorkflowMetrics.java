@@ -38,7 +38,6 @@ interface WorkflowMetrics {
     default void transitionRetry(WorkflowName type) {
     }
 
-    /** Starts what runs in the background, such as the instances gauge's refresh */
     /** A transition found a snapshot row; {@code used}: false when it could not be used and the full history was folded */
     default void snapshotLoaded(WorkflowName type, boolean used) {
     }
@@ -47,6 +46,7 @@ interface WorkflowMetrics {
     default void snapshotWritten(WorkflowName type) {
     }
 
+    /** Starts what runs in the background, such as the instances gauge's refresh */
     default void start() {
     }
 
