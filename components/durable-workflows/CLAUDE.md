@@ -72,7 +72,9 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   Tests `ActivityTokenSignerTest`, `ExternalActivityIT`.
 - A queued transition that breaks a limit is dead-lettered on its first delivery by both `PostgresqlDurableQueues` and
   the shard-owned queues: since #85 the shard-owned adapter applies the same built-in permanent-error list
-  (`WorkflowLimitsOnShardOwnedQueuesIT`).
+  (`WorkflowLimitsOnShardOwnedQueuesIT`). Exception (G49): `MessageDeliveryErrorHandler` of engine's redelivery policy
+  answers `MessageDeliveryVerdict.RETRY` for it, as `alwaysRetryOn(...)` does for types it lists (`alwaysRetry()` does
+  not); then redelivered until policy's redeliveries run out.
 - A queue message of an instance whose version is not registered (allow-missing-versions) never throws to the queue:
   `EventLogDurableWorkflows.waitForVersion` acknowledges it and queues an identical copy delayed by the redelivery
   policy's capped schedule (metadata `versionMissingWaits`), so it never dead-letters (G153, test
