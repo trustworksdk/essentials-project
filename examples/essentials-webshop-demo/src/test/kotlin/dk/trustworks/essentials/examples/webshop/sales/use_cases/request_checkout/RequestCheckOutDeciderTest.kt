@@ -38,7 +38,7 @@ class RequestCheckOutDeciderTest {
     private val grinder = ProductId.random()
 
     @Test
-    fun `Checking out totals the prices the shopper was shown`() {
+    fun `Checking out totals the prices the items went in at`() {
         scenario
             .given(
                 ItemAddedToShoppingBasket(basketId, coffee, Amount.of("125.95")),

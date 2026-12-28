@@ -47,6 +47,8 @@ docker compose -f src/main/resources/compose.yml down -v
 3. **State without an aggregate class** — `sales/use_cases/remove_item_from_shopping_basket/`. The decider needs to
    know what is in the basket, so it folds the basket's own events with an `Evolver`. `request_checkout` folds the
    same events into a total instead: two small folds, each answering one question, neither knowing about the other.
+   What each item costs is never the browser's to say: `sales/use_cases/add_item_to_shopping_basket/` takes only the
+   product id, reads the current price from the product's own events, and refuses a product that was never added.
 4. **A read model** — `sales/views/products_for_sale/`. An `EventLogViewProcessor`, a JPA entity, a repository, a
    query endpoint. The event log delivers events in order, commits each page's writes together with where it left
    off, and holds a lease so only one instance projects; what it cannot do for you is decide what applying an event twice should mean, which

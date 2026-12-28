@@ -1062,6 +1062,9 @@ Not published; listed because they are the reference for how to use the framewor
   `EventLogEventStore` through `DeciderAndAggregateTypeConfigurator` unchanged. It is the only example that uses
   `kotlin-eventsourcing`. Start it with `mvn spring-boot:run -pl :essentials-webshop-demo
   -Dspring-boot.run.profiles=compose` (Docker); `WebshopFlowIT` runs the whole flow against Testcontainers.
+  Adding an item to a basket (`POST /api/shopping-baskets/{id}/items`) takes only the product id: the server reads the
+  current price from the product's events and answers 409 for a product that was never added. An earlier version
+  recorded the price in the request, so a shopper could choose what to pay.
   Its two views fed by several aggregate types, `order_summary_view` and `orders_ready_for_packaging_view`, carry a
   JPA `@Version` column: an `EventLogViewProcessor` runs one subscription per aggregate type, concurrently, so a
   handler that reads, changes and saves a whole row could otherwise overwrite another subscription's concurrent

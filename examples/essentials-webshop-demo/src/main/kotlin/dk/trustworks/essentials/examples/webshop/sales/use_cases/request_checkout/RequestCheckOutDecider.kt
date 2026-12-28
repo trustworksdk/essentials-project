@@ -35,8 +35,8 @@ import org.springframework.stereotype.Service
  * [CheckOutRequested], carrying the order id and the total - is the model the constraint pushes you towards, and
  * it is the better one: three contexts read this single event and none of them has to correlate a sequence.
  *
- * The total is folded from the basket's own stream, so it is the sum of the prices that were actually shown to
- * the shopper - not today's catalogue prices.
+ * The total is folded from the basket's own stream, so it is the sum of what each item cost when it went into the
+ * basket - not today's catalogue prices.
  */
 @Service
 class RequestCheckOutDecider : Decider<RequestCheckOut, ShoppingBasketEvent> {
@@ -66,8 +66,8 @@ class RequestCheckOutDecider : Decider<RequestCheckOut, ShoppingBasketEvent> {
  * every time a slice is added.
  *
  * Both add and remove carry the price of the unit they concern, so the sum is arithmetic over the stream rather
- * than a lookup: the total is the prices actually shown to the shopper, and a catalogue change mid-basket cannot
- * move it.
+ * than a lookup: the total is what the units cost when they went in, and a catalogue change mid-basket cannot move
+ * it.
  */
 private fun basketTotalEvolver() = Evolver<ShoppingBasketEvent, Amount> { event, state ->
     val current = state ?: Amount.ZERO

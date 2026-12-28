@@ -165,8 +165,8 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   not a projection bug; "New basket" is the way on.
 - **Money loses its scale in the browser, not in the stack.** Column is `numeric(19,2)`, event JSON says
   `1999.50`, response body says `1999.50` — then `JSON.parse` makes it a binary double and it renders `1999.5`.
-  `shop/index.html` formats every money field through its own `money()` helper and posts prices as strings. Don't
-  "fix" the converter for this.
+  `shop/index.html` formats every money field through its own `money()` helper and posts add-product price as string.
+  Don't "fix" the converter for this.
 - **Money uses `config/MoneyAttributeConverter.kt`, not the framework's converter.**
   `AmountAttributeConverter` extends a base declared `AttributeConverter<T, Double>` → `double precision`
   column, `1999.50` back as `1999.5`, `sum()` in float. Ours maps to `numeric`; every money field names it plus
@@ -209,6 +209,10 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   method on `PaymentDetailsAdded`. Don't copy them onto it — second competing copy of permanent facts.
 - **`ItemRemovedFromShoppingBasket` carries removed unit's price.** Without it, basket view and checkout total each
   guess which unit left, both wrong when two units went in at different prices.
+- **Basket price comes from server, never from request.** `AddItemToShoppingBasketAPI` takes product id only;
+  `ProductPriceLookup` (same slice) reads last `HasProductPrice` event on `Products` stream, unknown product →
+  `ProductIsNotForSaleException` (409). Throw it inside `withUnitOfWork`, else no `UnitOfWorkException` wrapper → 500.
+  Not read from `products_for_sale_view`: internal to its slice, and lags.
 - **Decider sees only its own stream.** `PackageOrderDecider` can't check order was placed — that's `sales`'
   stream — and can't check the card cleared, which is `payment`'s. To-do view is the guard for both: it projects
   `CreditCardHoldRejected` onto the row, the API derives `BLOCKED`, and the screen offers no button. Same shape in

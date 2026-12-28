@@ -309,13 +309,13 @@
     const rows = (body || []).map(p => `
       <tr><td>${p.name}<br><span class="mono">${p.productId}</span></td>
           <td class="num">${money(p.price)}</td>
-          <td><button onclick="addToBasket('${p.productId}', '${money(p.price)}')">Add to basket</button></td></tr>`);
+          <td><button onclick="addToBasket('${p.productId}')">Add to basket</button></td></tr>`);
     show('catalog', rows.join('') || '<tr><td colspan="3" class="empty">no products yet &mdash; add one above</td></tr>');
   }
 
-  async function addToBasket(productId, price) {
-    const res = await api('POST', '/api/shopping-baskets/' + basketId + '/items',
-      { product: productId, price: price });
+  async function addToBasket(productId) {
+    // Only the product: the server looks up what it costs, and the basket panel shows the price it recorded.
+    const res = await api('POST', '/api/shopping-baskets/' + basketId + '/items', { product: productId });
     // The usual refusal here is a basket that has already been checked out: it is an order now, and a closed
     // basket takes no more items. "New basket" is the way on.
     if (refused(res, 'add to basket')) return;

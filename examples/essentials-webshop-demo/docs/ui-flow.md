@@ -153,6 +153,9 @@ of the gateway's three possible answers - is in [payment-async-capture.md](payme
 | Warehouse | `GET /api/shipping/orders-ready-for-packaging` | **three streams**: `Orders`, `CreditCardHolds`, `ShippingOrders` | `PackageOrder`, `ShipOrder` |
 | Captures awaiting outcome | `GET /api/payment/captures-awaiting-outcome` | `FundsCaptureRequested` in, `FundsCaptured`/`FundsCaptureFailed` out | — (the reconciler drains it, not a button) |
 
+*Add to basket* sends only the product id. The endpoint reads the current price from the `Products` stream before it
+sends `AddItemToShoppingBasket`, so the price the Catalog panel shows is for display and never comes back from the page.
+
 ## Five things the diagrams are there to make obvious
 
 **No panel talks to another context's write side.** The warehouse panel shows an address that `sales` collected

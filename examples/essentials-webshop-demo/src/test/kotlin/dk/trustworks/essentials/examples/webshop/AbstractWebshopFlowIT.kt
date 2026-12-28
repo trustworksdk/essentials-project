@@ -25,6 +25,8 @@ import dk.trustworks.essentials.examples.webshop.payment.external_systems.paymen
 import dk.trustworks.essentials.examples.webshop.payment.external_systems.payment_gateway.PaymentGateway
 import dk.trustworks.essentials.examples.webshop.payment.types.IdempotencyKey
 import dk.trustworks.essentials.examples.webshop.payment.views.captures_awaiting_outcome.CaptureAwaitingOutcomeViewRepository
+import dk.trustworks.essentials.examples.webshop.sales.config.SalesAggregateTypes
+import dk.trustworks.essentials.examples.webshop.sales.events.ItemAddedToShoppingBasket
 import dk.trustworks.essentials.examples.webshop.sales.types.Address
 import dk.trustworks.essentials.examples.webshop.sales.types.OrderId
 import dk.trustworks.essentials.examples.webshop.sales.types.PaymentMethod
@@ -36,6 +38,7 @@ import dk.trustworks.essentials.examples.webshop.sales.use_cases.add_payment_det
 import dk.trustworks.essentials.examples.webshop.sales.use_cases.add_product.AddProduct
 import dk.trustworks.essentials.examples.webshop.sales.use_cases.add_shipping_details_to_order.AddShippingDetailsToOrder
 import dk.trustworks.essentials.examples.webshop.sales.use_cases.cancel_order.CancelOrder
+import dk.trustworks.essentials.examples.webshop.sales.use_cases.change_product_price.ChangeProductPrice
 import dk.trustworks.essentials.examples.webshop.sales.use_cases.place_order.PlaceOrder
 import dk.trustworks.essentials.examples.webshop.sales.use_cases.request_checkout.RequestCheckOut
 import dk.trustworks.essentials.examples.webshop.sales.views.order_summary.OrderSummaryAPI
@@ -208,6 +211,9 @@ abstract class AbstractWebshopFlowIT {
 
     @Autowired
     protected lateinit var commandBus: CommandBus
+
+    @Autowired
+    protected lateinit var eventStore: EventStore
 
     @Autowired
     protected lateinit var productsForSale: ProductsForSaleViewRepository
@@ -399,11 +405,51 @@ abstract class AbstractWebshopFlowIT {
         mockMvc.perform(
             post("/api/shopping-baskets/{basketId}/items", basketId.toString())
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"product":"$productId","price":"125.95"}""")
+                .content("""{"product":"$productId"}""")
         )
             .andExpect(status().isConflict)
             .andExpect(jsonPath("$.error").value("ShoppingBasketAlreadyCheckedOutException"))
             .andExpect(jsonPath("$.message").value("Shopping basket '$basketId' has already been checked out"))
+    }
+
+    /**
+     * The shopper chooses the product, never the price. The request carries an extra `price` here, as a tampered
+     * one would, and the basket still records what the product costs now, after a price change.
+     */
+    @Test
+    fun `a basket item is recorded at the current product price, whatever price the request carries`() {
+        val productId = ProductId.random()
+        val basketId = ShoppingBasketId.random()
+
+        commandBus.send<Any?, AddProduct>(AddProduct(productId, "Laptop", Amount.of("1999.00")))
+        commandBus.send<Any?, ChangeProductPrice>(ChangeProductPrice(productId, Amount.of("1899.00")))
+
+        mockMvc.perform(
+            post("/api/shopping-baskets/{basketId}/items", basketId.toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"product":"$productId","price":"1.00"}""")
+        )
+            .andExpect(status().isCreated)
+
+        assertThat(basketEvents(basketId))
+            .containsExactly(ItemAddedToShoppingBasket(basketId, productId, Amount.of("1899.00")))
+    }
+
+    @Test
+    fun `an item whose product was never added is refused, and nothing goes into the basket`() {
+        val productId = ProductId.random()
+        val basketId = ShoppingBasketId.random()
+
+        mockMvc.perform(
+            post("/api/shopping-baskets/{basketId}/items", basketId.toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"product":"$productId","price":"1.00"}""")
+        )
+            .andExpect(status().isConflict)
+            .andExpect(jsonPath("$.error").value("ProductIsNotForSaleException"))
+            .andExpect(jsonPath("$.message").value("Product '$productId' is not for sale"))
+
+        assertThat(basketEvents(basketId)).isEmpty()
     }
 
     /**
@@ -500,6 +546,14 @@ abstract class AbstractWebshopFlowIT {
 
     /** The version's own record of a declined, then cancelled order. */
     protected open fun assertDeclinedByTheOrderFlow(orderId: OrderId) {}
+
+    /** The events on the basket's own stream: written before the request is answered, so there is nothing to await. */
+    private fun basketEvents(basketId: ShoppingBasketId): List<Any> =
+        eventStore.unitOfWorkFactory.withUnitOfWork<List<Any>> { _ ->
+            eventStore.fetchStream(SalesAggregateTypes.SHOPPING_BASKETS, basketId)
+                .map { stream -> stream.eventList().map { it.event().deserialize<Any>() } }
+                .orElse(emptyList())
+        }
 
     /** Adds a product, buys one unit of it in a new basket, and places the card order as [orderId]. */
     private fun placeCardOrder(productName: String, price: Amount, orderId: OrderId) {
