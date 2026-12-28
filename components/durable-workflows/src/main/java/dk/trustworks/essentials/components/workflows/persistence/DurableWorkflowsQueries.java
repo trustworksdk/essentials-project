@@ -53,8 +53,12 @@ public final class DurableWorkflowsQueries {
                                                                                                         WorkflowInstanceStatus.VERSION_MISSING));
 
     /** The stored statuses the overlay can replace: {@link #NOT_STOPPED} without VERSION_MISSING, which is never stored */
-    private static final String OVERLAID = String.join(", ", NOT_STOPPED.stream().filter(s -> s != WorkflowInstanceStatus.VERSION_MISSING)
-                                                                    .map(s -> "'" + s.name() + "'").sorted().toList());
+    private static final Set<WorkflowInstanceStatus> OVERLAID = Collections.unmodifiableSet(EnumSet.of(WorkflowInstanceStatus.RUNNING,
+                                                                                                     WorkflowInstanceStatus.WAITING_TIMER,
+                                                                                                     WorkflowInstanceStatus.WAITING_SIGNAL,
+                                                                                                     WorkflowInstanceStatus.CANCELLING));
+
+    private static final String NEWEST_FIRST = " ORDER BY updated_at DESC, type_name, workflow_id";
 
     private final EventStoreUnitOfWorkFactory<EventStoreUnitOfWork> unitOfWorkFactory;
     private final WorkflowRegistry                                   registry;
@@ -68,28 +72,47 @@ public final class DurableWorkflowsQueries {
         this.registry = requireNonNull(registry, "No registry provided");
     }
 
+    /** The registered types and versions; read once per query, so its SQL and its bindings agree */
+    private List<WorkflowType> registered() {
+        return List.copyOf(registry.types());
+    }
+
     /**
-     * The registered {@code (type, version)} pairs as {@code <name>:<version>}; unambiguous because the version, last,
-     * is a number
+     * True for a row whose {@code (type, version)} is registered. Compares the plain columns, so PostgreSQL can estimate
+     * how many rows match. Bind with {@link #bindRegistered}.
      */
-    private List<String> registered() {
-        return registry.types().stream().map(type -> type.name() + ":" + type.version()).distinct().sorted().toList();
+    private static String isRegistered(List<WorkflowType> registered) {
+        if (registered.isEmpty()) {
+            return "FALSE";
+        }
+        var pairs = new StringJoiner(", ", "(type_name, version) IN (", ")");
+        for (var i = 0; i < registered.size(); i++) {
+            pairs.add("(:registeredType" + i + ", :registeredVersion" + i + ")");
+        }
+        return pairs.toString();
     }
 
-    /** The status a row reports: its stored one, or VERSION_MISSING by the overlay; bind {@code registered} with {@link #bindRegistered} */
-    private String statusExpression() {
-        var notRegistered = registered().isEmpty() ? "TRUE" : "(type_name || ':' || version) NOT IN (<registered>)";
-        return "(CASE WHEN status IN (" + OVERLAID + ") AND " + notRegistered + " THEN '" + WorkflowInstanceStatus.VERSION_MISSING.name() +
-               "' ELSE status END)";
+    private static <T extends SqlStatement<T>> T bindRegistered(T statement, List<WorkflowType> registered) {
+        for (var i = 0; i < registered.size(); i++) {
+            statement.bind("registeredType" + i, registered.get(i).name().toString())
+                     .bind("registeredVersion" + i, registered.get(i).version());
+        }
+        return statement;
     }
 
-    private <T extends SqlStatement<T>> T bindRegistered(T statement) {
-        var registered = registered();
-        return registered.isEmpty() ? statement : statement.bindList("registered", registered);
+    /** {@code statuses} as SQL literals; safe to concatenate, as they are enum names */
+    private static String literals(Collection<WorkflowInstanceStatus> statuses) {
+        return String.join(", ", statuses.stream().map(status -> "'" + status.name() + "'").sorted().toList());
     }
 
-    private String columns() {
-        return "type_name, workflow_id, version, generation, " + statusExpression() + " AS status, current_step, attempt, last_error, next_timer," +
+    /** The status a row reports: its stored one, or VERSION_MISSING by the overlay; bind with {@link #bindRegistered} */
+    private static String statusExpression(List<WorkflowType> registered) {
+        return "(CASE WHEN status IN (" + literals(OVERLAID) + ") AND NOT (" + isRegistered(registered) + ") THEN '" +
+               WorkflowInstanceStatus.VERSION_MISSING.name() + "' ELSE status END)";
+    }
+
+    private static String columns(List<WorkflowType> registered) {
+        return "type_name, workflow_id, version, generation, " + statusExpression(registered) + " AS status, current_step, attempt, last_error, next_timer," +
                " started_at, updated_at, business_key";
     }
 
@@ -100,7 +123,9 @@ public final class DurableWorkflowsQueries {
     public Optional<WorkflowStatus> find(WorkflowName type, WorkflowId id) {
         requireNonNull(type, "No type provided");
         requireNonNull(id, "No id provided");
-        return read(handle -> bindRegistered(handle.createQuery("SELECT " + columns() + " FROM " + INSTANCES_TABLE + " WHERE type_name = :type AND workflow_id = :id"))
+        var registered = registered();
+        return read(handle -> bindRegistered(handle.createQuery("SELECT " + columns(registered) + " FROM " + INSTANCES_TABLE +
+                                                                " WHERE type_name = :type AND workflow_id = :id"), registered)
                                     .bind("type", type.toString())
                                     .bind("id", id.toString())
                                     .map(DurableWorkflowsQueries::row)
@@ -112,16 +137,36 @@ public final class DurableWorkflowsQueries {
      */
     public List<WorkflowStatus> list(WorkflowInstanceFilter filter) {
         requireNonNull(filter, "No filter provided");
+        var registered = registered();
         return read(handle -> {
-            var query = handle.createQuery("SELECT " + columns() + " FROM " + INSTANCES_TABLE + where(filter) +
-                                           " ORDER BY updated_at DESC, type_name, workflow_id LIMIT :limit OFFSET :offset");
-            bind(query, filter);
-            bindRegistered(query);
+            var query = bindRegistered(handle.createQuery("SELECT " + columns(registered) + " FROM " + listed(filter, registered) + NEWEST_FIRST +
+                                                          " LIMIT :limit OFFSET :offset"), registered);
+            bindTypeAndVersion(query, filter);
+            if (!filter.statuses().isEmpty()) {
+                query.bind("pageEnd", filter.offset() > Long.MAX_VALUE - filter.limit() ? Long.MAX_VALUE : filter.offset() + filter.limit());
+            }
             return query.bind("limit", filter.limit())
                         .bind("offset", filter.offset())
                         .map(DurableWorkflowsQueries::row)
                         .list();
         });
+    }
+
+    /**
+     * What {@link #list} selects its page from. With a status filter, the newest rows of each stored status are read on
+     * their own, up to the end of the page, so each read can follow the (status, updated_at) index in list order. One
+     * {@code status IN (...)} over several statuses cannot: PostgreSQL may then walk the whole table by
+     * {@code updated_at}, past every newer row of another status.
+     */
+    private static String listed(WorkflowInstanceFilter filter, List<WorkflowType> registered) {
+        if (filter.statuses().isEmpty()) {
+            return INSTANCES_TABLE + where(typeAndVersionConditions(filter));
+        }
+        var conditions = typeAndVersionConditions(filter);
+        conditions.add("status = wanted.stored_status");
+        overlayCondition(filter.statuses(), registered).ifPresent(conditions::add);
+        return "unnest(ARRAY[" + literals(storedStatuses(filter.statuses())) + "]) AS wanted(stored_status)" +
+               " CROSS JOIN LATERAL (SELECT * FROM " + INSTANCES_TABLE + where(conditions) + NEWEST_FIRST + " LIMIT :pageEnd) AS newest";
     }
 
     /**
@@ -150,11 +195,18 @@ public final class DurableWorkflowsQueries {
      */
     public long count(WorkflowInstanceFilter filter) {
         requireNonNull(filter, "No filter provided");
+        var registered = registered();
+        var conditions = typeAndVersionConditions(filter);
+        var overlay = overlayCondition(filter.statuses(), registered);
+        if (!filter.statuses().isEmpty()) {
+            conditions.add("status IN (" + literals(storedStatuses(filter.statuses())) + ")");
+            overlay.ifPresent(conditions::add);
+        }
         return read(handle -> {
-            var query = handle.createQuery("SELECT COUNT(*) FROM " + INSTANCES_TABLE + where(filter));
-            bind(query, filter);
-            if (!filter.statuses().isEmpty()) {
-                bindRegistered(query);
+            var query = handle.createQuery("SELECT COUNT(*) FROM " + INSTANCES_TABLE + where(conditions));
+            bindTypeAndVersion(query, filter);
+            if (overlay.isPresent()) {
+                bindRegistered(query, registered);
             }
             return query.mapTo(Long.class).one();
         });
@@ -196,8 +248,9 @@ public final class DurableWorkflowsQueries {
      * overlay); a status with none is absent
      */
     public Map<WorkflowType, Map<WorkflowInstanceStatus, Long>> countPerVersionAndStatus() {
-        return read(handle -> bindRegistered(handle.createQuery("SELECT type_name, version, " + statusExpression() + " AS status, COUNT(*) AS instances FROM " +
-                                                                INSTANCES_TABLE + " GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"))
+        var registered = registered();
+        return read(handle -> bindRegistered(handle.createQuery("SELECT type_name, version, " + statusExpression(registered) + " AS status, COUNT(*) AS instances FROM " +
+                                                                INSTANCES_TABLE + " GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"), registered)
                                     .reduceRows(new LinkedHashMap<WorkflowType, Map<WorkflowInstanceStatus, Long>>(), (map, row) -> {
                                         map.computeIfAbsent(WorkflowType.of(row.getColumn("type_name", String.class), row.getColumn("version", Integer.class)),
                                                             k -> new EnumMap<>(WorkflowInstanceStatus.class))
@@ -206,7 +259,7 @@ public final class DurableWorkflowsQueries {
                                     }));
     }
 
-    private String where(WorkflowInstanceFilter filter) {
+    private static List<String> typeAndVersionConditions(WorkflowInstanceFilter filter) {
         var conditions = new ArrayList<String>();
         if (filter.type() != null) {
             conditions.add("type_name = :type");
@@ -214,21 +267,50 @@ public final class DurableWorkflowsQueries {
         if (filter.version() != null) {
             conditions.add("version = :version");
         }
-        if (!filter.statuses().isEmpty()) {
-            conditions.add(statusExpression() + " IN (<statuses>)");
+        return conditions;
+    }
+
+    /** The stored statuses a row that reports one of {@code statuses} can have */
+    private static Set<WorkflowInstanceStatus> storedStatuses(Set<WorkflowInstanceStatus> statuses) {
+        var stored = EnumSet.copyOf(statuses);
+        if (stored.remove(WorkflowInstanceStatus.VERSION_MISSING)) {
+            stored.addAll(OVERLAID);
         }
+        return stored;
+    }
+
+    /**
+     * What a row with one of the {@link #storedStatuses} of {@code statuses} must also meet to report one of
+     * {@code statuses}: a registered version for a status the overlay can replace, an unregistered one for VERSION_MISSING.
+     *
+     * @return empty when every such row reports one of {@code statuses}
+     */
+    private static Optional<String> overlayCondition(Set<WorkflowInstanceStatus> statuses, List<WorkflowType> registered) {
+        var versionMissing = statuses.contains(WorkflowInstanceStatus.VERSION_MISSING);
+        if (versionMissing ? statuses.containsAll(OVERLAID) : Collections.disjoint(statuses, OVERLAID)) {
+            return Optional.empty();
+        }
+        // The requested statuses that match whatever the registration: beside VERSION_MISSING, an overlaid status counts too,
+        // as an unregistered row of it reports VERSION_MISSING
+        var accepted = EnumSet.copyOf(statuses);
+        accepted.remove(WorkflowInstanceStatus.VERSION_MISSING);
+        if (!versionMissing) {
+            accepted.removeAll(OVERLAID);
+        }
+        var registration = (versionMissing ? "NOT (" : "(") + isRegistered(registered) + ")";
+        return Optional.of(accepted.isEmpty() ? registration : "(status IN (" + literals(accepted) + ") OR " + registration + ")");
+    }
+
+    private static String where(List<String> conditions) {
         return conditions.isEmpty() ? "" : " WHERE " + String.join(" AND ", conditions);
     }
 
-    private static void bind(Query query, WorkflowInstanceFilter filter) {
+    private static void bindTypeAndVersion(Query query, WorkflowInstanceFilter filter) {
         if (filter.type() != null) {
             query.bind("type", filter.type().toString());
         }
         if (filter.version() != null) {
             query.bind("version", filter.version().intValue());
-        }
-        if (!filter.statuses().isEmpty()) {
-            query.bindList("statuses", filter.statuses().stream().map(Enum::name).sorted().toList());
         }
     }
 

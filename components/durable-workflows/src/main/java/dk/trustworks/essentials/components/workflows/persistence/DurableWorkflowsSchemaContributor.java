@@ -40,8 +40,9 @@ import static dk.trustworks.essentials.components.foundation.postgresql.Postgres
  *     stops.</li>
  *     <li>{@value #INSTANCES_TABLE}: the instances view, one row per instance, primary key ({@code type_name},
  *     {@code workflow_id}), written only by {@link WorkflowInstancesView}; {@code DurableWorkflows.purgeStopped} deletes
- *     rows of stopped instances. Indexed for listing by type, version and status and by status alone;
- *     {@code business_key} is deliberately not indexed (decision P2).</li>
+ *     rows of stopped instances. Indexed by (type, version, status) for the counts, and by {@code updated_at} alone, per
+ *     status and per type for the lists, which show the newest update first, and for the purge, which takes one type's
+ *     oldest first; {@code business_key} is deliberately not indexed (decision P2).</li>
  *     <li>{@value #SNAPSHOTS_TABLE}: the latest history snapshot of each instance generation, primary key
  *     ({@code type_name}, {@code workflow_id}, {@code generation}). Deleted when the generation continues as new, or by
  *     {@code DurableWorkflows.purgeStopped}.</li>
@@ -144,6 +145,19 @@ public final class DurableWorkflowsSchemaContributor implements EssentialsSchema
                                                addColumnUnlessPresent(ACTIVITY_LEASES_TABLE,
                                                                       "closed",
                                                                       "ALTER TABLE " + ACTIVITY_LEASES_TABLE + " ADD COLUMN IF NOT EXISTS closed BOOLEAN NOT NULL DEFAULT FALSE"))
-                                   .describedAs("Durable workflows: a closed step's lease row, kept until the instance stops so its deadline is acknowledged cheaply"));
+                                   .describedAs("Durable workflows: a closed step's lease row, kept until the instance stops so its deadline is acknowledged cheaply"),
+                       SchemaChange.repeatable("instances-updated-index",
+                                               INSTANCES_TABLE + "_updated",
+                                               createIndexUnlessPresent(INSTANCES_TABLE,
+                                                                        INSTANCES_TABLE + "_updated",
+                                                                        "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_updated ON " + INSTANCES_TABLE + " (updated_at)"))
+                                   .describedAs("Durable workflows: the list of every instance, newest update first"),
+                       SchemaChange.repeatable("instances-type-updated-index",
+                                               INSTANCES_TABLE + "_type_updated",
+                                               createIndexUnlessPresent(INSTANCES_TABLE,
+                                                                        INSTANCES_TABLE + "_type_updated",
+                                                                        "CREATE INDEX IF NOT EXISTS " + INSTANCES_TABLE + "_type_updated ON " + INSTANCES_TABLE +
+                                                                                " (type_name, updated_at)"))
+                                   .describedAs("Durable workflows: the list of one workflow type, newest update first, and the purge of its oldest stopped instances"));
     }
 }

@@ -18,8 +18,10 @@ package dk.trustworks.essentials.components.workflows.persistence;
 
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import org.jdbi.v3.core.statement.*;
 import org.junit.jupiter.api.*;
 
+import java.sql.SQLException;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -287,6 +289,110 @@ class WorkflowInstancesViewIT extends AbstractWorkflowIT {
         assertThat(queries.count(WorkflowInstanceFilter.all().withStatuses(VERSION_MISSING, WAITING_SIGNAL))).isEqualTo(3);
         assertThat(queries.list(WorkflowInstanceFilter.all().page(1, 2))).hasSize(2);
         assertThat(queries.list(WorkflowInstanceFilter.all().page(3, 2))).hasSize(1);
+    }
+
+    /** One row per type, version and stored status; TestFlow version 1 is the only one registered */
+    private void insertRowOfEveryStoredStatus() {
+        jdbi.useHandle(h -> {
+            var insert = h.prepareBatch("INSERT INTO wf_instances (type_name, workflow_id, version, generation, status, attempt, started_at, updated_at, history_size)" +
+                                        " VALUES (:type, :id, :version, 0, :status, 0, now(), now() - make_interval(mins => :age), 1)");
+            var age = 0;
+            for (var type : List.of(WorkflowType.of("TestFlow", 1), WorkflowType.of("TestFlow", 2), WorkflowType.of("Other", 1))) {
+                for (var status : EnumSet.complementOf(EnumSet.of(VERSION_MISSING))) {
+                    insert.bind("type", type.name().toString()).bind("version", type.version()).bind("status", status.name())
+                          .bind("id", type.name() + "-" + type.version() + "-" + status)
+                          // two rows in turn share an update time, so the order needs its ties by type and id
+                          .bind("age", age * 7 % 24 / 2).add();
+                    age++;
+                }
+            }
+            insert.execute();
+        });
+    }
+
+    @Test
+    void every_status_filter_returns_the_rows_that_report_one_of_its_statuses_in_list_order() {
+        insertRowOfEveryStoredStatus();
+        var queries = engine.queries();
+        // no status filter: the reported status of every row, and the list order
+        var all = queries.list(WorkflowInstanceFilter.all());
+        assertThat(all).hasSize(3 * (WorkflowInstanceStatus.values().length - 1));
+        assertThat(all).isSortedAccordingTo(Comparator.comparing(WorkflowStatus::updatedAt).reversed()
+                                                      .thenComparing(row -> row.type().name().toString()).thenComparing(row -> row.id().toString()));
+        assertThat(all).allSatisfy(row -> assertThat(row.status() == VERSION_MISSING)
+                .isEqualTo(!row.type().equals(WorkflowType.of("TestFlow", 1)) && DurableWorkflowsQueries.NOT_STOPPED.contains(WorkflowInstanceStatus.valueOf(row.id().toString().split("-")[2]))));
+
+        var statuses = WorkflowInstanceStatus.values();
+        unitOfWorkFactory.usingUnitOfWork(() -> {
+            for (var mask = 1; mask < 1 << statuses.length; mask++) {
+                var wanted = EnumSet.noneOf(WorkflowInstanceStatus.class);
+                for (var status : statuses) {
+                    if ((mask & 1 << status.ordinal()) != 0) {
+                        wanted.add(status);
+                    }
+                }
+                var filter = WorkflowInstanceFilter.all().withStatuses(wanted);
+                var expected = all.stream().filter(row -> wanted.contains(row.status())).toList();
+                assertThat(queries.list(filter)).as("%s", wanted).isEqualTo(expected);
+                assertThat(queries.count(filter)).as("%s", wanted).isEqualTo(expected.size());
+                assertThat(queries.list(filter.page(1, 2))).as("second page of %s", wanted).isEqualTo(expected.stream().skip(1).limit(2).toList());
+                assertThat(queries.list(filter.withType(WorkflowType.of("TestFlow", 2)))).as("TestFlow version 2, %s", wanted)
+                                                                                         .isEqualTo(expected.stream().filter(row -> row.type().equals(WorkflowType.of("TestFlow", 2))).toList());
+            }
+        });
+        assertThat(queries.list(WorkflowInstanceFilter.all().withStatuses(FAILED).page(Long.MAX_VALUE, 100))).isEmpty();
+    }
+
+    /** The plan of the statement {@code call} runs on the instances table, with the values it was run with */
+    private String planOf(Runnable call) {
+        return unitOfWorkFactory.withUnitOfWork(uow -> {
+            var executed = new ArrayList<String>();
+            uow.handle().getConfig(SqlStatements.class).setSqlLogger(new SqlLogger() {
+                @Override
+                public void logBeforeExecution(StatementContext context) {
+                    // the pool's proxy prints as "<proxy> wrapping <the SQL with its values>"
+                    executed.add(context.getStatement().toString().replaceFirst("^HikariProxy\\S+ wrapping ", ""));
+                }
+            });
+            call.run();
+            uow.handle().getConfig(SqlStatements.class).setSqlLogger(SqlLogger.NOP_SQL_LOGGER);
+            try (var statement = uow.handle().getConnection().createStatement(); var plan = statement.executeQuery("EXPLAIN " + executed.getFirst())) {
+                var lines = new StringJoiner("\n");
+                while (plan.next()) {
+                    lines.add(plan.getString(1));
+                }
+                return lines.toString();
+            } catch (SQLException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+    }
+
+    @Test
+    void the_list_its_status_filters_and_the_purge_read_an_index_in_order_instead_of_the_whole_table() {
+        jdbi.useHandle(h -> {
+            h.execute("INSERT INTO wf_instances (type_name, workflow_id, version, generation, status, attempt, started_at, updated_at, history_size)" +
+                      " SELECT CASE WHEN i % 100 = 0 THEN 'TestFlow' ELSE 'Other' END, 'i-' || i, 1, 0," +
+                      " CASE WHEN i % 50 = 0 THEN 'FAILED' WHEN i % 50 = 1 THEN 'WAITING_TIMER' ELSE 'COMPLETED' END, 0, now(), now() - make_interval(mins => i), 1" +
+                      " FROM generate_series(1, 20000) i");
+            h.execute("INSERT INTO wf_instance_heads (type_name, workflow_id, generation) SELECT type_name, workflow_id, 0 FROM wf_instances");
+            h.execute("ANALYZE wf_instances, wf_instance_heads");
+        });
+        var queries = engine.queries();
+        var page = WorkflowInstanceFilter.all().page(0, 10);
+
+        assertThat(planOf(() -> queries.list(page))).contains("Backward using wf_instances_updated on wf_instances").doesNotContain("Seq Scan");
+        assertThat(planOf(() -> queries.list(page.withType(NAME)))).contains("Backward using wf_instances_type_updated on wf_instances").doesNotContain("Seq Scan");
+        for (var statuses : List.of(Set.of(FAILED), Set.of(VERSION_MISSING), DurableWorkflowsQueries.NOT_STOPPED)) {
+            assertThat(planOf(() -> queries.list(page.withStatuses(statuses)))).as("%s", statuses)
+                                                                               .contains("Backward using wf_instances_status on wf_instances").doesNotContain("Seq Scan");
+        }
+        // only the registered TestFlow, 1% of the rows, can report WAITING_TIMER, so its own rows are the shorter read
+        assertThat(planOf(() -> queries.list(page.withStatuses(WAITING_TIMER)))).contains("Backward using wf_instances_type_updated on wf_instances").doesNotContain("Seq Scan");
+        assertThat(planOf(() -> queries.count(page.withStatuses(FAILED)))).contains("Index Cond: (status = 'FAILED'").doesNotContain("Seq Scan");
+        // nearly every row is of type Other, so the two indexes in updated_at order serve its purge equally well
+        assertThat(planOf(() -> engine.purgeStopped(WorkflowName.of("Other"), Duration.ofDays(1), 10)))
+                .containsPattern("Index Scan using wf_instances_(type_)?updated on wf_instances").doesNotContain("Seq Scan on wf_instance");
     }
 
     @Test
