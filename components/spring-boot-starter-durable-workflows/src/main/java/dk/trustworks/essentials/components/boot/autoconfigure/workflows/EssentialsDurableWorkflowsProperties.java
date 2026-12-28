@@ -331,7 +331,9 @@ public class EssentialsDurableWorkflowsProperties {
     public static class InstancesView {
         /**
          * Runs the workflow instances view (the wf_instances table behind lists and counts) in this application
-         * instance. It is exclusive, so one instance of the application runs it at a time.
+         * instance. It is exclusive, so one instance of the application runs it at a time. Turn it off only where
+         * another instance runs it: the startup check for missing versions and the upgrade of every instance of a version
+         * find instances only through this view.
          */
         private boolean enabled = true;
 

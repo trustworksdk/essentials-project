@@ -195,9 +195,9 @@ retried across the outage; `MARKET` orders were rejected `EXCHANGE_UNAVAILABLE` 
 the restarted exchange simulator resumed its clock at an earlier simulated time (its last stored event, the previous
 evening) with its market closed, the retried `LIMIT` orders were rejected `MARKET_CLOSED`. All 30 638 `OrderExecution`
 instances ended `COMPLETED` (none in any other status), the `wf:OrderExecution` queue had 0 dead letters, and all 12 of the driver's checks passed.
-**Not yet seen in a run:** an instance ending `FAILED`, *Upgrade all* reporting an instance as busy (an attempt in
-flight), and a cancel giving up after its 10 attempts (it needs the exchange down for about 8.5 minutes with cancels
-pending).
+**Not yet seen in a run:** an instance ending `FAILED`, *Upgrade all* listing an instance under *Try again later*
+(an attempt in flight), and a cancel giving up after its 10 attempts (it needs the exchange down for about 8.5 minutes
+with cancels pending).
 
 ### 5.5 Reading a fault run's results
 

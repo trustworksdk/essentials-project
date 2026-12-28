@@ -873,7 +873,7 @@
         "tags": [
           "durable-workflows"
         ],
-        "summary": "Move every running instance of one workflow type version to another version, each in its own transaction; each instance is upgraded, refused or left to retry later. Instances are read from the asynchronous instances view.",
+        "summary": "Move every running instance of one workflow type version to another version, each in its own transaction; each instance is upgraded, refused or left to retry later, and one that fails does not stop the others. Instances are read from the asynchronous instances view, which some engine of the application must run.",
         "operationId": "upgradeAllWorkflows",
         "parameters": [
           {
@@ -969,7 +969,7 @@
         "tags": [
           "durable-workflows"
         ],
-        "summary": "Dry run of upgrading every running instance of one workflow type version to another version: reports, for each instance, whether the upgrade would succeed, be refused (with the reason) or have to be retried later, checked with the engine's own upgrade transition. Writes nothing. Instances are read from the asynchronous instances view.",
+        "summary": "Dry run of upgrading every running instance of one workflow type version to another version: reports, for each instance, whether the upgrade would succeed, be refused (with the reason) or have to be retried later, checked with the engine's own upgrade transition but without the engine's limits. Writes nothing. Instances are read from the asynchronous instances view, which some engine of the application must run.",
         "operationId": "checkUpgradeAllWorkflows",
         "parameters": [
           {
@@ -1717,7 +1717,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Workflow ids to upgrade again later: an activity attempt was running, or the upgrade failed for a reason that may pass."
           }
         },
         "description": "The outcome of upgrading every instance of one version."
@@ -1764,7 +1765,7 @@
             }
           }
         },
-        "description": "The read-only dry run of upgrading every instance of one version: what the upgrade would report if it ran now. Nothing is written."
+        "description": "The read-only dry run of upgrading every instance of one version: what the upgrade would report if it ran now, except a broken engine limit or a failure of the upgrade itself. Nothing is written."
       },
       "ApiRunningVersionCount": {
         "required": [

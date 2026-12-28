@@ -16,23 +16,27 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import ch.qos.logback.classic.*;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.operations.HandleQueuedMessage;
 import dk.trustworks.essentials.components.workflows.*;
-import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
+import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
-import dk.trustworks.essentials.components.workflows.engine.HistoryView;
 import dk.trustworks.essentials.components.workflows.shadow.ShadowOutcome;
 import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgradeRefusedException;
 import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import org.awaitility.Awaitility;
 import org.jdbi.v3.core.statement.*;
 import org.junit.jupiter.api.*;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.*;
+import java.util.function.Supplier;
 import java.util.stream.IntStream;
 
 import static dk.trustworks.essentials.components.workflows.persistence.DurableWorkflowsSchemaContributor.*;
@@ -377,6 +381,110 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         assertThat(workflows.upgrade(NAME, running, 2)).isEqualTo(V2_PICKY.type());
         plain.forEach(id -> workflows.signal(NAME, id, new Go("test")));
         plain.forEach(id -> awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED));
+    }
+
+    @Test
+    void upgrade_all_reports_an_instance_above_the_history_limit_as_refused_and_upgrades_the_others() {
+        // the middle instance's timer gives it one history entry more than the others, so only its upgrade breaks the limit
+        var workflows = startWorkflows(registry(V1, V2), b -> b.setMaxHistoryEvents(5));
+        var first = WorkflowId.of("a-first");
+        var middle = WorkflowId.of("b-middle");
+        var last = WorkflowId.of("c-last");
+        workflows.start(V1.type(), first, transactional(first, true));
+        workflows.start(V1.type(), middle, new Input(middle.toString(), false, true, Duration.ofHours(1)));
+        workflows.start(V1.type(), last, transactional(last, true));
+        List.of(first, middle, last).forEach(id -> awaitHistory(id, ActivityCompleted.class));
+        awaitRunningVersion1(3);
+        assertThat(history(NAME, first)).hasSize(3);
+        assertThat(history(NAME, middle)).hasSize(4);
+
+        var summary = workflows.upgradeAll(V1.type(), 2);
+
+        assertThat(summary.upgraded()).containsExactly(first, last);
+        assertThat(summary.refused()).containsOnlyKeys(middle);
+        assertThat(summary.refused().get(middle)).contains("above maxHistoryEvents (5)");
+        assertThat(summary.retryLater()).isEmpty();
+        assertThat(history(NAME, middle)).hasSize(4);
+    }
+
+    @Test
+    void upgrade_all_lists_a_passing_failure_as_retry_later_but_throws_it_in_a_callers_unit_of_work() {
+        var workflows = startWorkflows(registry(V1, V2));
+        var first = WorkflowId.of("a-first");
+        var middle = WorkflowId.of("b-middle");
+        var last = WorkflowId.of("c-last");
+        var ids = List.of(first, middle, last);
+        ids.forEach(id -> workflows.start(V1.type(), id, transactional(id, true)));
+        ids.forEach(id -> awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL));
+        awaitRunningVersion1(3);
+        var caller = Thread.currentThread();
+        var locked = new AtomicInteger();
+        workflows.seams(point -> {
+            if (caller.equals(Thread.currentThread()) && point == TransitionSeams.Point.HEAD_LOCKED && locked.incrementAndGet() == 2) {
+                throw new UnsupportedOperationException("planned database failure");
+            }
+        });
+
+        var summary = workflows.upgradeAll(V1.type(), 2);
+
+        assertThat(summary.upgraded()).containsExactly(first, last);
+        assertThat(summary.refused()).isEmpty();
+        assertThat(summary.retryLater()).containsExactly(middle);
+
+        // only the middle instance still runs version 1; the view may still list the others, which are then refused
+        Supplier<RuntimeException> failure = () -> new UnsupportedOperationException("planned database failure");
+        var thrown = new AtomicReference<>(failure);
+        workflows.seams(point -> {
+            if (caller.equals(Thread.currentThread()) && point == TransitionSeams.Point.HEAD_LOCKED) {
+                throw thrown.get().get();
+            }
+        });
+        unitOfWorkFactory.usingUnitOfWork(uow -> assertThatThrownBy(() -> workflows.upgradeAll(V1.type(), 2)).isInstanceOf(UnsupportedOperationException.class));
+        thrown.set(() -> new ConcurrentHistoryAppendException("planned lost race", null));
+        unitOfWorkFactory.usingUnitOfWork(uow -> assertThat(workflows.upgradeAll(V1.type(), 2).retryLater()).contains(middle));
+
+        workflows.seams(TransitionSeams.NONE);
+        assertThat(workflows.upgradeAll(V1.type(), 2).upgraded()).containsExactly(middle);
+    }
+
+    @Test
+    void an_engine_with_its_view_off_warns_that_it_sees_only_what_another_engines_view_wrote() {
+        var id = newId();
+        var logged = new ListAppender<ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger(EventLogDurableWorkflows.class);
+        logged.start();
+        logger.addAppender(logged);
+        try {
+            var viewOff = startWorkflows(registry(V1, V2), b -> b.setInstancesView(false));
+            viewOff.start(V1.type(), id, transactional(id, true));
+            awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL);
+            assertThat(viewOff.upgradeAll(V1.type(), 2).upgraded()).isEmpty();
+            assertThat(warnings(logged)).anyMatch(m -> m.contains("upgradeAll of UpgradeFlow") && m.contains("setInstancesView(false)"));
+            viewOff.stop();
+
+            // no engine has run the view, so version 1 is not found missing: the start only warns
+            logged.list.clear();
+            startWorkflows(registry(V2), b -> b.setInstancesView(false)).stop();
+            assertThat(warnings(logged)).anyMatch(m -> m.contains("the check for running instances") && m.contains("setInstancesView(false)"));
+        } finally {
+            logger.detachAppender(logged);
+        }
+
+        var viewOn = startWorkflows(registry(V1, V2));
+        awaitRunningVersion1(1);
+        viewOn.stop();
+        // another engine's view has written the row, so the check refuses with this engine's view off too
+        assertThatThrownBy(() -> startWorkflows(registry(V2), b -> b.setInstancesView(false)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("UpgradeFlow version 1: 1 running instance");
+    }
+
+    private void awaitRunningVersion1(long instances) {
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> workflows.queries().countRunningPerVersion(NAME).getOrDefault(1, 0L) == instances);
+    }
+
+    private static List<String> warnings(ListAppender<ILoggingEvent> logged) {
+        return List.copyOf(logged.list).stream().filter(e -> e.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     @Test

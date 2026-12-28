@@ -101,7 +101,16 @@ public interface DurableWorkflows {
     /**
      * Upgrades every running instance of version {@code from} to {@code toVersion}, each in its own transaction, as
      * {@link #upgrade(WorkflowName, WorkflowId, int)} would. The instances are read from the instances view, so an
-     * instance started a moment ago may be missed; run it again to pick those up.
+     * instance started a moment ago may be missed; run it again to pick those up. The view must be run by some engine of
+     * the application: when none does, instances are missed and the summary can be empty although instances run.
+     * <p>
+     * An instance whose upgrade fails does not stop the others: a failure that would repeat (a broken limit, a history
+     * that cannot be read) is listed in {@code refused}; a running activity attempt, a lost race with other appends or any
+     * other failure (the database, the commit) in {@code retryLater}. When a commit's answer was lost the instance may
+     * have been upgraded all the same; {@link #status(WorkflowName, WorkflowId)} tells.
+     * <p>
+     * In a caller's unit of work all instances share the caller's transaction: any failure other than a refusal, a
+     * running attempt or a lost race is thrown to the caller, and what was upgraded commits or rolls back with it.
      *
      * @throws IllegalArgumentException when no upgrade from {@code from} to {@code toVersion} is registered
      */
@@ -112,8 +121,11 @@ public interface DurableWorkflows {
      * {@code from}, the registered upgrade to {@code toVersion} is applied to an in-memory copy of its history through
      * the engine's own upgrade transition, so each instance is reported as {@code upgradeAll} would report it now
      * (would upgrade, refused with the refusal's reason, or retry later because an activity attempt is running).
-     * Nothing is written. The instances are read from the instances view, as {@code upgradeAll} reads them. An instance
-     * can still change between the check and the upgrade, so a clean check does not guarantee a clean upgrade.
+     * Nothing is written. The instances are read from the instances view, as {@code upgradeAll} reads them, so it too
+     * misses instances when no engine runs the view. An instance can still change between the check and the upgrade, and
+     * the check does not apply the engine's limits (such as {@code maxHistoryEvents} and {@code maxPayloadBytes}), so a
+     * clean check does not guarantee a clean upgrade. Unlike {@code upgradeAll}, the check fails as a whole when one
+     * instance's history cannot be read.
      *
      * @throws IllegalArgumentException when version {@code toVersion} or an upgrade from {@code from} to it is not registered
      */

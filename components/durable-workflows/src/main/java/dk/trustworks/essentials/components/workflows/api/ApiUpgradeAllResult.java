@@ -20,7 +20,8 @@ import java.util.*;
 
 /**
  * The outcome of upgrading every instance of a version that has not stopped: the ids upgraded, the ids refused with
- * why, and the ids refused only because an attempt was running (try again later)
+ * why, and the ids to try again later: an attempt was running, or the upgrade failed for a reason that may pass (a lost
+ * race with other appends, the database), which the engine logs
  */
 public record ApiUpgradeAllResult(String type, int fromVersion, int toVersion, List<String> upgraded, Map<String, String> refused, List<String> retryLater) {
 }

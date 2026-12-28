@@ -21,6 +21,7 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.Co
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.foundation.Lifecycle;
 import dk.trustworks.essentials.components.foundation.causation.CausationContext;
+import dk.trustworks.essentials.components.foundation.json.JSONDeserializationException;
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.operations.ConsumeFromQueue;
@@ -282,8 +283,18 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * engine has not registered are refused at startup, naming type, version and count, unless
      * {@link Builder#setAllowMissingVersions(boolean)} turns that into a warning. That includes a type no version of
      * which is registered (an orphaned type).
+     * <p>
+     * The instances are counted in the {@code wf_instances} table, so the check sees only what a
+     * {@link WorkflowInstancesView} of some engine has written there. The view follows the history asynchronously: an
+     * instance started just before a deployment may not be in it yet and is then missed. When no engine runs the view,
+     * the table gets no new rows and the check can pass although instances run on a missing version. An engine whose own
+     * view is off therefore logs a WARN, and still checks, because another engine may run the view (G65).
      */
     private void checkMissingVersions() {
+        if (instancesView == null) {
+            log.warn("The instances view is off in this engine (setInstancesView(false), essentials.workflows.instances-view.enabled=false): the check for running " +
+                     "instances of versions this deployment does not register sees only what another engine's view has written; while no engine runs the view, newer instances are missed");
+        }
         var missing = new java.util.LinkedHashMap<WorkflowType, Long>();
         queries.countRunningPerVersion().forEach((type, count) -> {
             if (registry.definition(type).isEmpty() && count > 0) {
@@ -463,6 +474,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var target = new WorkflowType(from.name(), toVersion);
         registry.upgrade(from, toVersion)
                 .orElseThrow(() -> new IllegalArgumentException("No upgrade of " + from.name() + " from version " + from.version() + " to " + toVersion + " is registered"));
+        if (instancesView == null) {
+            log.warn("The instances view is off in this engine (setInstancesView(false), essentials.workflows.instances-view.enabled=false): upgradeAll of {} from " +
+                     "version {} to {} finds only the instances another engine's view has written, and misses newer ones while no engine runs the view", from.name(), from.version(), toVersion);
+        }
         var ids = queries.notStoppedIds(from);
         var upgraded = new ArrayList<WorkflowId>();
         var refused = new LinkedHashMap<WorkflowId, String>();
@@ -478,6 +493,21 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 } else {
                     refused.put(id, e.getMessage());
                 }
+            } catch (ConcurrentHistoryAppendException e) {
+                log.warn("Upgrading workflow {}/{} to version {} kept losing to concurrent appends; listed as retry later: {}", from.name(), id, toVersion, e.toString());
+                retryLater.add(id);
+            } catch (IllegalArgumentException | IllegalStateException | JSONDeserializationException e) {
+                // a broken limit, an instance that no longer exists, a history that cannot be read: the same again until something changes
+                log.atWarn().setCause(e).log("Upgrading workflow {}/{} to version {} failed; listed as refused", from.name(), id, toVersion);
+                refused.put(id, e.getMessage() == null ? e.toString() : e.getMessage());
+            } catch (RuntimeException e) {
+                // the instance's own unit of work is gone by now, so a current one is the caller's: every instance shares its
+                // transaction, and the failure is the caller's to handle
+                if (unitOfWorkFactory.getCurrentUnitOfWork().isPresent()) {
+                    throw e;
+                }
+                log.warn("Upgrading workflow {}/{} to version {} failed; listed as retry later", from.name(), id, toVersion, e);
+                retryLater.add(id);
             }
         }
         log.info("Upgraded {} instance(s) of {} from version {} to {}; {} refused, {} to retry later", upgraded.size(), from.name(), from.version(), toVersion, refused.size(), retryLater.size());
@@ -1843,9 +1873,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private record Outcome(Fact fact, boolean nonRetryable) {
     }
 
-    /**
-     * Starts a claim's attempt after the claim has committed, and gives its permits back when it rolled back.
-     */
+    /** A transition's counts, recorded by {@link MetersCallback} after the commit */
     private record PendingCounts(WorkflowName type, String outcome, List<String[]> attempts) {
     }
 
@@ -1886,6 +1914,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
     }
 
+    /**
+     * Starts a claim's attempt after the claim has committed, and gives its permits back when it rolled back.
+     */
     private final class ClaimCallback implements UnitOfWorkLifecycleCallback<Claim> {
         @Override
         public BeforeCommitProcessingStatus beforeCommit(UnitOfWork unitOfWork, List<Claim> claims) {
@@ -2142,10 +2173,6 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
 
         /**
-         * @param instancesView true (default) to start and stop the {@link WorkflowInstancesView} with the engine; false
-         *                      when another instance of the application runs it or the view is not wanted
-         */
-        /**
          * @param maxHistoryEvents the most entries one instance generation's history may hold (phase 8); 10 000 by
          *                         default. A transition that would grow the history past it throws
          *                         {@link WorkflowLimitExceededException}, whose message points to {@code continueAsNew};
@@ -2185,6 +2212,15 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             return this;
         }
 
+        /**
+         * The missing-version check of {@link #start()}, {@link #upgradeAll} and {@link #checkUpgradeAll} find the
+         * instances in the table the view writes. With the view off here they see what another engine's view has
+         * written; when no engine runs the view, the check can pass although instances run on a version that is not
+         * registered, and the upgrades miss instances. {@link #start()} and {@link #upgradeAll} log a WARN when it is off.
+         *
+         * @param instancesView true (default) to start and stop the {@link WorkflowInstancesView} with the engine; false
+         *                      when another instance of the application runs it or the view is not wanted
+         */
         public Builder setInstancesView(boolean instancesView) {
             this.instancesView = instancesView;
             return this;

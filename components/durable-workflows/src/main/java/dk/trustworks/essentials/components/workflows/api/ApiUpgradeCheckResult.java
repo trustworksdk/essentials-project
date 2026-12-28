@@ -20,7 +20,8 @@ import java.util.*;
 
 /**
  * The read-only dry run of an upgrade of every running instance of a version ({@code DurableWorkflows.checkUpgradeAll}):
- * what {@link ApiUpgradeAllResult} would report if the upgrade ran now. Nothing is written.
+ * what {@link ApiUpgradeAllResult} would report if the upgrade ran now, except a broken engine limit or a failure of the
+ * upgrade itself, which the dry run does not see. Nothing is written.
  *
  * @param wouldUpgrade the instances whose upgrade would succeed
  * @param wouldRefuse  by workflow id, the reason the upgrade would be refused

@@ -51,7 +51,7 @@ open *Workflows*, Type `OrderExecution`. What each fault is expected to show. F-
 these outcomes: `LIMIT` orders' `submit` retried across the outage, `MARKET` orders were rejected `EXCHANGE_UNAVAILABLE`
 after the ~1.75 s budget, retried `LIMIT` orders were rejected `MARKET_CLOSED` when the restarted exchange's clock
 rewound, and all 30 638 `OrderExecution` instances ended `COMPLETED`, none in any other status, with 0 dead letters on `wf:OrderExecution` (all 12 checks
-passed). Not yet seen in any run: *Upgrade all* reporting an instance busy, a cancel given up after its 10 attempts,
+passed). Not yet seen in any run: *Upgrade all* listing an instance under *Try again later*, a cancel given up after its 10 attempts,
 and a `FAILED` instance; those rows are reasoned from the retry schedules. The `submit` rows are about `LIMIT` orders: a `MARKET` order gets only the short budget
 (250 ms doubling, 4 attempts, about 1.75 s; `market-submit-*`) and is rejected `EXCHANGE_UNAVAILABLE` long before you
 can press anything, so to try *Retry step now* place a limit order while the exchange is down:
@@ -59,7 +59,7 @@ can press anything, so to try *Retry step now* place a limit order while the exc
 | Fault | What the instances show | Action to try |
 |---|---|---|
 | F-4 (`docker restart` of the exchange) | step `submit` (or `cancel`) with attempts > 1, the last error (`ExchangeUnavailableException`) and the next attempt's time; status `RUNNING` | *Retry step now* on a `LIMIT` order's instance once the exchange is back: the next attempt runs at once instead of after its back-off (2 s doubling to 30 s) |
-| F-4 `--fault-duration=PT30S` | as above, longer; an attempt blocked inside the exchange call is in flight | *Retry step now*; an in-flight attempt is what *Upgrade all* reports as busy - `OrderExecution` has one version, so try that on `OrderLifecycle` (see "Try an upgrade") |
+| F-4 `--fault-duration=PT30S` | as above, longer; an attempt blocked inside the exchange call is in flight | *Retry step now*; *Upgrade all* lists an instance with an in-flight attempt under *Try again later* - `OrderExecution` has one version, so try that on `OrderLifecycle` (see "Try an upgrade") |
 | F-4 longer than the submit budget (~2 min for a `LIMIT` order, ~1.75 s for a `MARKET` order, `trading-demo.orders.execution-workflow.*`) | step `reject-unreachable`, order `REJECTED` `EXCHANGE_UNAVAILABLE`, hold released, instance `COMPLETED` | none: the rejection is the designed outcome |
 | F-4 when the restarted exchange comes back with its market closed (the simulator resumes its clock at its last stored event, which can be before the session's open - `_demo_harness/CLAUDE.md`) | a `LIMIT` order's retried `submit` completes, but the exchange rejects the order `MARKET_CLOSED`: order `REJECTED`, hold released, instance `COMPLETED`. The workflow does not hold the order for the next session | none: the rejection is the designed outcome (the customer places it again when the market is open) |
 | F-4 `--fault-duration=PT10M` with cancels pending | step `cancel` runs out of the default schedule (10 attempts, ~8.5 min) and is given up (`ActivityFailed` in the timeline), the instance keeps waiting; the order stays open at the exchange until it fills or expires there, and its close releases the hold | *Cancel…* again does nothing more (one cancel step per instance); the customer's cancel is the same |

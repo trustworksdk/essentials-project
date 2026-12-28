@@ -22,7 +22,8 @@ import java.util.*;
 
 /**
  * The outcome of {@code DurableWorkflows.checkUpgradeAll}, the read-only dry run of {@code upgradeAll}: what
- * {@link UpgradeSummary} would report if the upgrade ran now
+ * {@link UpgradeSummary} would report if the upgrade ran now, except a broken engine limit or a failure of the upgrade
+ * itself, which the dry run does not see
  *
  * @param from         the version checked
  * @param to           the version the upgrade leads to

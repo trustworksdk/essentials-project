@@ -71,9 +71,11 @@
             body: `<p>Answers "if I pressed <strong>Upgrade all</strong> now, what would happen to each instance?" without changing anything.</p>
               <p>For every running instance of this version it takes a copy of the instance's history, applies the upgrade registered
                  from this version to the target version (its step renames and payload conversions) and replays the copy against the
-                 target version's definition, in memory. That is the same check the real upgrade makes, so the two agree.</p>
+                 target version's definition, in memory. The real upgrade judges the replay the same way, but it also applies the engine's limits
+                 (such as the most entries a history may hold and the largest payload), which this check does not.</p>
               <p>The result sorts the instances into three lists:</p>
-              <ul><li><strong>Would be upgraded</strong>: the history replays against the target version.</li>
+              <ul><li><strong>Would be upgraded</strong>: the history replays against the target version. Upgrade all can still refuse such an
+                      instance when its upgrade would break an engine limit.</li>
                   <li><strong>Would be refused</strong>, with the reason: for example the target version takes a different step than the
                       instance already recorded, so its history no longer fits. A refused instance would stay on its version and keep running there.</li>
                   <li><strong>Retry later</strong>: an activity of the instance is running right now. The upgrade waits for it; run it again shortly.</li></ul>
@@ -89,8 +91,10 @@
               <ul><li>An instance whose history replays against the target version is <strong>upgraded</strong>: its timeline gets a
                       <span class="mono">WorkflowUpgraded</span> entry, and from then on it follows the target version's steps, its
                       pending timers and steps under the new names.</li>
-                  <li>An instance whose history does not replay is <strong>refused</strong>. It is left untouched on its old version and keeps running there.</li>
-                  <li>An instance with an activity running right now is <strong>busy</strong> and skipped. Run Upgrade all again later to pick it up.</li></ul>
+                  <li>An instance whose history does not replay is <strong>refused</strong>. It is left untouched on its old version and keeps running there.
+                      The same goes for one whose upgrade would break an engine limit or whose history cannot be read.</li>
+                  <li>An instance with an activity running right now, or whose upgrade failed for a reason that may pass (the database, for
+                      example), is listed under <strong>try again later</strong>. Run Upgrade all again to pick it up.</li></ul>
               <p>The registered upgrade is shown in the <strong>Upgrades to</strong> column of this version's row: press it to see exactly
                  which steps it renames or drops and which payloads it converts. Without one, Upgrade all is rejected.</p>
               <p>Instances that have already stopped (completed, failed, terminated) are not touched. Neither is the version new instances
@@ -672,8 +676,8 @@
                     const refused = Object.entries(r.refused ?? {});
                     openDialog({
                         title: `Upgraded ${r.upgraded.length} to v${r.toVersion}`, confirmLabel: 'Close', danger: false,
-                        body: `<p>${num(r.upgraded.length)} upgraded, ${num(refused.length)} refused, ${num(r.retryLater.length)} busy (try again later).</p>
-                          ${idList('Refused', refused, true)}${idList('Busy, try again later', r.retryLater)}`
+                        body: `<p>${num(r.upgraded.length)} upgraded, ${num(refused.length)} refused, ${num(r.retryLater.length)} to try again later.</p>
+                          ${idList('Refused', refused, true)}${idList('Try again later', r.retryLater)}`
                     });
                 } catch (err) {
                     openDialog({ title: 'Upgrade failed', confirmLabel: 'Close', danger: false, body: errorState(err, WRITER) });

@@ -29,9 +29,10 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * Applies an upgrade to a copy of a live instance's history in memory, through the engine's own upgrade transition
  * ({@code TransitionLoop.upgrade}): the same refusals, replay check, step id map and payload conversion as
  * {@code DurableWorkflows.upgrade}, and nothing written. Used by {@link ShadowRun#upgrade} and by
- * {@code DurableWorkflows.checkUpgradeAll}, so a preview and a check never disagree with the upgrade they predict.
+ * {@code DurableWorkflows.checkUpgradeAll}, so a preview and a check judge the replay as the upgrade they predict does.
  * <p>
- * What it cannot see: a change committed to the instance after its history was read, an activity attempt that starts
+ * What it cannot see: the engine's limits (such as {@code maxHistoryEvents} and {@code maxPayloadBytes}; the real
+ * upgrade enforces them), a change committed to the instance after its history was read, an activity attempt that starts
  * afterwards (the upgrade is then refused with {@code retryLater}), and an upgrade that is no longer registered when the
  * real one runs.
  */

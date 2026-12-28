@@ -84,12 +84,18 @@ public interface DurableWorkflowsApi {
     /** Upgrades one instance; empty when it does not exist */
     Optional<ApiUpgradeResult> upgrade(Object principal, WorkflowName type, WorkflowId id, int toVersion);
 
-    /** Upgrades every instance of {@code from} that has not stopped */
+    /**
+     * Upgrades every instance of {@code from} that the instances view lists as not stopped. The view must be run by some
+     * engine of the application: when none does, instances are missed. An instance whose upgrade fails is reported and
+     * does not stop the others
+     */
     ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion);
 
     /**
-     * The read-only dry run of {@link #upgradeAll}: what it would report for every instance of {@code from} that has not
-     * stopped, without writing anything
+     * The read-only dry run of {@link #upgradeAll}: what it would report for every instance of {@code from} the
+     * instances view lists as not stopped, without writing anything. It does not apply the engine's limits
+     * (such as {@code maxHistoryEvents} and {@code maxPayloadBytes}), so an instance it reports as would upgrade can
+     * still be refused
      */
     ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion);
 
