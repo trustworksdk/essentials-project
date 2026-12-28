@@ -27,7 +27,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * This record provides details about the enqueued message,
  * such as its identifiers, payload, timestamps, delivery attempts, and its current state.
  *
- * @param orderedMessageKey       the key of an {@link OrderedMessage}; null for an unordered message
+ * @param orderedMessageKey       the key of an {@link OrderedMessage} - for a message that refers to a persisted event
+ *                                the plain aggregate id, also when its key in the queue is
+ *                                {@code <aggregateType>|<aggregateId>}; null for an unordered message
  * @param orderedMessageOrder     the order of an {@link OrderedMessage}; null for an unordered message
  * @param referencedAggregateType set when the message refers to a persisted event rather than carrying one - as the
  *                                inbox messages of an {@code EventProcessor} do: the aggregate type, with
@@ -74,7 +76,7 @@ public record ApiQueuedMessage(
                 message.getRedeliveryAttempts(),
                 message.isDeadLetterMessage(),
                 message.isBeingDelivered(),
-                message.getMessage() instanceof OrderedMessage ordered ? ordered.getKey() : null,
+                message.getMessage() instanceof OrderedMessage ordered ? keyOrReferencedAggregateId(ordered) : null,
                 message.getMessage() instanceof OrderedMessage ordered ? ordered.getOrder() : null,
                 referencedAggregateType(message.getMessage())
         );
@@ -89,9 +91,19 @@ public record ApiQueuedMessage(
     public static final String EVENT_REFERENCE_METADATA_KEY = "EVENT_REFERENCE";
 
     /**
-     * An {@code EventProcessor}'s inbox message refers to the persisted event at its payload's aggregate type, its key
-     * (aggregate id) and its order, rather than carrying the event. Recognised the way the processor recognises it - by
-     * its metadata marker, not by the payload's type
+     * An event reference is queued under {@code <aggregateType>|<aggregateId>}, or under the plain aggregate id when a
+     * version before that key form queued it: both give the aggregate id. Any other message gives its key unchanged
+     */
+    private static String keyOrReferencedAggregateId(OrderedMessage message) {
+        var aggregateType = referencedAggregateType(message);
+        var key           = message.getKey();
+        return aggregateType != null && key.startsWith(aggregateType + "|") ? key.substring(aggregateType.length() + 1) : key;
+    }
+
+    /**
+     * An {@code EventProcessor}'s inbox message refers to the persisted event at its payload's aggregate type, the
+     * aggregate id in its key and its order, rather than carrying the event. Recognised the way the processor recognises
+     * it - by its metadata marker, not by the payload's type
      */
     private static String referencedAggregateType(Message message) {
         return message instanceof OrderedMessage

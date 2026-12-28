@@ -41,7 +41,7 @@ is to spread whole processors - option (d), spreading the fenced locks, which wo
 | Subscription | One **exclusive** async subscription per `AggregateType` (`EventProcessor.java:311-358`, `exclusivelySubscribeToAggregateEventsAsynchronously` at `:314`) | One **non-exclusive** async subscription per `AggregateType`, started only inside the processor's own lock callback (`ViewEventProcessor.java:151-169`, `:184-219`) | In-transaction, exclusive or not per `useExclusively` (`InTransactionEventProcessor.java:312-318`) |
 | Subscriber id | `<processorName>:<aggregateType>` (`AbstractEventProcessor.java:93-97`) | same | `<processorName>:<aggregateType>:sync` (`InTransactionEventProcessor.java:301`) |
 | Lock(s) | One `FencedLock` **per subscription**, named `[<subscriberId>-<aggregateType>]` (`ExclusiveAsynchronousSubscription.java:80`), **plus** the inbox's own lock when the inbox is `SingleGlobalConsumer` (`Inboxes.java:270-289`), the default (`EventProcessor.java:429-431`) | One lock, `<processorName>:lock` (`ViewEventProcessor.java:150`), which gates both the subscriptions and the queue consumer | The subscription lock when exclusive |
-| What the subscription thread does | Forwards an `EventReferenceOrderedMessage` (key = aggregate id, order = `EventOrder`) to the inbox (`EventProcessor.java:410-421`) | Handles the event **inline**. If the key already has queued work, or the handler fails, it queues instead (`ViewEventProcessor.java:262-289`) | Handles inside the appending transaction |
+| What the subscription thread does | Forwards an `EventReferenceOrderedMessage` (key = `<aggregateType>\|<aggregateId>`, up to 0.61.1 the aggregate id alone; order = `EventOrder`) to the inbox (`EventProcessor.java:410-421`) | Handles the event **inline**. If the key already has queued work, or the handler fails, it queues instead (`ViewEventProcessor.java:262-289`) | Handles inside the appending transaction |
 | Who runs the handler | Inbox consumer threads, `getNumberOfParallelInboxMessageConsumers()` (default **1**, `EventProcessor.java:439-441`), which re-read the event by reference (`AbstractEventProcessor.java:257-280`) | The subscription thread; the queue consumer only for retries | The appending thread |
 
 `EventProcessor` already has two independent exclusive roles, the reader lock(s) and the inbox-consumer lock, and
@@ -82,7 +82,7 @@ truncate and the restart.
 ### 1.5 Where the throughput ceiling comes from
 
 The view pipeline today is: poll or CDC → `PersistedEventSubscriber.hookOnNext` → **one unit of work per event**
-(`PersistedEventSubscriber.java:338-351`) → `hasOrderedMessageQueuedForKey` (a prefix seek on the ordered PK, adapter
+(`PersistedEventSubscriber.java:338-351`) → "is the event's aggregate already queued?" (a prefix seek on the ordered PK, adapter
 `CLAUDE.md:44`) → deserialize → handler under a savepoint (`ViewEventProcessor.java:351-388`) → commit → next event.
 All of it runs serially on one thread on one instance. CDC changes how events reach `pollEvents`
 (`CdcEventStore.java:273`), not this per-event loop. The demo polls in pages of 5 (`application-compose.yml:79`), but
@@ -156,8 +156,8 @@ is the class the measurements are about.
 ### 3.1 Option (a0) — `PartitionedEventProcessor`: event-processor handlers on every instance (built)
 
 The reader keeps its lock, subscriber id and resume point and forwards each event to the processor's `Inbox` as an
-ordered message (key = aggregate id, order = `EventOrder`). With `GlobalCompetingConsumers` every instance consumes
-that inbox, and the shard-owned engine gives each key's unit to one instance at a time, so per-key order comes from
+ordered message (key = `<aggregateType>|<aggregateId>`, up to 0.61.1 the aggregate id alone; order = `EventOrder`).
+With `GlobalCompetingConsumers` every instance consumes that inbox, and the shard-owned engine gives each key's unit to one instance at a time, so per-key order comes from
 the engine instead of the inbox lock. Built as the class `PartitionedEventProcessor` (release notes §2.7,
 `docs/design/event-processor-specializations.md`): mode fixed, forwarding batched by default, and it refuses to start where
 `Inboxes.keepsKeyOrderAcrossInstances()` is `false`. A global opt-in property was built first and removed before
@@ -774,7 +774,7 @@ or show that it does not happen. And compare per-key order against the exact `Ev
 |---|---|---|
 | Projections that depend on **cross-aggregate order** (a parent row written by aggregate X before a child row from Y; "latest N across all accounts" feeds) | Missing parent or FK failures, a feed out of order | Do not use the mode for them. The class name and the LLM table say "per-aggregate order only". Handlers that need a parent should tolerate its absence (upsert, or retry with a retryable exception) |
 | Views that **read-modify-write shared rows** (totals across accounts, per-instrument aggregates fed by many accounts) | Lost updates under concurrent instances, or hot-row lock contention that erases the gain | Key the row by the aggregate, or update it atomically (`UPDATE … SET x = x + ?`) with an idempotency guard. The demo's account views are keyed by account (`AccountActivityProjection.java` PK `(account_stream_id, event_order)`) and are good candidates; `PositionsProjection`'s per-account version row is too |
-| **Aggregate ids that collide across aggregate types** in one processor | The key is the aggregate id alone (`EventProcessor.java:416-417`). Two types sharing an id share a key, and equal `EventOrder`s hit the ordered PK | Qualify the key with the aggregate type in the new class. Note: this already applies to a multi-type `EventProcessor` on this engine today |
+| **Aggregate ids that collide across aggregate types** in one processor | The key is the aggregate id alone (`EventProcessor.java:416-417`). Two types sharing an id share a key, and equal `EventOrder`s hit the ordered PK | Qualify the key with the aggregate type in the new class. Note: this already applies to a multi-type `EventProcessor` on this engine today. **Done after 0.61.1 for every classic processor that queues events**: `EventReferenceOrderedMessage` qualifies its key as `<aggregateType>\|<aggregateId>` |
 | Duplicate forward after reader crash | Reader stops on the ordered PK (§3.8) | Idempotent ordered enqueue (§4.1) |
 | `FENCED_LOCK_TOKEN` metadata | `ViewEventProcessor` stamps queued messages with the lock token (`ViewEventProcessor.java:177-178`). Partitioned handlers have none | Do not stamp it. Document that handlers cannot fence on it |
 | Lag invisible in the admin UI | `ApiSubscription` (`EssentialsAdminApiSpec.java:113`, `:152-169`) is keyed `(subscriberId, aggregateType)`, describes the **reader**, and is reported per instance ("null when not running in this instance"). The handler side shows only as a shard-owned queue (`/shard-owned-queues/{queueName}/status`). There is no processor-level entity and no reset operation in the spec | v1: no new admin operation. Document "lag = reader lag + queue depth" and name the processor's queue predictably (`<processorName>:queue`, as `ViewEventProcessor.java:149`). A processor-level status would be the three-place change (SPI, spec mapping, controller) and is deferred (Q6) |

@@ -69,7 +69,7 @@ import static java.util.stream.Collectors.toMap;
  * <h3>Event Queuing</h3>
  * When events from the {@link EventStore} need to be queued for processing, they are converted to {@link OrderedMessage}s where:
  * <ul>
- *  <li>The event's {@link PersistedEvent#aggregateId()} becomes the {@link OrderedMessage#getKey()}</li>
+ *  <li>{@code <aggregateType>|<aggregateId>} becomes the {@link OrderedMessage#getKey()} in the queue (a {@link MessageHandler} method sees the plain {@link PersistedEvent#aggregateId()})</li>
  *  <li>The event's {@link PersistedEvent#eventOrder()} becomes the {@link OrderedMessage#getOrder()}</li>
  * </ul>
  * <br>
@@ -482,7 +482,7 @@ public abstract class AbstractEventProcessor implements Lifecycle {
             var aggregateType         = (AggregateType) orderedMessage.getPayload();
             var aggregateIdSerializer = resolveAggregateIdSerializer(aggregateType);
 
-            var stringAggregateId = orderedMessage.getKey();
+            var stringAggregateId = EventReferenceOrderedMessage.serializedAggregateId(aggregateType, orderedMessage);
             var aggregateId       = aggregateIdSerializer.deserialize(stringAggregateId);
 
             var eventOrder = orderedMessage.order;
@@ -1059,8 +1059,9 @@ public abstract class AbstractEventProcessor implements Lifecycle {
      * {@link UnsupportedOperationException}, as a processor that doesn't tell can't be awaited.
      *
      * @param aggregateType         the aggregate type
-     * @param serializedAggregateId the aggregate id, serialized by the aggregate type's {@link AggregateIdSerializer} -
-     *                              the key of the {@link OrderedMessage}s the processor queues for it
+     * @param serializedAggregateId the aggregate id, serialized by the aggregate type's {@link AggregateIdSerializer}. The
+     *                              processors queue its events under {@code <aggregateType>|<serializedAggregateId>}, see
+     *                              {@link EventReferenceOrderedMessage}
      * @return true if at least one message for the aggregate is queued
      */
     protected boolean hasQueuedMessagesForAggregate(AggregateType aggregateType, String serializedAggregateId) {
@@ -1174,10 +1175,15 @@ public abstract class AbstractEventProcessor implements Lifecycle {
 
     /**
      * Variant of {@link OrderedMessage} that stores the {@link AggregateType} associated with the Message as the payload,
-     * the {@link PersistedEvent#aggregateId()} as the {@link OrderedMessage#getKey()} and
-     * the {@link PersistedEvent#eventOrder()} as the {@link OrderedMessage#getOrder()}
+     * {@code <aggregateType>|<aggregateId>} ({@link PartitionedViewEventProcessor#qualifiedKey(AggregateType, String)}) as
+     * the {@link OrderedMessage#getKey()} and the {@link PersistedEvent#eventOrder()} as the {@link OrderedMessage#getOrder()}.
+     * The constructors take the plain aggregate id and qualify it.
+     * <p>
+     * The aggregate type is part of the key because two aggregate types can share an id: under the id alone their events
+     * at the same event order would have one identity, and a queue that keeps messages unique per key and order drops the
+     * second. A {@link MessageHandler} method still sees the plain aggregate id as its message's key.
      */
-    // IdentifiedByKeyAndOrder: the key is the aggregate id and the order the event order, so a reader re-forwarding after
+    // IdentifiedByKeyAndOrder: the key names the aggregate and the order is the event order, so a reader re-forwarding after
     // an unclean failover is a no-op for an event still queued rather than a refused enqueue that stops the reader
     // (EventProcessorReForwardOnShardOwnedIT)
     public static class EventReferenceOrderedMessage extends OrderedMessage implements IdentifiedByKeyAndOrder {
@@ -1192,8 +1198,18 @@ public abstract class AbstractEventProcessor implements Lifecycle {
         }
 
         public EventReferenceOrderedMessage(AggregateType aggregateType, Object aggregateId, EventOrder eventOrder, MessageMetaData metaData) {
-            super(aggregateType, aggregateId.toString(), eventOrder.longValue(), metaData);
+            super(aggregateType, PartitionedViewEventProcessor.qualifiedKey(aggregateType, aggregateId.toString()), eventOrder.longValue(), metaData);
             metaData.put(EVENT_REFERENCE_METADATA_KEY, "true");
+        }
+
+        /**
+         * @return the serialized aggregate id in the key of an event reference: the key without its
+         * {@code <aggregateType>|}, or the whole key of a message queued before the key named the aggregate type
+         */
+        static String serializedAggregateId(AggregateType aggregateType, OrderedMessage eventReference) {
+            var prefix = PartitionedViewEventProcessor.qualifiedKey(aggregateType, "");
+            var key    = eventReference.getKey();
+            return key.startsWith(prefix) ? key.substring(prefix.length()) : key;
         }
 
         public static boolean isEventReference(OrderedMessage msg) {

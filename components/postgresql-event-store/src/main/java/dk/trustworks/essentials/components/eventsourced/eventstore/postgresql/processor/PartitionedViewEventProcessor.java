@@ -100,10 +100,11 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  * Stop the view on every instance first, and deploy the new class everywhere before starting it again: a cluster that
  * mixes the two would handle one view both inline and partitioned.
  * <p>
- * <b>Drain the queue before switching.</b> The queue name stays, but the key does not: {@link ViewEventProcessor}
- * queues a failed event under the plain aggregate id, this class under {@code <aggregateType>|<aggregateId>}. A message
- * the old processor left in {@code <processorName>:queue} - a pending redelivery or a dead letter - is therefore not
- * ordered with the events this class queues for the same aggregate: newer events are handled first, and the old message
+ * <b>Drain the queue before switching from a {@link ViewEventProcessor} of version 0.61.1 or earlier.</b> The queue name
+ * stays, but the key does not: up to 0.61.1 a {@link ViewEventProcessor} queued a failed event under the plain aggregate
+ * id, this class queues under {@code <aggregateType>|<aggregateId>}. A message such a version left in
+ * {@code <processorName>:queue} - a pending redelivery or a dead letter - is therefore not
+ * ordered with the events this class queues for the same aggregate: newer events can be handled first, and the old message
  * is applied on top of them when it is redelivered or resurrected. {@link #awaitProcessed(AggregateType, GlobalEventOrder, Duration)}
  * does not see it either. Before the switch, let {@link DurableQueues#getTotalMessagesQueuedFor(QueueName)} reach
  * {@code 0} and resolve every dead letter ({@link DurableQueues#getTotalDeadLetterMessagesQueuedFor(QueueName)}).
@@ -349,13 +350,13 @@ public abstract class PartitionedViewEventProcessor extends AbstractEventProcess
     @SuppressWarnings("PMD.LooseCoupling") // MessageMetaData is the type OrderedMessage takes as its meta data, not a choice of Map implementation
     private OrderedMessage toQueuedMessage(PersistedEvent event) {
         var aggregateType = event.aggregateType();
-        var key           = qualifiedKey(aggregateType, resolveAggregateIdSerializer(aggregateType).serialize(event.aggregateId()));
+        var aggregateId   = resolveAggregateIdSerializer(aggregateType).serialize(event.aggregateId());
         MessageMetaData meta;
         try {
             meta = new MessageMetaData(event.metaData().deserialize());
         } catch (RuntimeException e) {
             // The event itself is resolved again by the consumer, which reports a failure to deserialize it
-            logger.debug("[{}:{}] Could not deserialize the meta data of the event with event-order '{}' - forwarding it without", aggregateType, key, event.eventOrder(), e);
+            logger.debug("[{}:{}] Could not deserialize the meta data of the event with event-order '{}' - forwarding it without", aggregateType, aggregateId, event.eventOrder(), e);
             meta = new MessageMetaData();
         }
         if (forwardsEventPayloads()) {
@@ -363,15 +364,15 @@ public abstract class PartitionedViewEventProcessor extends AbstractEventProcess
                 var payload = event.event().deserialize();
                 meta.put(AGGREGATE_TYPE_METADATA_KEY, aggregateType.toString());
                 meta.put(EVENT_ID_METADATA_KEY, event.eventId().toString());
-                return new EventPayloadOrderedMessage(payload, key, event.eventOrder().longValue(), meta);
+                return new EventPayloadOrderedMessage(payload, qualifiedKey(aggregateType, aggregateId), event.eventOrder().longValue(), meta);
             } catch (RuntimeException e) {
                 // Forwarded as a reference: the consumer resolves it again and, if it still cannot be deserialized, dead-letters it
-                logger.debug("[{}:{}] Could not deserialize the event with event-order '{}' - forwarding a reference to it instead", aggregateType, key, event.eventOrder(), e);
+                logger.debug("[{}:{}] Could not deserialize the event with event-order '{}' - forwarding a reference to it instead", aggregateType, aggregateId, event.eventOrder(), e);
                 meta.remove(AGGREGATE_TYPE_METADATA_KEY);
                 meta.remove(EVENT_ID_METADATA_KEY);
             }
         }
-        return new EventReferenceOrderedMessage(aggregateType, key, event.eventOrder(), meta);
+        return new EventReferenceOrderedMessage(aggregateType, aggregateId, event.eventOrder(), meta);
     }
 
     /**
@@ -400,16 +401,8 @@ public abstract class PartitionedViewEventProcessor extends AbstractEventProcess
 
     private void handleQueuedMessage(QueuedMessage queuedMessage) {
         // No QueuedMessage#getId(): an engine is entitled not to have one on its push path - see ViewEventProcessor
+        // The key of a reference is left as queued: EventReferenceResolvingMessageConsumer takes the plain aggregate id out of it
         var msg = queuedMessage.getMessage();
-        if (msg instanceof OrderedMessage orderedMessage && AbstractEventProcessor.EventReferenceOrderedMessage.isEventReference(orderedMessage)
-                && orderedMessage.getPayload() instanceof AggregateType aggregateType) {
-            // The reference resolver reads the key as the aggregate id, and the handlers expect it too: hand both the plain id
-            var prefix = aggregateType.value() + KEY_SEPARATOR;
-            var key    = orderedMessage.getKey();
-            if (key.startsWith(prefix)) {
-                msg = OrderedMessage.of(aggregateType, key.substring(prefix.length()), orderedMessage.getOrder(), orderedMessage.getMetaData());
-            }
-        }
         if (msg instanceof OrderedMessage orderedMessage && !AbstractEventProcessor.EventReferenceOrderedMessage.isEventReference(orderedMessage)
                 && orderedMessage.getMetaData().get(AGGREGATE_TYPE_METADATA_KEY) != null) {
             // A forwarded payload: hand the handlers the plain id, bound to the event as its cause, as for a reference

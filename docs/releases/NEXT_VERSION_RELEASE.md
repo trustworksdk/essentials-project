@@ -21,6 +21,10 @@ remove it, instead of keeping it because nobody can tell.*
 - Durable queues: the Micrometer queue-size gauges are read when the meter registry reads them, at most once a second
   per queue, instead of re-counting the queue after every enqueue, which made each enqueue slower the fuller the queue
   was (§1.1.3).
+- `EventProcessor`, `PartitionedEventProcessor` and `ViewEventProcessor` queue an event under
+  `<aggregateType>|<aggregateId>` instead of the aggregate id alone, so two aggregate types sharing an id no longer share
+  a message identity. **Empty the processors' queues, resolve their dead letters and stop every old instance before you
+  upgrade** (§1.1.5).
 - Shard-owned queues: a delayed message is delivered when due even when its shard holds a delayed row due later,
   instead of up to `maxSweepInterval` (30 s) late (§3).
 - A new event store engine, as a **preview** and off by default (`essentials.event-log.enabled`): its modules, a
@@ -193,6 +197,62 @@ appears only at `AfterCommit`; now also at `BeforeCommit`.
 appends on every publication, or in reaction to its own events, now fails the commit with a `UnitOfWorkException`
 ("New events were still being persisted after 1000 rounds of beforeCommit PersistedEvents"). Remove any workaround that
 handled such events at `AfterCommit`, or they are handled twice.
+
+#### 1.1.5 Event processors queue an event under its aggregate type and id (`postgresql-event-store`, `postgresql-queue`, `foundation`)
+
+`EventProcessor`, `PartitionedEventProcessor` and `ViewEventProcessor` queued an event under the key `<aggregateId>`. A
+processor that reacts to two aggregate types whose aggregates share an id (an order and its invoice, say) then gave their
+events at the same event order one identity. The shard-owned queues keep an ordered message unique per key and order, so
+while the first event was still queued they refused the second, or dropped it as a re-forward, and its handler never ran.
+`PostgresqlDurableQueues` kept both, but in one order: a dead letter of the one aggregate held back the other's later events.
+These processors now queue under `<aggregateType>|<aggregateId>`, as `PartitionedViewEventProcessor` already did.
+
+**What changes for you:**
+
+- A `@MessageHandler`'s `OrderedMessage#getKey()` is still the plain aggregate id, and so is the admin API's
+  `orderedMessageKey` for these messages. The key in the queue itself is the new one: code that asks
+  `hasOrderedMessageQueuedForKey(...)`, reads the queue tables or intercepts the queue operations sees
+  `<aggregateType>|<aggregateId>` (`PartitionedViewEventProcessor.qualifiedKey(...)` builds it).
+- On the shard-owned queues, `MessageQueue.resurrectKey(key)` and the admin operation
+  `ShardOwnedQueuesApi.resurrectDeadLettersForKey(principal, queueName, key)` take the key in the queue: pass
+  `<aggregateType>|<aggregateId>`, not the admin API's `orderedMessageKey`. A message queued by an earlier version still
+  needs the plain aggregate id there.
+- An override of `handleQueuedMessageConsumer(...)` sees the key in the queue too. This also holds for an override in a
+  `PartitionedViewEventProcessor`, for event references: it was handed the plain aggregate id before. An event forwarded
+  with its payload (`forwardsEventPayloads()`) still reaches it with the plain id.
+- `EventReferenceOrderedMessage`'s constructors take the plain aggregate id, as before, and add the aggregate type.
+- Events of two aggregate types sharing an id have no order between them any more. With more than one queue consumer they
+  can be handled at the same time: a handler that reads and saves one row for both types must guard against a lost
+  update.
+- `PostgresqlDurableQueues.getKeysWithOrderedMessagesQueued(...)` answers in one query instead of one per key.
+
+**The upgrade window.** A message an earlier version queued keeps its old key, also when it is retried or resurrected from
+the dead letters. The new version handles it, but nothing orders it with events queued under the new key: until every such
+message is handled, **a newer event of an aggregate can be handled before an older one**. `ViewEventProcessor` looks for
+queued events of an aggregate under both keys, and queues a new event instead of handling it directly when it finds one,
+but the new event is queued under the new key and can still overtake the older one. `awaitProcessed` looks at both keys
+for these three classes.
+
+In a rolling upgrade the window stays open for as long as an old instance runs, since it still queues under the old key.
+An old instance also **cannot handle a message a new instance queued**: it takes the whole key for the aggregate id, does
+not find the event, and the message normally becomes a dead letter on its first delivery. The same happens when you roll
+back with messages under the new key still queued.
+
+**What to do:** before you upgrade, for the queue of each `EventProcessor` and `PartitionedEventProcessor`
+(`Inbox:<processorName>`) and each `ViewEventProcessor` (`<processorName>:queue`):
+
+1. Let the queue run empty: `DurableQueues.getTotalMessagesQueuedFor(queueName)` is `0`. Stop the writers first if events
+   keep coming.
+2. Resurrect or delete every dead letter: `getTotalDeadLetterMessagesQueuedFor(queueName)` is `0`.
+3. Stop every old instance before you start the first new one, instead of upgrading one instance at a time.
+
+Before a rollback, do the same in the other direction. If an old instance did dead-letter messages of a new one,
+resurrect them once only new instances run; later events of the same aggregate queued under the new key wait behind such a
+dead letter.
+
+To observe the fix: on the shard-owned queues, let an `EventProcessor` react to two aggregate types, hold its handler, and
+append the first event of an aggregate of each type under the same id. Before, the queue never held more than one of the
+two messages; now it holds both, and both handlers run.
 
 ---
 
@@ -951,6 +1011,8 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-23** — the event-store reference gives the new key of the messages the classic event processors queue, and what
+  to do before upgrading (§1.1.5).
 - **0.61.1-22** — the components reference lists the new event store engine's three modules and its Spring Boot starter,
   marked as preview (§2.3, §2.7).
 - **0.61.1-21** — the event-log reference says that a message an `EventLogInboxProcessor` queues also carries its event's

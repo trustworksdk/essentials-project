@@ -219,7 +219,7 @@ public class EventProcessorIT {
         assertThat(event0.event().getEventTypeAsJavaClass()).isPresent().isEqualTo(Optional.of(OrderPlacedEvent.class));
         assertThat(event1.event().getEventTypeAsJavaClass()).isPresent().isEqualTo(Optional.of(OrderConfirmedEvent.class));
         assertThat(testProcessor.getOrderPlacedEventCounter().get()).isEqualTo(1);
-        assertThat(testProcessor.getInboxForTesting().hasOrderedMessageQueuedForKey(orderId.toString())).isFalse();
+        assertThat(testProcessor.getInboxForTesting().hasOrderedMessageQueuedForKey(TEST_ORDERS + "|" + orderId)).isFalse();
     }
 
     /**
@@ -253,6 +253,28 @@ public class EventProcessorIT {
                 .hasMessageContaining("the subscription hasn't moved past the event yet")
                 .hasMessageContaining("Resume point (next global-event-order to handle): ")
                 .hasMessageContaining("0 queued message(s) and 0 dead-letter message(s)");
+    }
+
+    /**
+     * Up to 0.61.1 an event was forwarded under the plain aggregate id, and a message queued then keeps that key: while it
+     * is queued the barrier doesn't release for the aggregate's events
+     */
+    @Test
+    void awaitProcessed_waits_for_an_event_reference_queued_under_the_key_of_an_earlier_version() {
+        var orderId = OrderId.random();
+        var placed = unitOfWorkFactory.withUnitOfWork(() -> eventStore.startStream(TEST_ORDERS, orderId, List.of(new OrderPlacedEvent(orderId, "Test order details")))
+                                                                      .firstEvent());
+        testProcessor.awaitProcessed(placed, Duration.ofSeconds(10));
+
+        // As an earlier version forwarded it, delayed so it stays queued
+        durableQueues.queueMessage(testProcessor.getInboxForTesting().name().asQueueName(),
+                                   OrderedMessage.of(TEST_ORDERS, orderId.toString(), placed.eventOrder().longValue(),
+                                                     MessageMetaData.of(AbstractEventProcessor.EventReferenceOrderedMessage.EVENT_REFERENCE_METADATA_KEY, "true")),
+                                   Duration.ofHours(1));
+
+        assertThatThrownBy(() -> testProcessor.awaitProcessed(placed, Duration.ofMillis(300)))
+                .isInstanceOf(AwaitProcessedTimeoutException.class)
+                .hasMessageContaining("a message for aggregate '" + orderId + "' is still queued");
     }
 
     /**

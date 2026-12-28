@@ -347,7 +347,7 @@ their queues:
 | `<processorName>:queue` | `ViewEventProcessor.handlePersistedEvent` handles inline, queues only what it could not | an **error signal**. Zero is the healthy state |
 
 It is self-reinforcing in both directions: nothing enters a `ViewEventProcessor` queue unless inline
-handling throws, and once nothing is in it `hasOrderedMessageQueuedForKey` keeps answering false,
+handling throws, and once nothing is in it the check for already queued messages keeps finding none,
 which keeps the inline path in use.
 
 Measured on the demo: 2 254 account events, the projection current to within two seconds of the last

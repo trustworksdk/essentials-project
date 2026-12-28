@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-23 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-postgresql-event-store.md` gives the key `EventProcessor`, `PartitionedEventProcessor` and
+  `ViewEventProcessor` queue an event under after 0.61.1, `<aggregateType>|<aggregateId>`, and what to do with the queues
+  and the old instances before upgrading.
+
 ## 0.61.1-22 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-components.md` lists the modules of the new event store engine (`postgresql-event-log`,

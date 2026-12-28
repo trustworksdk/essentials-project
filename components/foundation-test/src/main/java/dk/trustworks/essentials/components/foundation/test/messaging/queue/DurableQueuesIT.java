@@ -577,6 +577,9 @@ public abstract class DurableQueuesIT<DURABLE_QUEUES extends DurableQueues, UOW 
         assertThat(durableQueues.hasOrderedMessageQueuedForKey(otherQueueName, key2)).isFalse();
         assertThat(durableQueues.hasOrderedMessageQueuedForKey(queueName, nonExistentKey)).isFalse();
         assertThat(durableQueues.hasOrderedMessageQueuedForKey(otherQueueName, nonExistentKey)).isFalse();
+        assertThat(durableQueues.getKeysWithOrderedMessagesQueued(queueName, List.of(key1, nonExistentKey, key2))).containsExactlyInAnyOrder(key1, key2);
+        assertThat(durableQueues.getKeysWithOrderedMessagesQueued(otherQueueName, List.of(key1, key2))).isEmpty();
+        assertThat(durableQueues.getKeysWithOrderedMessagesQueued(queueName, List.of())).isEmpty();
 
         // When acknowledging all messages
         var queuedMessages = durableQueues.getQueuedMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);

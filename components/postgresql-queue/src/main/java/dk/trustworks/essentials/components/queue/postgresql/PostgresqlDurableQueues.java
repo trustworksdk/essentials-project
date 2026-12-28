@@ -1827,6 +1827,23 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                                                                               .one()) > 0;
     }
 
+    /**
+     * Answered in one query, on the connection of the active unit of work when there is one.
+     */
+    @Override
+    public Set<String> getKeysWithOrderedMessagesQueued(QueueName queueName, Collection<String> keys) {
+        requireNonNull(queueName, "No queueName provided");
+        requireNonNull(keys, "No keys provided");
+        if (keys.isEmpty()) {
+            return Set.of();
+        }
+        return unitOfWorkFactory.withUnitOfWork(unitOfWork -> unitOfWork.handle().createQuery(durableQueuesSql.getKeysWithOrderedMessagesQueuedSql())
+                                                                        .bind("queueName", queueName)
+                                                                        .bindArray("keys", String.class, keys)
+                                                                        .mapTo(String.class)
+                                                                        .set());
+    }
+
     @Override
     public final long getTotalMessagesQueuedFor(GetTotalMessagesQueuedFor operation) {
         requireNonNull(operation, "You must specify a GetTotalMessagesQueuedFor instance");

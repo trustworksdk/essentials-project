@@ -37,6 +37,14 @@ class ApiQueuedMessageTest {
     }
 
     @Test
+    void a_message_referring_to_a_persisted_event_gives_the_plain_aggregate_id_when_its_key_names_the_aggregate_type() {
+        var api = ApiQueuedMessage.from(queued(eventReference(AggregateType.of("Payments"), "Payments|payment-1042", 2)));
+
+        assertThat(api.referencedAggregateType()).isEqualTo("Payments");
+        assertThat(api.orderedMessageKey()).isEqualTo("payment-1042");
+    }
+
+    @Test
     void an_ordered_message_carrying_its_own_payload_has_a_key_and_order_but_refers_to_no_event() {
         var api = ApiQueuedMessage.from(queued(OrderedMessage.of("a-command", "order-1", 7)));
 

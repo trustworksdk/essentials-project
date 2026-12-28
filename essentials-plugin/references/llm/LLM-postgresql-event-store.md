@@ -513,6 +513,15 @@ Base package: `dk.trustworks.essentials.components.eventsourced.eventstore.postg
 
 Note: All `@MessageHandler` annotated methods accept an optional `OrderedMessage` parameter as 2. parameter.
 
+Note: the processors that queue events queue each under the key `<aggregateType>|<aggregateId>`
+(`PartitionedViewEventProcessor.qualifiedKey(...)`), ordered by event order; handlers see the plain id as
+`OrderedMessage.getKey()`. Events of two aggregate types sharing an id have no order between them. **Up to 0.61.1**
+`EventProcessor`, `PartitionedEventProcessor` and `ViewEventProcessor` used the plain aggregate id. Messages queued then keep
+that key through retries and dead letters and are still handled, but a newer event of the aggregate can be handled before
+them; and an old instance cannot resolve a message a new one queued (it normally dead-letters). Before upgrading: let
+`Inbox:<processorName>` / `<processorName>:queue` run empty, resolve their dead letters, and stop every old instance before
+starting a new one.
+
 Note: `@MessageHandler(unitOfWork = UnitOfWorkMode.NONE)` runs a handler with no `UnitOfWork` — and therefore no database connection — held, for handlers doing blocking I/O. Supported by `EventProcessor` only; see [Blocking I/O in a handler](#blocking-io-in-a-handler-unitofworkmodenone).
 
 ### EventProcessor (Inbox-based)
@@ -645,9 +654,9 @@ public class AccountActivityProjection extends PartitionedViewEventProcessor {
 - **`forwardsEventPayloads()`** (default `false`): `true` queues each event itself instead of a reference, saving the
   event-store load per event on the handling side, for larger queue rows (measured: ~8 % less CPU, ~11 % more WAL).
 - **Switching from `ViewEventProcessor`** keeps resume point, lock and queue names - stop the view on every instance first.
-  **Drain the queue first**: the key changes from the plain aggregate id to `<aggregateType>|<aggregateId>`, so a
-  redelivery or dead letter the old processor left in `<processorName>:queue` is not ordered with newer events of the
-  same aggregate (it lands on top of them) and `awaitProcessed` does not see it. Wait for
+  **Coming from 0.61.1 or earlier, drain the queue first**: a `ViewEventProcessor` queued under the plain aggregate id
+  then, this class queues under `<aggregateType>|<aggregateId>`, so a redelivery or dead letter the old
+  processor left in `<processorName>:queue` is not ordered with newer events of the same aggregate (it lands on top of them) and `awaitProcessed` does not see it. Wait for
   `getTotalMessagesQueuedFor` to reach 0 and resolve every dead letter before switching; nothing checks this at start.
 
 #### Resetting a partitioned processor
@@ -895,7 +904,7 @@ What a throw does:
    size your own `Inbox` policy the same way, use `FailoverRedeliveryPolicy.outlasting(lockTimeOut, queueWindow)`.
    `start()` logs which budget is in use.
 3. The subscription's resume point **keeps advancing**: the event is in the queue, so the processor goes on with the
-   next events. Only that aggregate is held: messages are ordered by aggregate id (`OrderedMessage` key), and later
+   next events. Only that aggregate is held: messages are ordered per aggregate type and id (the queue key), and later
    events of the same aggregate wait behind its dead letter (a `ViewEventProcessor` queues them behind it), while every
    other aggregate keeps flowing.
 

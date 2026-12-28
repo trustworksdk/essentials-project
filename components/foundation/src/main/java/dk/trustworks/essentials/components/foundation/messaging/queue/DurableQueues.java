@@ -891,8 +891,9 @@ public interface DurableQueues extends Lifecycle {
 
     /**
      * Which of the given keys have ordered messages queued (ignoring the dead letter message flag) in the given queue -
-     * {@link #hasOrderedMessageQueuedForKey(QueueName, String)} asked once for many keys. A batched
-     * {@code ViewEventProcessor} asks it once per batch instead of once per event.
+     * {@link #hasOrderedMessageQueuedForKey(QueueName, String)} asked once for many keys. A
+     * {@code ViewEventProcessor} asks it once per event for the keys the event's aggregate can be queued under, and a
+     * batched one once per batch.
      * <p>
      * The default asks {@link #hasOrderedMessageQueuedForKey(QueueName, String)} for each key; an implementation
      * answers it in one query where it can. Called inside a {@link UnitOfWork}, an implementation should answer it on
