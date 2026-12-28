@@ -569,13 +569,13 @@ if (payment.byCard) {
     <div class="col s">
       <h3 class="tag-slice">Processor</h3>
       <figure class="code">
-        <figcaption>payment/automations/capture_funds_when_packaged/CaptureFundsWhenPackagedPolicy.kt, lines 119-151</figcaption>
+        <figcaption>payment/automations/capture_funds_when_packaged/CaptureFundsWhenPackagedPolicy.kt, lines 118-150</figcaption>
 <pre>@MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
-fun on(e: CreditCardHoldPlaced, message: OrderedMessage) =
+fun on(e: CreditCardHoldPlaced) =
     updateThenCapture(e.id) { it.authorizedAmount = e.amount }
 
 @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
-fun on(e: OrderPackagingRequested, message: OrderedMessage) =
+fun on(e: OrderPackagingRequested) =
     updateThenCapture(e.id) { it.packaged = true }
 <span class="c">… FundsCaptured / FundsCaptureFailed set the row's outcome</span>
 

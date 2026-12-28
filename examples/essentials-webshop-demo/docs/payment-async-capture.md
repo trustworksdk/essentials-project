@@ -60,7 +60,7 @@ themselves:
 
 ```kotlin
 @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
-fun on(e: OrderPackagingRequested, message: OrderedMessage) =
+fun on(e: OrderPackagingRequested) =
     updateThenCapture(e.id) { it.packaged = true }
 
 private fun updateThenCapture(orderId: OrderId, change: (OrderAwaitingCapture) -> Unit) {
