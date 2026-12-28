@@ -41,12 +41,16 @@
 | | `foundation` | UnitOfWork, UnitOfWorkFactory, DurableQueues, FencedLock, Inbox/Outbox, `EssentialsScheduler` | Any | [LLM-foundation.md](LLM-foundation.md) |
 | | `foundation-test` | Test utilities and abstractions for DurableQueues, FencedLock implementations                | N/A | [LLM-foundation-test.md](LLM-foundation-test.md) |
 | **PostgreSQL** | `postgresql-event-store` | Event Store with subscriptions, gap handling                                                 | PostgreSQL | [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md) |
+| | `postgresql-event-log` | Preview: new event store engine, subscriptions without CDC or a gap handler. Runs instead of `postgresql-event-store`, never beside it on the same aggregate types | PostgreSQL | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md) |
+| | `postgresql-event-log-processor` | Preview: processors for the new engine and its `EventStore` adapter (`EventLogEventStore`) | PostgreSQL | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md#processors) |
+| | `postgresql-event-log-migration` | Preview: moves aggregate types one way from the classic event store's tables to the new engine's, in the same database | PostgreSQL | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md#migrating-existing-data) |
 | | `postgresql-queue` | Durable queues implementation                                                                | PostgreSQL | [LLM-postgresql-queue.md](LLM-postgresql-queue.md) |
 | | `postgresql-distributed-fenced-lock` | Distributed locking                                                                          | PostgreSQL | [LLM-postgresql-distributed-fenced-lock.md](LLM-postgresql-distributed-fenced-lock.md) |
 | | `postgresql-document-db` | Document database (Kotlin-first, Java interop surface)                                       | PostgreSQL | [LLM-postgresql-document-db.md](LLM-postgresql-document-db.md) |
 | **Spring** | `spring-postgresql-event-store` | Spring transaction integration for EventStore                                                | PostgreSQL | [LLM-spring-postgresql-event-store.md](LLM-spring-postgresql-event-store.md) |
 | | `spring-boot-starter-postgresql` | Auto-config for PostgreSQL components                                                        | PostgreSQL | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md) |
 | | `spring-boot-starter-postgresql-event-store` | Auto-config for EventStore  + Postgresql components                                          | PostgreSQL | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md) |
+| | `spring-boot-starter-postgresql-event-log` | Preview: auto-config for PostgreSQL components + the new event store engine, the engine only with `essentials.event-log.enabled=true` | PostgreSQL | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md#event-log-starter-preview) |
 | | `spring-boot-starter-mongodb` | Auto-config for MongoDB components                                                           | MongoDB | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md) |
 | | `spring-boot-starter-admin-api` | HTTP admin API for EventStore, locks, queues, scheduler                                     | PostgreSQL | [LLM-admin-api.md](LLM-admin-api.md) |
 | **MongoDB** | `springdata-mongo-queue` | Durable queues implementation                                                                | MongoDB | [LLM-springdata-mongo-queue.md](LLM-springdata-mongo-queue.md) |
@@ -158,6 +162,8 @@ var tableName = userInput + "_events";  // SQL injection risk!
 |----------|-----------------|----------|
 | **Event Sourcing (PostgreSQL)** | `postgresql-event-store`, `eventsourced-aggregates` | `spring-postgresql-event-store`, `kotlin-eventsourcing` |
 | **Event Sourcing (Spring Boot)** | `spring-boot-starter-postgresql-event-store`, `eventsourced-aggregates` | `spring-boot-starter-admin-api` |
+| **Event Sourcing on the new engine (preview, PostgreSQL)** | `postgresql-event-log`, `postgresql-event-log-processor`, `eventsourced-aggregates` | `postgresql-event-log-migration` (to move existing classic data) |
+| **Event Sourcing on the new engine (preview, Spring Boot)** | `spring-boot-starter-postgresql-event-log`, `eventsourced-aggregates` | `spring-boot-starter-admin-api`, `postgresql-event-log-migration` (to move existing classic data) |
 | **Microservices (PostgreSQL)** | `foundation`, `postgresql-queue`, `postgresql-distributed-fenced-lock` | `spring-boot-starter-postgresql` |
 | **Microservices (MongoDB)** | `foundation`, `springdata-mongo-queue`, `springdata-mongo-distributed-fenced-lock` | `spring-boot-starter-mongodb` |
 | **Distributed Locking** | `foundation` + (`postgresql-distributed-fenced-lock` OR `springdata-mongo-distributed-fenced-lock`) | N/A |
@@ -169,7 +175,7 @@ var tableName = userInput + "_events";  // SQL injection risk!
 
 | Database | Event Store | Queues | Distributed Lock | Document DB |
 |----------|-------------|--------|------------------|-------------|
-| **PostgreSQL** | `postgresql-event-store` | `postgresql-queue` | `postgresql-distributed-fenced-lock` | `postgresql-document-db` |
+| **PostgreSQL** | `postgresql-event-store`, or the new engine `postgresql-event-log` (preview) | `postgresql-queue` | `postgresql-distributed-fenced-lock` | `postgresql-document-db` |
 | **MongoDB** | ❌ | `springdata-mongo-queue` | `springdata-mongo-distributed-fenced-lock` | Native MongoDB |
 
 ### By Framework
@@ -178,6 +184,7 @@ var tableName = userInput + "_events";  // SQL injection risk!
 |-----------|-------------------|------------------------|
 | **Spring Boot + PostgreSQL (not event-sourced)** | `spring-boot-starter-postgresql` | Jdbi, FencedLock, Queues, Inbox/Outbox, CommandBus |
 | **Spring Boot + PostgreSQL (event-sourced)** | `spring-boot-starter-postgresql-event-store` | Everything above + EventStore, Subscriptions |
+| **Spring Boot + PostgreSQL (event-sourced, trying the new engine)** | `spring-boot-starter-postgresql-event-log` (preview) | The `spring-boot-starter-postgresql` components; with `essentials.event-log.enabled=true` also the new engine (`EventLog`) and its `EventStore` adapter, instead of the classic event store |
 | **Spring Boot + MongoDB** | `spring-boot-starter-mongodb` | MongoTemplate, FencedLock, Queues, Inbox/Outbox |
 | **Plain Java (JDBI)** | Use modules directly | Manual wiring |
 
@@ -431,6 +438,7 @@ public class MongoFencedLockManager implements FencedLockManager {
 |---------|----------------|---------------------|
 | `spring-boot-starter-postgresql` | Jdbi, FencedLock, Queues, Inbox/Outbox, CommandBus | `essentials.` |
 | `spring-boot-starter-postgresql-event-store` | Above + EventStore, Subscriptions | `essentials.eventstore` |
+| `spring-boot-starter-postgresql-event-log` | Preview: the `spring-boot-starter-postgresql` components; with `essentials.event-log.enabled=true` also the new engine (`EventLog`) and its `EventStore` adapter, instead of the classic event store | `essentials.event-log` |
 | `spring-boot-starter-mongodb` | MongoTemplate, FencedLock, Queues, Inbox/Outbox | `essentials.` |
 | `spring-boot-starter-admin-api` | HTTP admin API over the admin SPIs | `essentials.admin-api` |
 
@@ -645,6 +653,7 @@ Package: `dk.trustworks.essentials.components.adminapi.rest`
 - [LLM-foundation-types.md](LLM-foundation-types.md) - Common types
 - [LLM-foundation-test.md](LLM-foundation-test.md) - Test utilities
 - [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md) - Event Store
+- [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md) - New event store engine (preview)
 - [LLM-postgresql-queue.md](LLM-postgresql-queue.md) - PostgreSQL queues
 - [LLM-postgresql-distributed-fenced-lock.md](LLM-postgresql-distributed-fenced-lock.md) - PostgreSQL locks
 - [LLM-postgresql-document-db.md](LLM-postgresql-document-db.md) - Document DB

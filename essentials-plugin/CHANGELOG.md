@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-22 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-components.md` lists the modules of the new event store engine (`postgresql-event-log`,
+  `postgresql-event-log-processor`, `postgresql-event-log-migration`) and `spring-boot-starter-postgresql-event-log`
+  in its module, use-case and starter tables, marked as preview.
+
 ## 0.61.1-21 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` says that a message an `EventLogInboxProcessor` queues also carries its

@@ -946,6 +946,8 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-22** — the components reference lists the new event store engine's three modules and its Spring Boot starter,
+  marked as preview (§2.3, §2.7).
 - **0.61.1-21** — the event-log reference says that a message an `EventLogInboxProcessor` queues also carries its event's
   id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key (§2.5).
 - **0.61.1-20** — the event-log reference says that the event-log migration also refuses while a session has
