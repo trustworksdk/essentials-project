@@ -393,7 +393,8 @@ final class EssentialsAdminApiSpec {
          .summary("List queued messages for a queue (paginated, sortable).")
          .roles(QUEUE_R, ADMIN)
          .pathParam("queueName", new StringSchema(), "The queue name.")
-         .queryParam("sortOrder", sortOrderSchema(), false, "Sort order by queue entry id.")
+         .queryParam("sortOrder", sortOrderSchema(), false,
+                     "Sort order by the time a message was added. Shard-owned queues sort queued messages by queue entry id instead.")
          .pagination()
          .responseArray("ApiQueuedMessage");
 
@@ -402,7 +403,8 @@ final class EssentialsAdminApiSpec {
          .summary("List dead-letter messages for a queue (paginated, sortable).")
          .roles(QUEUE_R, ADMIN)
          .pathParam("queueName", new StringSchema(), "The queue name.")
-         .queryParam("sortOrder", sortOrderSchema(), false, "Sort order by queue entry id.")
+         .queryParam("sortOrder", sortOrderSchema(), false,
+                     "Sort order by the time a message was added. Shard-owned queues ignore it and return the first dead-lettered message first.")
          .pagination()
          .responseArray("ApiQueuedMessage");
 

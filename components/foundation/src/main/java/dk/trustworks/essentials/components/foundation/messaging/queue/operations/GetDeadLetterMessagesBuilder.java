@@ -39,7 +39,7 @@ public final class GetDeadLetterMessagesBuilder {
 
     /**
      *
-     * @param queueingSortOrder the sort order for the {@link QueuedMessage#getId()}
+     * @param queueingSortOrder the order to return the messages in, see {@link DurableQueues.QueueingSortOrder}
      * @return this builder instance
      */
     public GetDeadLetterMessagesBuilder setQueueingSortOrder(DurableQueues.QueueingSortOrder queueingSortOrder) {

@@ -691,8 +691,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     /**
      * {@inheritDoc}
      * <p>
-     * Examines up to {@value #MAX_DEAD_LETTERS_EXAMINED} dead letters in one page: {@code PostgresqlDurableQueues} reads
-     * them in no fixed order, so further pages could repeat or skip some. The queue is read after the generation, in no
+     * Examines up to {@value #MAX_DEAD_LETTERS_EXAMINED} dead letters in one page, those the queue returns first. Pages are
+     * read by position, so further pages could repeat or skip some when dead letters come or go between two reads. The queue is read after the generation, in no
      * unit of work of this engine unless the caller has one: the shard-owned queues read on a connection of their own.
      */
     @Override
@@ -713,7 +713,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                              .limit(MAX_DEAD_LETTERS_EXAMINED)
                              .filter(message -> addresses(message.getPayload(), id, generation))
                              .toList();
-        // on a full tie the later one of the page: the shard-owned queues return dead letters oldest first
+        // on a full tie the later one of the page: the shard-owned queues return dead letters in the order they were dead-lettered
         var latest = ofInstance.stream().reduce((a, b) -> QUEUED_LATER.compare(b, a) >= 0 ? b : a);
         return new WorkflowDeadLetters(ofInstance.size(), latest.map(QueuedMessage::getLastDeliveryError).orElse(null), page.size() > MAX_DEAD_LETTERS_EXAMINED);
     }

@@ -87,8 +87,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   in `FactDetails.ofSignal` only, never in constructor: recorded id must always replay. `unconsumedSignals` returns payloads only; `TransitionLoop.withIds` finds their ids. New `HistoryView` field = bump
   `WorkflowSnapshots.FORMAT`. Tests `TransitionLoopTest`, `StepWorkflowTest`, `ContinueAsNewIT`.
 - Dead letters per instance (G155): `DurableWorkflows.deadLetters(type, id)` reads one page (`MAX_DEAD_LETTERS_EXAMINED`)
-  of `wf:<name>`'s dead letters, matches current generation; never page further (`PostgresqlDurableQueues` returns them
-  unordered). `getInstance` returns null `deadLetters` when read fails; `getInstances` does not show them. New queue message type: add to
+  of `wf:<name>`'s dead letters, matches current generation; never page further (pages are read by
+  position, so dead letters that come or go between two reads shift them). `getInstance` returns null `deadLetters` when read fails; `getInstances` does not show them. New queue message type: add to
   `EventLogDurableWorkflows.addresses`. Tests `EventLogDurableWorkflowsTest`, `DurableWorkflowsApiTest`, `WorkflowLimits*IT`.
 - A rollback-only attempt holds a second pooled connection while it runs (its own unit of work on a virtual thread):
   size test pools for two connections per parallel consumer.

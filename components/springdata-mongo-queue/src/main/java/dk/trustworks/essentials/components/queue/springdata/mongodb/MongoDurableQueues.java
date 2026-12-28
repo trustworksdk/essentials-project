@@ -1442,8 +1442,14 @@ public final class MongoDurableQueues implements DurableQueues {
             default:
                 throw new IllegalArgumentException("Unsupported IncludeMessages value: " + includeMessages);
         }
+        var sortDirection = switch (queueingSortOrder) {
+            case ASC -> Sort.Direction.ASC;
+            case DESC -> Sort.Direction.DESC;
+        };
 
+        // Messages can share their addedTimestamp: the id makes the order total, so that pages neither repeat nor skip a message
         return mongoTemplate.find(query(criteria.get())
+                                          .with(Sort.by(sortDirection, "addedTimestamp", "id"))
                                           .limit((int) pageSize)
                                           .skip(startIndex),
                                   DurableQueuedMessage.class,

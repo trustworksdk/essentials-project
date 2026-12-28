@@ -44,7 +44,7 @@ public final class GetDeadLetterMessages {
      * Query Dead Letter Messages (i.e. not normal Queued Messages) for the given Queue
      *
      * @param queueName         the name of the Queue where we will query for Dead letter messages
-     * @param queueingSortOrder the sort order for the {@link QueuedMessage#getId()}
+     * @param queueingSortOrder the order to return the messages in, see {@link DurableQueues.QueueingSortOrder}
      * @param startIndex        the index of the first message to include in the result (used for pagination)
      * @param pageSize          how many messages to include in the result (used for pagination)
      */
@@ -65,7 +65,7 @@ public final class GetDeadLetterMessages {
 
     /**
      *
-     * @return the sort order for the {@link QueuedMessage#getId()}
+     * @return the order to return the messages in, see {@link DurableQueues.QueueingSortOrder}
      */
     public DurableQueues.QueueingSortOrder getQueueingSortOrder() {
         return queueingSortOrder;
@@ -73,7 +73,7 @@ public final class GetDeadLetterMessages {
 
     /**
      *
-     * @param queueingSortOrder the sort order for the {@link QueuedMessage#getId()}
+     * @param queueingSortOrder the order to return the messages in, see {@link DurableQueues.QueueingSortOrder}
      */
     public void setQueueingSortOrder(DurableQueues.QueueingSortOrder queueingSortOrder) {
         this.queueingSortOrder = requireNonNull(queueingSortOrder, "No queueingSortOrder provided");;

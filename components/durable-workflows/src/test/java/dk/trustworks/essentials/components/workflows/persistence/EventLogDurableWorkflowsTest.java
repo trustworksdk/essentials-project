@@ -81,14 +81,14 @@ class EventLogDurableWorkflowsTest {
         var before = deadLetter(new Resume(STUCK, 1), 4, ADDED, "before the retry");
         var after  = deadLetter(new Resume(STUCK, 1), 4, ADDED.plusSeconds(60), "after the retry");
 
-        // PostgresqlDurableQueues returns dead letters in no fixed order
+        // the message queued later wins, whatever its place in the page
         assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 1, List.of(before, after)).lastError()).isEqualTo("after the retry");
         assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 1, List.of(after, before)).lastError()).isEqualTo("after the retry");
     }
 
     @Test
     void of_dead_letters_at_the_same_history_position_without_added_timestamps_the_last_returned_gives_the_last_error() {
-        // the shard-owned queues return dead letters oldest first
+        // the shard-owned queues return dead letters in the order they were dead-lettered
         var page = List.of(deadLetter(new Resume(STUCK, 1), 4, null, "before the retry"),
                            deadLetter(new Resume(STUCK, 1), 4, null, "after the retry"),
                            deadLetter(new Resume(STUCK, 1), 3, null, "an earlier position"));

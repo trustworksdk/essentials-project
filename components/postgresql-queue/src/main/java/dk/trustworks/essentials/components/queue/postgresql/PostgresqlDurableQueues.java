@@ -1991,14 +1991,21 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                     throw new IllegalArgumentException("Unsupported IncludeMessages value: " + includeMessages);
             }
         };
+        // Messages queued in one call share their added_ts: the id makes the order total, so that pages neither repeat nor skip a message
+        var orderBySql = switch (queueingSortOrder) {
+            case ASC -> " ORDER BY added_ts ASC, id ASC\n";
+            case DESC -> " ORDER BY added_ts DESC, id DESC\n";
+        };
 
         return unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createQuery(bind("SELECT * FROM {:tableName} \n" +
                                                                                                                                  " WHERE queue_name = :queueName\n" +
                                                                                                                                  "{:includeMessages}" +
+                                                                                                                                 "{:orderBy}" +
                                                                                                                                  " LIMIT :pageSize \n" +
                                                                                                                                  " OFFSET :offset",
                                                                                                                          arg("tableName", sharedQueueTableName),
-                                                                                                                         arg("includeMessages", resolveIncludeMessagesSql.get())))
+                                                                                                                         arg("includeMessages", resolveIncludeMessagesSql.get()),
+                                                                                                                         arg("orderBy", orderBySql)))
                                                                                               .bind("queueName", requireNonNull(queueName, "No QueueName provided"))
                                                                                               .bind("offset", startIndex)
                                                                                               .bind("pageSize", pageSize)

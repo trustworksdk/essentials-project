@@ -1049,7 +1049,8 @@ paths:
           type: string
       - name: sortOrder
         in: query
-        description: Sort order by queue entry id.
+        description: Sort order by the time a message was added. Shard-owned queues
+          sort queued messages by queue entry id instead.
         required: false
         schema:
           type: string
@@ -1170,7 +1171,8 @@ paths:
           type: string
       - name: sortOrder
         in: query
-        description: Sort order by queue entry id.
+        description: Sort order by the time a message was added. Shard-owned queues
+          ignore it and return the first dead-lettered message first.
         required: false
         schema:
           type: string
