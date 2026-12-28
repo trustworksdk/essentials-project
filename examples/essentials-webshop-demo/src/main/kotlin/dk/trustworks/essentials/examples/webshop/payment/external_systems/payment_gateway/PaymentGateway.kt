@@ -168,15 +168,15 @@ class InMemoryPaymentGateway(
         Thread.sleep(properties.captureRequestLatency.toMillis())
 
         val key = idempotencyKey.toString()
-        val existing = charges[key]
-        if (existing != null && existing !is CaptureState.NeverReceived) {
+        // One atomic step, so that of several concurrent requests under the same key exactly one creates the charge.
+        val existing = charges.putIfAbsent(key, CaptureState.Pending)
+        if (existing != null) {
             // The contract that makes a retry after a timeout safe: the same key asks about the same charge.
             // Note what this does *not* do - it does not take the money a second time, and it does not answer
             // "already captured" as an error. It answers for the charge it has.
             logger.info("Capture for order '{}' already known under key '{}' - not charging again", orderId, key)
             return CaptureAccepted(referenceFor(key))
         }
-        charges[key] = CaptureState.Pending
         logger.info("Capture of {} accepted for order '{}' under key '{}' - outcome to follow", amount, orderId, key)
         scheduleOutcome(key, orderId, amount)
         return CaptureAccepted(referenceFor(key))
