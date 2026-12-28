@@ -100,6 +100,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * version (G153); absent until the first wait
      */
     public static final String VERSION_MISSING_WAITS_METADATA_KEY = "versionMissingWaits";
+    /** Metadata key of the activity type a {@link RunActivity} found no free permit for (G35); absent until its first such wait */
+    public static final String PERMIT_ACTIVITY_TYPE_METADATA_KEY  = "permitActivityType";
+    /** Metadata key of how many times a {@link RunActivity} has been queued again for want of a permit (G35); absent until the first */
+    public static final String PERMIT_WAITS_METADATA_KEY          = "permitWaits";
 
     /** The most dead letters of a workflow type's queue {@link #deadLetters} examines */
     static final int MAX_DEAD_LETTERS_EXAMINED = 500;
@@ -946,7 +950,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         inUnitOfWork(() -> {
             try {
                 switch (payload) {
-                    case RunActivity run -> runActivity(name, run, order);
+                    case RunActivity run -> runActivity(name, run, order, message);
                     case FireTimer fire -> fireTimer(name, fire, order);
                     case ActivityDeadline deadline -> activityDeadline(name, deadline, order);
                     case Resume resume -> resume(name, resume);
@@ -996,7 +1000,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     private void waitForVersion(WorkflowName name, QueuedMessage message, VersionMissingException e) {
         var original = message.getMessage();
         var metaData = original.getMetaData() == null ? new MessageMetaData() : new MessageMetaData(original.getMetaData());
-        var waits = waits(metaData);
+        var waits = waits(metaData, VERSION_MISSING_WAITS_METADATA_KEY);
         var delay = redeliveryPolicy.calculateNextRedeliveryDelay(waits);
         metaData.put(VERSION_MISSING_WAITS_METADATA_KEY, String.valueOf(waits + 1));
         if (waits == 0) {
@@ -1007,8 +1011,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         durableQueues.queueMessage(queueName(name), Message.of(original.getPayload(), metaData), delay);
     }
 
-    private static int waits(MessageMetaData metaData) {
-        var waits = metaData.get(VERSION_MISSING_WAITS_METADATA_KEY);
+    static int waits(Map<String, String> metaData, String key) {
+        var waits = metaData.get(key);
         if (waits == null) {
             return 0;
         }
@@ -1050,13 +1054,19 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * A transactional activity runs inside this transition; an external or asynchronous one is claimed (G35), and the
      * claim hands the attempt to the executor once it has committed. {@link ClaimCallback} gives a registered claim's
      * permits back on a rollback; a transition that fails after its body made the claim never registers it, so its
-     * permits are given back here.
+     * permits are given back here. A message still waiting for a permit is queued again before any of that, except when
+     * {@link PermitWait#needsTransition()} is true.
      */
-    private void runActivity(WorkflowName name, RunActivity queued, long order) {
+    private void runActivity(WorkflowName name, RunActivity queued, long order, QueuedMessage message) {
+        var wait = PermitWait.of(message.getMessage().getMetaData());
+        if (wait.isPresent() && !wait.get().needsTransition() && !hasFreePermit(wait.get().activityType())) {
+            waitForPermit(name, message, wait.get().next());
+            return;
+        }
         // The claim is not registered inside the transition's body: the rollback to the savepoint would drop it again
         var claimed = new AtomicReference<Claim>();
         try {
-            claimOrRun(name, queued, order, claimed);
+            claimOrRun(name, queued, order, wait.map(PermitWait::waits).orElse(0), claimed);
         } catch (RuntimeException | Error e) {
             var claim = claimed.get();
             if (claim != null) {
@@ -1067,9 +1077,30 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
+     * Only a hint, as nothing is taken: the claim takes the permit. True for an activity type that needs none here
+     * (transactional, or not registered), which the transition handles.
+     */
+    private boolean hasFreePermit(String activityType) {
+        var needsPermit = registry.activity(activityType).filter(a -> !a.annotation().transactional()).isPresent();
+        return !needsPermit || executor.hasFreePermit(activityType);
+    }
+
+    /**
+     * Queues a copy of a {@link RunActivity} that still finds no free permit: same payload and metadata (the history
+     * order included), with the wait counted. Nothing is locked or loaded.
+     */
+    private void waitForPermit(WorkflowName name, QueuedMessage message, PermitWait wait) {
+        var original = message.getMessage();
+        var delay = wait.delay(backpressureDelay);
+        log.debug("Still no permit for {} of {} (activity type '{}', wait {}); queued again in {}", original.getPayload(), name, wait.activityType(), wait.waits(), delay);
+        durableQueues.queueMessage(queueName(name), Message.of(original.getPayload(), new MessageMetaData(wait.addedTo(original.getMetaData()))), delay);
+    }
+
+    /**
+     * @param permitWaits how many times the message has already waited for a permit
      * @param claimed set to the claim as soon as the transition's body has made it; left empty when it makes none
      */
-    private void claimOrRun(WorkflowName name, RunActivity queued, long order, AtomicReference<Claim> claimed) {
+    private void claimOrRun(WorkflowName name, RunActivity queued, long order, int permitWaits, AtomicReference<Claim> claimed) {
         var claim = transition(name, queued.workflowId(), false, Optional.of(queued.generation()), tx -> {
             if (tx.ignored) {
                 return null;
@@ -1095,7 +1126,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                                                                                 "' needs activity type '" + scheduled.activityType() +
                                                                                 "', which is not registered in this deployment"));
             if (!activity.annotation().transactional()) {
-                claimed.set(claim(name, run, tx, scheduled, activity));
+                claimed.set(claim(name, run, tx, scheduled, activity, permitWaits));
                 return claimed.get();
             }
             if (activity.annotation().rollbackOnly()) {
@@ -1183,17 +1214,20 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     /**
-     * The claim (G35): take the executor's permits (none free: the same message is queued again after the
-     * backpressure delay and nothing is recorded), record {@code ActivityStarted}, write the lease row and queue the
+     * The claim (G35): take the executor's permits (none free: the same message is queued again with its
+     * {@link PermitWait} and nothing is recorded), record {@code ActivityStarted}, write the lease row and queue the
      * attempt's {@link ActivityDeadline}. The attempt runs only after the claim commits.
      *
      * @return the claim, or null when there were no permits
      */
-    private Claim claim(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity) {
+    private Claim claim(WorkflowName name, RunActivity run, Tx tx, ActivityScheduled scheduled, RegisteredActivity activity, int permitWaits) {
         var permit = executor.tryAcquire(activity.activityType(), activity.annotation().maxConcurrent());
         if (permit.isEmpty()) {
-            log.debug("No permit for {} of {} (activity type '{}'); queued again in {}", run, name, activity.activityType(), backpressureDelay);
-            enqueue(name, run.workflowId(), tx.history.size(), run, backpressureDelay);
+            var wait = new PermitWait(activity.activityType(), permitWaits + 1);
+            var delay = wait.delay(backpressureDelay);
+            log.debug("No permit for {} of {} (activity type '{}', wait {}); queued again in {}", run, name, wait.activityType(), wait.waits(), delay);
+            var message = message(run.workflowId(), tx.history.size(), run);
+            durableQueues.queueMessage(queueName(name), Message.of(run, new MessageMetaData(wait.addedTo(message.getMetaData()))), delay);
             return null;
         }
         try {
@@ -2259,7 +2293,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         /**
          * @param maxConcurrentActivities the most external and asynchronous attempts this application instance runs at
          *                                once, over every activity type; 256 by default. A claim finding no permit
-         *                                queues its {@code RunActivity} again after the backpressure delay
+         *                                queues its {@code RunActivity} again, see
+         *                                {@link #setBackpressureDelay(Duration)}
          */
         public Builder setMaxConcurrentActivities(int maxConcurrentActivities) {
             if (maxConcurrentActivities < 1) {
@@ -2271,7 +2306,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
         /**
          * @param backpressureDelay how long a {@code RunActivity} that found no free permit waits before it is
-         *                          delivered again; 500 ms by default
+         *                          delivered again; 500 ms by default. Doubled for the second wait and again for the
+         *                          third, so a later wait lasts 4 times this delay
          */
         public Builder setBackpressureDelay(Duration backpressureDelay) {
             this.backpressureDelay = backpressureDelay;

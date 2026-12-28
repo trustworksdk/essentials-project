@@ -75,7 +75,8 @@ public class EssentialsDurableWorkflowsProperties {
     private int maxConcurrentActivities = 256;
 
     /**
-     * How long a claim that found no free activity permit waits before its message is queued again.
+     * How long a claim that found no free activity permit waits before its message is delivered again. The delay is
+     * doubled for the message's second wait and again for its third, so a later wait lasts 4 times this value.
      */
     private Duration backpressureDelay = Duration.ofMillis(500);
 

@@ -109,6 +109,14 @@ final class ActivityExecutor {
     }
 
     /**
+     * @return whether {@link #tryAcquire} would have found a permit just now; takes none, so another claim may take it first
+     */
+    boolean hasFreePermit(String activityType) {
+        var ofType = perType.get(activityType);
+        return global.availablePermits() > 0 && (ofType == null || ofType.availablePermits() > 0);
+    }
+
+    /**
      * Runs {@code attempt} on a virtual thread and gives the permit back when it returns. When the executor is not
      * running, the permit is given back at once and nothing runs.
      *

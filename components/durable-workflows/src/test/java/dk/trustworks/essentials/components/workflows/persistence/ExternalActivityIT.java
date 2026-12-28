@@ -714,6 +714,51 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         assertThat(deadLetters(NAME)).isZero();
     }
 
+    /** F-457: every delivery of a waiting message locked the head row and loaded the history */
+    @Test
+    void messages_waiting_for_a_permit_run_no_transition_but_every_tenth_time_and_all_complete() throws Exception {
+        var testThread = Thread.currentThread();
+        var transitions = new AtomicInteger();
+        var workflows = startWorkflows(ExternalFlow.registry(), b -> b.setMaxConcurrentActivities(1).setBackpressureDelay(Duration.ofMillis(10)));
+        workflows.seams(reached -> {
+            if (reached == TransitionSeams.Point.HEAD_LOCKED && !Thread.currentThread().equals(testThread) && !onActivityThread()) {
+                transitions.incrementAndGet();
+            }
+        });
+        var running = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var ids = new ArrayList<WorkflowId>();
+        try {
+            ids.add(start(new Input(newKey("holds-the-permit"), false, 60_000, 60_000, 1), (request, ctx) -> {
+                running.countDown();
+                awaitLatch(release);
+                return "done";
+            }));
+            awaitLatch(running);
+            for (int i = 0; i < 4; i++) {
+                ids.add(start(new Input(newKey("waits-" + i), false, 60_000, 60_000, 1), (request, ctx) -> "done"));
+            }
+            await().atMost(WAIT).until(() -> permitWaits().size() == 4 && permitWaits().stream().allMatch(waits -> waits > PermitWait.WAITS_PER_TRANSITION));
+
+            var ran = transitions.get();
+            var waits = permitWaits();
+            assertThat(ran).as("the holder's claim, and per waiting message its first delivery and its 10th wait").isGreaterThanOrEqualTo(1 + 4 * 2);
+            assertThat(ran).as("transitions of messages that waited %s times", waits)
+                           .isLessThanOrEqualTo(1 + waits.stream().mapToInt(w -> 1 + w / PermitWait.WAITS_PER_TRANSITION).sum());
+        } finally {
+            release.countDown();
+        }
+        ids.forEach(id -> awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED));
+        assertThat(deadLetters(NAME)).isZero();
+    }
+
+    private List<Integer> permitWaits() {
+        return queuedMessages().stream()
+                               .filter(m -> m.getPayload() instanceof RunActivity)
+                               .map(m -> EventLogDurableWorkflows.waits(m.getMetaData(), EventLogDurableWorkflows.PERMIT_WAITS_METADATA_KEY))
+                               .toList();
+    }
+
     @Test
     void a_claim_whose_transition_fails_after_its_body_gives_the_permit_back() {
         var testThread = Thread.currentThread();

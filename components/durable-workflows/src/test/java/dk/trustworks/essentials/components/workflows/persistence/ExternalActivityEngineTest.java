@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import dk.trustworks.essentials.components.foundation.messaging.queue.MessageMetaData;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
@@ -187,6 +188,38 @@ class ExternalActivityEngineTest {
         await(() -> executor.availablePermits() == 3);
         executor.stop(Duration.ZERO);
         assertThat(executor.isRunning()).isFalse();
+    }
+
+    @Test
+    void asking_for_a_free_permit_takes_none_and_sees_both_bounds() {
+        var executor = new ActivityExecutor(2);
+        assertThat(executor.hasFreePermit("A")).as("before the type's first attempt").isTrue();
+        var a = executor.tryAcquire("A", 1).orElseThrow();
+        assertThat(executor.hasFreePermit("A")).as("per type").isFalse();
+        assertThat(executor.hasFreePermit("B")).isTrue();
+        assertThat(executor.availablePermits()).as("nothing was taken").isEqualTo(1);
+        executor.tryAcquire("B", 5).orElseThrow();
+        assertThat(executor.hasFreePermit("B")).as("global").isFalse();
+        a.release();
+        assertThat(executor.hasFreePermit("A")).isTrue();
+    }
+
+    @Test
+    void a_wait_for_a_permit_travels_in_the_metadata_grows_to_a_cap_and_runs_a_transition_every_tenth_time() {
+        assertThat(PermitWait.of(null)).isEmpty();
+        assertThat(PermitWait.of(new MessageMetaData())).as("not waited yet").isEmpty();
+
+        var queued = MessageMetaData.of(EventLogDurableWorkflows.HISTORY_ORDER_METADATA_KEY, "7");
+        var waiting = new PermitWait("Payments.Charge", 1).next().addedTo(queued);
+        assertThat(PermitWait.of(waiting)).contains(new PermitWait("Payments.Charge", 2));
+        assertThat(waiting.get(EventLogDurableWorkflows.HISTORY_ORDER_METADATA_KEY)).as("the other metadata is kept").isEqualTo("7");
+        assertThat(PermitWait.of(queued)).as("the original is left as it is").isEmpty();
+
+        var delay = Duration.ofMillis(500);
+        assertThat(List.of(1, 2, 3, 4, 1000)).extracting(waits -> new PermitWait("A", waits).delay(delay).toMillis())
+                                            .containsExactly(500L, 1000L, 2000L, 2000L, 2000L);
+        assertThat(java.util.stream.IntStream.rangeClosed(1, 30).filter(waits -> new PermitWait("A", waits).needsTransition()))
+                .as("a stale activity type cannot keep a message waiting for good").containsExactly(10, 20, 30);
     }
 
     @Test

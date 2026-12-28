@@ -80,6 +80,10 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `EventLogDurableWorkflows.waitForVersion` acknowledges it and queues an identical copy delayed by the redelivery
   policy's capped schedule (metadata `versionMissingWaits`), so it never dead-letters (G153, test
   `WorkflowUpgradeIT.a_message_of_a_missing_version_waits_beyond_the_redelivery_cap_and_never_dead_letters`).
+- A `RunActivity` that found no free permit carries `persistence.PermitWait` in its metadata (`permitActivityType`,
+  `permitWaits`): its next deliveries are queued again before any transition while no permit of that type is free, except
+  every 10th, which runs the transition because the type may be stale after an upgrade (G35). The early check never takes
+  a permit; only `claim` does. Tests `ExternalActivityEngineTest`, `ExternalActivityIT` (`messages_waiting_for_a_permit_...`).
 - Signal id (G156, optional): stored on `HistoryEvent.SignalReceived`, never on `Fact.SignalReceived` (definitions match its
   one component). Travels beside the fact in `engine.FactDetails`, as business key does; code that replays or copies a
   `FactEvent` must keep it (`FactDetails.of(event)`, which also skips the duplicate check: a carried signal's id is in
