@@ -16,6 +16,9 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import ch.qos.logback.classic.*;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.annotation.JsonValue;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.workflows.*;
@@ -24,6 +27,7 @@ import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.shared.security.*;
 import org.junit.jupiter.api.*;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 import dk.trustworks.essentials.components.workflows.shadow.*;
@@ -663,6 +667,32 @@ class DurableWorkflowsApiTest {
 
         assertThat(detail.deadLetters()).isNull();
         assertThat(detail.timeline()).hasSize(4);
+    }
+
+    @Test
+    void a_failed_dead_letter_read_warns_with_the_exception_type_only_and_leaves_its_message_and_stack_trace_to_the_debug_log() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        deadLetters = null;
+        var logged = new ListAppender<ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger(DefaultDurableWorkflowsApi.class);
+        var level = logger.getLevel();
+        logged.start();
+        logger.addAppender(logged);
+        logger.setLevel(Level.DEBUG);
+        try {
+            api.getInstance("p", NAME, KNOWN, null, 100);
+        } finally {
+            logger.setLevel(level);
+            logger.detachAppender(logged);
+        }
+
+        assertThat(logged.list).filteredOn(e -> e.getLevel() == Level.WARN).singleElement().satisfies(warning -> {
+            assertThat(warning.getThrowableProxy()).isNull();
+            assertThat(warning.getFormattedMessage()).contains(NAME + "/" + KNOWN, "java.lang.IllegalStateException")
+                                                     .doesNotContain("a stored payload does not deserialize");
+        });
+        assertThat(logged.list).filteredOn(e -> e.getLevel() == Level.DEBUG).singleElement()
+                               .satisfies(debug -> assertThat(debug.getThrowableProxy().getMessage()).isEqualTo("a stored payload does not deserialize"));
     }
 
     @Test

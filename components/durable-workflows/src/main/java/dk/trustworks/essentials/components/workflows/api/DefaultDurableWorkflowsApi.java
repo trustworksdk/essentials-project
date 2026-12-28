@@ -126,7 +126,10 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
         try {
             return ApiWorkflowDeadLetters.from(workflows.deadLetters(type, id), payloads);
         } catch (RuntimeException e) {
-            log.warn("Reading the dead letters of workflow {}/{} failed; the instance is returned without them", type, id, e);
+            // The condition can last, so every read of an instance of the type would repeat the stack trace, and the message may hold payload values (G124)
+            log.warn("Reading the dead letters of workflow {}/{} failed with {}; the instance is returned without them. The message and stack trace are logged at DEBUG",
+                     type, id, e.getClass().getName());
+            log.debug("Reading the dead letters of workflow {}/{} failed", type, id, e);
             return null;
         }
     }

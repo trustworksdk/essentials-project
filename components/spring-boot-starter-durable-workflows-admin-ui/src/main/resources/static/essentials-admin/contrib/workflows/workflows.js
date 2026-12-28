@@ -323,7 +323,7 @@
     function deadLetterBanner(i, dead) {
         const banner = (kind, title, body) => `<div class="banner banner-${kind}"><span aria-hidden="true">▲</span><div><strong>${title}</strong><br>${body}</div></div>`;
         if (!dead) {
-            return banner('warning', 'Dead letters unknown', `The dead letters of queue <span class="mono">wf:${esc(i.type)}</span> could not be read; the server log says why.`);
+            return banner('warning', 'Dead letters unknown', `The dead letters of queue <span class="mono">wf:${esc(i.type)}</span> could not be read; the server log names the exception, and its message and stack trace at DEBUG.`);
         }
         const more = `Queue <span class="mono">wf:${esc(i.type)}</span> holds more dead letters than were examined, so there may be more of this instance.`;
         if (!dead.count) {
