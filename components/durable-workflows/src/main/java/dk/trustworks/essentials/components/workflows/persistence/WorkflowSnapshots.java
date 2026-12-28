@@ -25,6 +25,7 @@ import org.jdbi.v3.core.Handle;
 import org.slf4j.*;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static dk.trustworks.essentials.shared.FailFast.*;
 
@@ -102,8 +103,9 @@ public final class WorkflowSnapshots {
     }
 
     /**
-     * @return the snapshot, each call of its {@link HistorySnapshot#state()} reading a new copy of the state; empty
-     * when {@code format} is not {@link #FORMAT} or the JSON does not read back (logged as a warning)
+     * @return the snapshot, each call of its {@link HistorySnapshot#state()} supplier returning its own copy of the state
+     * (the first call the one parsed here, every later call one it parses itself); empty when {@code format} is not
+     * {@link #FORMAT} or the JSON does not read back (logged as a warning)
      */
     public static Optional<HistorySnapshot> decode(int format, int size, String viewJson, String stateJson) {
         if (format != FORMAT) {
@@ -115,8 +117,12 @@ public final class WorkflowSnapshots {
                 return Optional.empty();
             }
             requireNonNull(stateJson, "No state provided");
-            readState(stateJson);
-            return Optional.of(new HistorySnapshot(size, document.type(), document.view(), document.upgrades(), () -> readState(stateJson)));
+            // read here so a state that does not read back is refused; the first call takes this copy, later calls parse their own
+            var validated = new AtomicReference<>(readState(stateJson));
+            return Optional.of(new HistorySnapshot(size, document.type(), document.view(), document.upgrades(), () -> {
+                var state = validated.getAndSet(null);
+                return state != null ? state : readState(stateJson);
+            }));
         } catch (RuntimeException e) {
             log.warn("Ignoring a history snapshot at size {} that cannot be read; the full history is folded instead: {}", size, e.toString());
             return Optional.empty();

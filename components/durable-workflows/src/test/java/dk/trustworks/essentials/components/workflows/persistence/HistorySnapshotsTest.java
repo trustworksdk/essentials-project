@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -116,6 +117,44 @@ class HistorySnapshotsTest {
         var journal = (StepJournal) snapshot.state().get();
         assertThat(journal.memento()).isEqualTo(((StepJournal) loop.state(new LongFlow(), ID).orElseThrow()).memento());
         assertThat(snapshot.state().get()).as("a new copy per call").isNotSameAs(journal);
+    }
+
+    /** A state that counts how often it is created, and so how often its JSON is parsed */
+    public record CountedState(int value) {
+        static final AtomicInteger CREATED = new AtomicInteger();
+
+        public CountedState {
+            CREATED.incrementAndGet();
+        }
+    }
+
+    @Test
+    void the_first_read_of_a_snapshots_state_does_not_parse_it_again() {
+        var view = HistoryView.of(runTo(1, 8).store().load(WorkflowName.of("LongFlow"), ID));
+        var encoded = WorkflowSnapshots.encode(new LongFlow(), view, new CountedState(7), List.of()).orElseThrow();
+        var before = CountedState.CREATED.get();
+
+        var snapshot = WorkflowSnapshots.decode(encoded).orElseThrow();
+        var first = snapshot.state().get();
+        assertThat(CountedState.CREATED.get() - before).as("parsed by decode only").isEqualTo(1);
+
+        var second = snapshot.state().get();
+        assertThat(CountedState.CREATED.get() - before).as("a later read parses a new copy").isEqualTo(2);
+        assertThat(second).isEqualTo(first).isNotSameAs(first);
+    }
+
+    @Test
+    void changing_the_state_one_read_returned_does_not_change_the_state_of_the_next() {
+        var snapshot = snapshotOf(runTo(3, 8));
+        var first = (StepJournal) snapshot.state().get();
+        var untouched = first.memento();
+
+        new LongFlow().evolve(first, new Fact.ActivityCompleted(StepId.of("s3"), 6), START.plusSeconds(60));
+
+        assertThat(first.memento()).as("evolve changes the journal in place").isNotEqualTo(untouched);
+        var second = (StepJournal) snapshot.state().get();
+        assertThat(second.memento()).isEqualTo(untouched);
+        assertThat(snapshot.state().get()).isNotSameAs(second);
     }
 
     @Test
