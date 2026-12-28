@@ -92,6 +92,33 @@ class TransitionLimitsTest {
         assertThat(TransitionLoop.inMemory().start(definition, ID, "x".repeat(300_000), T0).recorded()).hasSize(1001);
     }
 
+    @Test
+    void a_failure_within_the_limits_is_recorded_unchanged() {
+        var atTheLimits = new Failure("t".repeat(TransitionLimits.MAX_FAILURE_TYPE_LENGTH), "m".repeat(TransitionLimits.MAX_FAILURE_MESSAGE_LENGTH), false);
+        assertThat(TransitionLimits.bounded(atTheLimits)).isSameAs(atTheLimits);
+        var empty = new Failure(null, null, true);
+        assertThat(TransitionLimits.bounded(empty)).isSameAs(empty);
+    }
+
+    @Test
+    void an_oversized_failure_is_cut_with_a_marker_and_cutting_it_again_changes_nothing() {
+        var cut = TransitionLimits.bounded(new Failure("t".repeat(600), "m".repeat(5000), true));
+        assertThat(cut.message()).hasSize(TransitionLimits.MAX_FAILURE_MESSAGE_LENGTH).startsWith("mmm").endsWith("m [cut from 5000 characters]");
+        assertThat(cut.exceptionType()).hasSize(TransitionLimits.MAX_FAILURE_TYPE_LENGTH).startsWith("ttt").endsWith("t [cut from 600 characters]");
+        assertThat(cut.timedOut()).isTrue();
+        assertThat(TransitionLimits.bounded(cut)).isSameAs(cut);
+    }
+
+    @Test
+    void a_cut_never_leaves_half_a_surrogate_pair() {
+        var emoji = "\uD83D\uDE00".repeat(4000);
+        for (var message : List.of(emoji, "x" + emoji)) {
+            var cut = TransitionLimits.bounded(new Failure(null, message, false)).message();
+            assertThat(cut.length()).isLessThanOrEqualTo(TransitionLimits.MAX_FAILURE_MESSAGE_LENGTH);
+            assertThat(cut.codePoints()).noneMatch(c -> c >= Character.MIN_SURROGATE && c <= Character.MAX_SURROGATE);
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------ CANCELLING
 
     @Test

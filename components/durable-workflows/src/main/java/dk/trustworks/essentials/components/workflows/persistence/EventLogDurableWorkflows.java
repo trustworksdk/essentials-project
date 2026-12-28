@@ -751,7 +751,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     /**
      * Records the failure of the asynchronous activity attempt {@code token} names (G41, G105), fenced like
      * {@link #completeActivity}. It follows the step's retry schedule; a failure whose exception type is one of the
-     * schedule's non-retryable types (or a loadable subclass of one) fails the step at once.
+     * schedule's non-retryable types (or a loadable subclass of one) fails the step at once. A message above
+     * {@value TransitionLimits#MAX_FAILURE_MESSAGE_LENGTH} characters, or an exception type above
+     * {@value TransitionLimits#MAX_FAILURE_TYPE_LENGTH}, is not refused but recorded cut to at most that length (G49).
      *
      * @throws IllegalStateException    when the instance does not exist, or the step's activity is not an
      *                                  {@code AsyncActivity} (G44)
@@ -763,9 +765,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         requireNonNull(failure, "No failure provided");
         tokenSigner.verify(token);
         var step = token.stepId();
-        settleFromOutside(token, view -> new Outcome(new Fact.ActivityFailed(step, failure),
-                                                     view.scheduled(step).map(s -> ActivityAttempts.isNonRetryable(s.options().retry(), failure))
-                                                         .orElse(false), true));
+        settleFromOutside(token, view -> Outcome.failed(step, failure,
+                                                        view.scheduled(step).map(s -> ActivityAttempts.isNonRetryable(s.options().retry(), failure))
+                                                            .orElse(false), true));
     }
 
     private void settleFromOutside(ActivityToken token, Function<HistoryView, Outcome> outcome) {
@@ -1258,7 +1260,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var retry = claim.scheduled().options().retry();
         var outcome = failure == null
                       ? new Outcome(new Fact.ActivityCompleted(key.step(), result), false, false)
-                      : new Outcome(new Fact.ActivityFailed(key.step(), Failure.of(failure)), ActivityAttempts.isNonRetryable(retry, failure), false);
+                      : Outcome.failed(key.step(), Failure.of(failure), ActivityAttempts.isNonRetryable(retry, failure), false);
         if (failure != null) {
             log.debug("Step '{}' of {}/{} failed at attempt {}: {}", key.step(), key.type(), key.workflowId(), claim.attempt(), failure.toString());
             if (failure instanceof dk.trustworks.essentials.components.workflows.activity.ActivityLeaseLostException) {
@@ -1350,10 +1352,12 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * A failed attempt, shared by every kind of activity: the last attempt, or a non-retryable failure, fails the step
      * ({@code ActivityFailed}, decided by the definition); otherwise {@code ActivityAttemptFailed} and the next attempt
      * queued with the backoff as delivery delay. For a claimed attempt ({@code lease} given) the lease row is fenced,
-     * so the attempt's next heartbeat fails, and keeps {@code pendingCheckpoint}.
+     * so the attempt's next heartbeat fails, and keeps {@code pendingCheckpoint}. The failure is cut (G49) before the
+     * definition decides on it, so a replay of the history decides on the same text.
      */
     private void recordAttemptFailure(WorkflowName name, WorkflowId id, Tx tx, WorkflowDefinition<?, ?> definition, ActivityScheduled scheduled, int attempt,
-                                      Failure failure, boolean nonRetryable, ActivityLeases.Key lease, String pendingCheckpoint, boolean timedOut) {
+                                      Failure reported, boolean nonRetryable, ActivityLeases.Key lease, String pendingCheckpoint, boolean timedOut) {
+        var failure = TransitionLimits.bounded(reported);
         var retry = scheduled.options().retry();
         if (nonRetryable || attempt >= retry.maxAttempts()) {
             // the lease row goes with the closed step, in transition()
@@ -2026,6 +2030,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * @param fromOutside given through {@code completeActivity} or {@code failActivity}, not by the engine's own executor
      */
     private record Outcome(Fact fact, boolean nonRetryable, boolean fromOutside) {
+        /** A failed attempt, its failure cut to the size the history records (G49), also when it is recorded as ignored */
+        static Outcome failed(StepId step, Failure failure, boolean nonRetryable, boolean fromOutside) {
+            return new Outcome(new Fact.ActivityFailed(step, TransitionLimits.bounded(failure)), nonRetryable, fromOutside);
+        }
     }
 
     /** A transition's counts, recorded by {@link MetersCallback} after the commit */

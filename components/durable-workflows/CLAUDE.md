@@ -13,7 +13,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   (claim, lease rows in `wf_activity_leases`, heartbeats, `ActivityDeadline`, `completeActivity`/`failActivity` with an `ActivityToken`, G33-G45, G105),
   timers, start/signal/cancel/terminate/status; compensation and cancel with compensation (status `CANCELLING`, G46-G47,
   G51-G52), the limits `maxScheduledPerTransition`/`maxPayloadBytes` (`engine.TransitionLimits`,
-  `WorkflowLimitExceededException`, G49) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
+  `WorkflowLimitExceededException`, G49; an activity `Failure` is cut, never refused: `TransitionLimits.bounded`, called
+  before the definition decides, so replay sees the same text) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
   E1 gate at scale: `ReconciliationGateIT` in `examples/durable-workflows-reconciliation`.
 - Phase 6 (done): the instances view `wf_instances` (`persistence.WorkflowInstancesView`, a `ViewProjection` per
   `wf_<name>`, G59-G65; its cache `InstanceViewFold` holds up to 10 000 `engine.StatusView`s per type, never `HistoryView`s,

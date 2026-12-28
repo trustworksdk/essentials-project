@@ -299,7 +299,12 @@ public interface DurableWorkflows {
     void completeActivity(ActivityToken token, Object result);
 
     /**
-     * Delivers the failure of an {@code AsyncActivity} attempt, fenced like {@link #completeActivity}.
+     * Delivers the failure of an {@code AsyncActivity} attempt, fenced like {@link #completeActivity}. A large failure is
+     * not refused, as that would leave the step open: a message above
+     * {@value dk.trustworks.essentials.components.workflows.engine.TransitionLimits#MAX_FAILURE_MESSAGE_LENGTH}
+     * characters, or an exception type above
+     * {@value dk.trustworks.essentials.components.workflows.engine.TransitionLimits#MAX_FAILURE_TYPE_LENGTH}, is recorded
+     * cut to at most that length, ending in a marker that gives its original length (G49).
      */
     void failActivity(ActivityToken token, Failure failure);
 

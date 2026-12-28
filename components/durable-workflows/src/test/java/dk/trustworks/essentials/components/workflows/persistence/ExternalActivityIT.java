@@ -24,6 +24,7 @@ import dk.trustworks.essentials.components.workflows.activity.ActivityToken;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import dk.trustworks.essentials.components.workflows.engine.TransitionLimits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -596,6 +597,48 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.FAILED);
         assertThat(HistoryView.of(history(NAME, id)).stopReason()).hasValueSatisfying(r -> assertThat(r).contains("the card is blocked"));
         assertThat(leaseRow(id)).isEmpty();
+    }
+
+    /** A webhook passes on an error body of any size: it is cut, not refused, in every record of it and in the view */
+    @Test
+    void an_oversized_failure_from_outside_is_recorded_cut() throws Exception {
+        var engine = startWorkflows(ExternalFlow.registry());
+        var begun = new LinkedBlockingQueue<Integer>();
+        var id = startAsync(new Input(newKey("async-big-failure"), true, 60_000, 60_000, 2), (request, ctx) -> begun.add(ctx.attempt()));
+        assertThat(begun.poll(WAIT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(1);
+        awaitHistory(id, has(ActivityStarted.class, 1));
+        var oversized = new Failure("T".repeat(10_000), "b".repeat(300_000), false);
+
+        workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 1), oversized);
+        assertThat(attemptFailures(id)).singleElement().satisfies(f -> assertCut(f.failure(), oversized));
+
+        assertThat(begun.poll(WAIT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(2);
+        awaitHistory(id, has(ActivityStarted.class, 2));
+        workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 2), oversized);
+        assertThat(history(NAME, id)).filteredOn(ActivityFailed.class::isInstance).singleElement()
+                                     .satisfies(e -> assertCut(((ActivityFailed) e).failure(), oversized));
+        await().atMost(WAIT).until(() -> engine.queries().find(NAME, id).filter(row -> row.status() == WorkflowInstanceStatus.FAILED).isPresent());
+        assertThat(engine.queries().find(NAME, id).orElseThrow().lastError()).hasSizeLessThan(5000).contains("[cut from 300000 characters]");
+
+        workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 1), oversized);
+        assertThat(history(NAME, id)).last().isInstanceOfSatisfying(FactIgnored.class, ignored -> assertCut(((Fact.ActivityFailed) ignored.fact()).failure(), oversized));
+    }
+
+    @Test
+    void an_oversized_message_of_a_thrown_exception_is_recorded_cut() {
+        startWorkflows(ExternalFlow.registry());
+        var id = start(new Input(newKey("big-exception"), false, 60_000, 60_000, 1), (request, ctx) -> {
+            throw new IllegalArgumentException("b".repeat(300_000));
+        });
+        awaitStatus(NAME, id, WorkflowInstanceStatus.FAILED);
+        var reported = new Failure(IllegalArgumentException.class.getName(), "b".repeat(300_000), false);
+        assertThat(history(NAME, id)).filteredOn(ActivityFailed.class::isInstance).singleElement()
+                                     .satisfies(e -> assertCut(((ActivityFailed) e).failure(), reported));
+    }
+
+    private static void assertCut(Failure recorded, Failure reported) {
+        assertThat(recorded).isEqualTo(TransitionLimits.bounded(reported));
+        assertThat(recorded.message()).hasSize(TransitionLimits.MAX_FAILURE_MESSAGE_LENGTH);
     }
 
     @Test

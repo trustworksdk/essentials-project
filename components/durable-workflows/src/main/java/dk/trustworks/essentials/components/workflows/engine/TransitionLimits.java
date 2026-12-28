@@ -25,13 +25,18 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * The limits a {@link TransitionLoop} enforces on every transition (G49): how many activities one transition may
  * schedule, and how large a payload (workflow input, signal, activity request, workflow result, activity result) may be,
  * measured by {@code sizer} (the persistent engine: bytes of the payload serialized as JSON). A broken limit throws
- * {@link WorkflowLimitExceededException}.
+ * {@link WorkflowLimitExceededException}. The size of an activity failure is limited too, but a larger one is cut, not
+ * refused ({@link #bounded(Failure)}).
  */
 public final class TransitionLimits {
     public static final int DEFAULT_MAX_SCHEDULED_PER_TRANSITION = 1000;
     public static final int DEFAULT_MAX_PAYLOAD_BYTES            = 256 * 1024;
     /** Default {@link #maxHistoryEvents()} (phase 8) */
     public static final int DEFAULT_MAX_HISTORY_EVENTS           = 10_000;
+    /** The most characters of {@link Failure#message()} the persistent engine records ({@link #bounded(Failure)}) */
+    public static final int MAX_FAILURE_MESSAGE_LENGTH           = 4096;
+    /** The most characters of {@link Failure#exceptionType()} the persistent engine records ({@link #bounded(Failure)}) */
+    public static final int MAX_FAILURE_TYPE_LENGTH              = 512;
 
     private static final TransitionLimits NONE = new TransitionLimits(Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE, payload -> 0);
 
@@ -133,6 +138,38 @@ public final class TransitionLimits {
                                                      " new activities, above maxScheduledPerTransition (" + maxScheduledPerTransition +
                                                      "); split the work into chunks (StepContext.forEachChunk) or child workflows");
         }
+    }
+
+    /**
+     * An activity failure as the persistent engine records it: a longer message or exception type is cut and ends in a
+     * marker giving its original length. It is cut and not refused because a refused failure would leave its step open.
+     *
+     * @return {@code failure} itself when its message is at most {@link #MAX_FAILURE_MESSAGE_LENGTH} characters and its
+     * exception type at most {@link #MAX_FAILURE_TYPE_LENGTH}; otherwise a copy within both, the marker included
+     */
+    public static Failure bounded(Failure failure) {
+        requireNonNull(failure, "No failure provided");
+        if (fits(failure.message(), MAX_FAILURE_MESSAGE_LENGTH) && fits(failure.exceptionType(), MAX_FAILURE_TYPE_LENGTH)) {
+            return failure;
+        }
+        return new Failure(cut(failure.exceptionType(), MAX_FAILURE_TYPE_LENGTH), cut(failure.message(), MAX_FAILURE_MESSAGE_LENGTH), failure.timedOut());
+    }
+
+    private static boolean fits(String text, int maxLength) {
+        return text == null || text.length() <= maxLength;
+    }
+
+    private static String cut(String text, int maxLength) {
+        if (fits(text, maxLength)) {
+            return text;
+        }
+        var marker = " [cut from " + text.length() + " characters]";
+        int end = maxLength - marker.length();
+        // never cut a surrogate pair in half: valid Unicode stays valid
+        if (Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end) + marker;
     }
 
     @Override

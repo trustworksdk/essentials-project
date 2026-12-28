@@ -17,7 +17,9 @@
 package dk.trustworks.essentials.components.workflows;
 
 /**
- * Why an activity failed, as recorded in the history.
+ * Why an activity failed, as recorded in the history. The persistent engine cuts a very long message or exception type
+ * before it records the failure and before the definition decides on it (G49,
+ * {@link dk.trustworks.essentials.components.workflows.engine.TransitionLimits#bounded(Failure)}).
  *
  * @param exceptionType the failing exception's class name, or {@code null} for a timeout
  * @param message       the failure's message

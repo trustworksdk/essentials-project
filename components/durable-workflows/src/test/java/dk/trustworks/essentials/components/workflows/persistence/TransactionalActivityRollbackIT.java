@@ -116,7 +116,7 @@ class TransactionalActivityRollbackIT extends AbstractWorkflowIT {
                 current().registerLifecycleCallbackForResource(id, APPEND_AT_COMMIT);
             }
             if (request.fail()) {
-                throw new IllegalStateException("failed after the append");
+                throw new IllegalStateException("failed after the append " + "x".repeat(20_000));
             }
             return "booked";
         }
@@ -220,6 +220,18 @@ class TransactionalActivityRollbackIT extends AbstractWorkflowIT {
 
         assertThat(ledgerStreamExists(id)).as("the append rolled back with the activity's savepoint").isFalse();
         assertThat(published).as("events of a rolled back savepoint published by the event bus").isEmpty();
+    }
+
+    @Test
+    void the_oversized_message_of_an_activity_that_fails_is_recorded_cut() {
+        var id = start(Write.DIRECT, true);
+
+        awaitStatus(NAME, id, WorkflowInstanceStatus.FAILED);
+
+        assertThat(history(NAME, id)).filteredOn(HistoryEvent.ActivityFailed.class::isInstance).singleElement()
+                                     .satisfies(e -> assertThat(((HistoryEvent.ActivityFailed) e).failure().message())
+                                             .hasSize(TransitionLimits.MAX_FAILURE_MESSAGE_LENGTH)
+                                             .startsWith("failed after the append x").endsWith("[cut from 20024 characters]"));
     }
 
     @Test
