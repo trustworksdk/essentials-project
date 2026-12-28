@@ -154,7 +154,8 @@ public interface EventStoreSubscriptionManager extends Lifecycle {
      * <ul>
      *   <li>Processes events in batches for improved throughput</li>
      *   <li>Tracks batch progress and updates resume points only after entire batch completes</li>
-     *   <li>Only requests more events after batch processing completes</li>
+     *   <li>Only requests more events after batch processing completes, and then only up to
+     *       <code>max(eventStorePollingBatchSize, 2 * maxBatchSize)</code> events requested and not yet handled</li>
      *   <li>Supports max latency for processing partial batches</li>
      * </ul>
      *

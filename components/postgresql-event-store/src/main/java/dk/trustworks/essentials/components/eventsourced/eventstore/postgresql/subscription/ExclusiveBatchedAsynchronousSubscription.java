@@ -366,7 +366,7 @@ public class ExclusiveBatchedAsynchronousSubscription extends AbstractEventStore
                 aggregateType,
                 n);
         eventStoreSubscriptionObserver.requestingEvents(n, this);
-        subscriber.request(n);
+        subscriber.requestEvents(n);
     }
 
     /**

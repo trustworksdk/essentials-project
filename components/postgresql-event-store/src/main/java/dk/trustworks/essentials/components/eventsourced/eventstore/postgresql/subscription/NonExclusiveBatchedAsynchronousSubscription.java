@@ -158,7 +158,7 @@ public class NonExclusiveBatchedAsynchronousSubscription extends AbstractEventSt
                 aggregateType,
                 n);
         eventStoreSubscriptionObserver.requestingEvents(n, this);
-        subscription.request(n);
+        subscription.requestEvents(n);
     }
 
     /**

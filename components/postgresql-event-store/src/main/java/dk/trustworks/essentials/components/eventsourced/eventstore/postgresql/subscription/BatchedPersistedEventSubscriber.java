@@ -48,7 +48,9 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  *   <li>Processes events in batches for improved throughput</li>
  *   <li>Uses the same retry mechanism as PersistedEventSubscriber</li>
  *   <li>Tracks batch progress and updates resume points only after entire batch completes</li>
- *   <li>Only requests more events after batch processing completes</li>
+ *   <li>Only requests more events after batch processing completes, and then only up to
+ *       <code>max(eventStorePollingBatchSize, 2 * maxBatchSize)</code> events requested and not yet handled.
+ *       With an {@link EventStoreSubscription} implementation of your own, this limits each request only</li>
  *   <li>Supports max latency for processing partial batches</li>
  * </ul>
  * Batches are handled on a single thread owned by this subscriber (not a JVM-wide scheduler), so a batch whose
@@ -133,6 +135,15 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      * I/O retries included (see {@link #startNextBatchIfIdle()})
      */
     private final ConcurrentLinkedQueue<PendingBatch>   pendingBatches     = new ConcurrentLinkedQueue<>();
+    /**
+     * Events requested and not yet done with: still to arrive, collected for a batch, in a pending batch or being handled
+     */
+    private final AtomicLong                            outstandingEvents  = new AtomicLong();
+    /**
+     * What a request after a batch brings {@link #outstandingEvents} up to at most. It bounds how many events are held in
+     * memory while a batch waits for its I/O retry, and leaves room to collect a full batch while another is handled
+     */
+    private final long                                  maxOutstandingEvents;
     /**
      * True from the start of a batch's handling until it has ended - handled, given up on, or abandoned by a stop
      */
@@ -277,6 +288,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         this.eventStore = requireNonNull(eventStore, "No eventStore provided");
         this.maxBatchSize = maxBatchSize;
         this.maxLatency = requireNonNull(maxLatency, "No maxLatency provided");
+        this.maxOutstandingEvents = Math.max(eventStorePollingBatchSize, 2L * maxBatchSize);
 
         requireTrue(eventStorePollingBatchSize > 0, "eventStorePollingBatchSize must be > 0");
         requireTrue(maxBatchSize > 0, "maxBatchSize must be > 0");
@@ -318,6 +330,49 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                   maxLatency
                  );
         eventStoreSubscription.request(eventStorePollingBatchSize);
+    }
+
+    /**
+     * {@link #request(long)} that also counts the events as outstanding. The batched subscriptions in this package request
+     * through it, so every request that reaches the event store is counted whoever made it: this subscriber, the
+     * <code>onErrorHandler</code> or a caller of {@link EventStoreSubscription#request(long)}
+     *
+     * @param numberOfEvents the number of events to request
+     */
+    void requestEvents(long numberOfEvents) {
+        // request(long) refuses 0 and negative numbers, so those are not outstanding
+        if (numberOfEvents > 0) {
+            // Capped at Long.MAX_VALUE, which a caller may request to mean "unbounded"
+            outstandingEvents.accumulateAndGet(numberOfEvents, Operators::addCap);
+        }
+        request(numberOfEvents);
+    }
+
+    /**
+     * This subscriber is done with a batch: its events are no longer outstanding. Never below 0 - an
+     * {@link EventStoreSubscription} that does not request through {@link #requestEvents(long)} leaves the events uncounted
+     */
+    private void noLongerOutstanding(List<PersistedEvent> batch) {
+        outstandingEvents.updateAndGet(outstanding -> Math.max(0, outstanding - batch.size()));
+    }
+
+    /**
+     * Request more events after a batch: <code>wanted</code> (at least 1), but no more than what brings the outstanding events
+     * up to {@link #maxOutstandingEvents}. Requests nothing only when that many are outstanding already, so the
+     * subscription never runs out of demand
+     */
+    private void requestUpToMaxOutstanding(int wanted, PersistedEvent lastEvent) {
+        var requestSize = Math.min(Math.max(1, wanted), maxOutstandingEvents - outstandingEvents.get());
+        if (log.isTraceEnabled()) {
+            log.trace("[{}-{}] (#{}) Requesting {} events from the EventStore",
+                      eventStoreSubscription.subscriberId(),
+                      eventStoreSubscription.aggregateType(),
+                      lastEvent.globalEventOrder(),
+                      Math.max(0, requestSize));
+        }
+        if (requestSize > 0) {
+            eventStoreSubscription.request(requestSize);
+        }
     }
 
     @Override
@@ -630,22 +685,13 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                 }
             })
             .subscribe(requestSize -> {
-                           if (!resumePointHeld) {
-                               // Handled - not a batch ignored because the subscriber had stopped
-                               movedPast(lastEvent);
+                           if (resumePointHeld) {
+                               // The subscriber has stopped: it handles no further events, so it requests none
+                               return;
                            }
-                           // Handle the request for more events
-                           if (requestSize < 0) {
-                               requestSize = 1;
-                           }
-                           log.trace("[{}-{}] (#{}) Requesting {} events from the EventStore",
-                                     eventStoreSubscription.subscriberId(),
-                                     eventStoreSubscription.aggregateType(),
-                                     lastEvent.globalEventOrder(),
-                                     requestSize);
-                           if (requestSize > 0) {
-                               eventStoreSubscription.request(requestSize);
-                           }
+                           noLongerOutstanding(immutableBatch);
+                           movedPast(lastEvent);
+                           requestUpToMaxOutstanding(requestSize, lastEvent);
                        },
                        error -> {
                            // Handle errors for the entire batch
@@ -673,8 +719,9 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                            if (handedOff) {
                                // Taken over by the event handler - done with here
                                acknowledgeGivenUp(immutableBatch);
+                               noLongerOutstanding(immutableBatch);
                                movedPast(lastEvent);
-                               eventStoreSubscription.request(immutableBatch.size());
+                               requestUpToMaxOutstanding(immutableBatch.size(), lastEvent);
                                return;
                            }
                            eventStore.getEventStoreSubscriptionObserver().handleEventBatchFailed(immutableBatch,
@@ -688,7 +735,9 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                            } else {
                                // Skipped - done with
                                acknowledgeGivenUp(immutableBatch);
+                               noLongerOutstanding(immutableBatch);
                                movedPast(lastEvent);
+                               // Requests the next event(s) itself
                                onErrorHandler.accept(lastEvent, failure.getCause());
                            }
                        });

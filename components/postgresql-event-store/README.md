@@ -1462,7 +1462,7 @@ subscriptionManager.batchSubscribeToAggregateEventsAsynchronously(
         public int handleBatch(List<PersistedEvent> events) {
             // Process batch of events
             analyticsService.processBatch(events);
-            return 0; // Number of events to request next (0 or negative requests the default)
+            return 100; // The most events to request next (0 or negative counts as 1) - return the max batch size to keep getting full batches
         }
     }
 );
