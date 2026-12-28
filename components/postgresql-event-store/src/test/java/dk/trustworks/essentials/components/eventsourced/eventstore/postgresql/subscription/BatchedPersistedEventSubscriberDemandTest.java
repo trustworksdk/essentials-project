@@ -51,6 +51,10 @@ class BatchedPersistedEventSubscriberDemandTest {
     private final AtomicLong    requested       = new AtomicLong();
     private final AtomicInteger skipped         = new AtomicInteger();
     private final List<Integer> handledBatches  = new CopyOnWriteArrayList<>();
+    /**
+     * Run once, after the subscriber took the collected events for a batch and before it has updated their count
+     */
+    private final AtomicReference<Runnable> onceEventsAreTaken = new AtomicReference<>();
     private long                            delivered;
     private BatchedPersistedEventSubscriber subscriber;
 
@@ -234,6 +238,26 @@ class BatchedPersistedEventSubscriberDemandTest {
         Awaitility.await().untilAsserted(() -> assertThat(handledBatches).containsExactly(1, 10));
     }
 
+    @Test
+    void an_event_arriving_while_a_batch_is_taken_counts_towards_the_next_full_batch() {
+        // Longer than the test: only a full batch is handled
+        subscribe(100, 3, Duration.ofMinutes(1), events -> {
+            handledBatches.add(events.size());
+            return 100;
+        });
+        onceEventsAreTaken.set(() -> {
+            var arrivingMeanwhile = nextEvent();
+            // From another thread, as when the timer or the handler thread takes the batch while the event store delivers
+            CompletableFuture.runAsync(() -> subscriber.onNext(arrivingMeanwhile)).join();
+        });
+
+        deliver(3);
+        awaitHandledBatches(1);
+        deliver(2);
+
+        Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(handledBatches).containsExactly(3, 3));
+    }
+
     private long outstanding() {
         return requested.get() - delivered;
     }
@@ -291,7 +315,17 @@ class BatchedPersistedEventSubscriberDemandTest {
                                                          eventStore,
                                                          maxBatchSize,
                                                          maxLatency,
-                                                         SubscriptionErrorPolicy.skip());
+                                                         SubscriptionErrorPolicy.skip()) {
+            @Override
+            List<PersistedEvent> takeCollectedEvents() {
+                var events     = super.takeCollectedEvents();
+                var afterwards = onceEventsAreTaken.getAndSet(null);
+                if (afterwards != null) {
+                    afterwards.run();
+                }
+                return events;
+            }
+        };
         subscriber.onSubscribe(new Subscription() {
             @Override
             public void request(long events) {

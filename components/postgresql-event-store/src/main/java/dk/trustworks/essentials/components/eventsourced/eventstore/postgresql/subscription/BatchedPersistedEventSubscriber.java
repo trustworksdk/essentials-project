@@ -584,15 +584,9 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
             return;
         }
 
-        // Create a list from the current queue and reset queue
-        var            currentBatch = new ArrayList<PersistedEvent>(queueSize.get());
-        PersistedEvent event;
-        while ((event = eventQueue.poll()) != null) {
-            currentBatch.add(event);
-        }
-
-        // Reset the queue size counter
-        queueSize.set(0);
+        var currentBatch = takeCollectedEvents();
+        // Not set(0): an event added since they were taken is still in the queue, and may already be counted
+        queueSize.addAndGet(-currentBatch.size());
 
         // Safety check
         if (currentBatch.isEmpty()) {
@@ -619,6 +613,21 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         // Started only once the batch before it has ended, I/O retries included - see startNextBatchIfIdle
         pendingBatches.add(new PendingBatch(immutableBatch, () -> handle(immutableBatch, firstEvent, lastEvent, policyRetriesPerformed, attemptsStarted)));
         startNextBatchIfIdle();
+    }
+
+    /**
+     * Take every event out of {@link #eventQueue}. The caller subtracts them from {@link #queueSize}
+     *
+     * @return the events taken, in the order they were collected
+     */
+    // Package-private for BatchedPersistedEventSubscriberDemandTest, which adds an event right after this
+    List<PersistedEvent> takeCollectedEvents() {
+        // The count is below 0 for a moment when an event is taken before hookOnNext has counted it
+        var events = new ArrayList<PersistedEvent>(Math.max(0, queueSize.get()));
+        for (var event = eventQueue.poll(); event != null; event = eventQueue.poll()) {
+            events.add(event);
+        }
+        return events;
     }
 
     private void handle(List<PersistedEvent> immutableBatch,
