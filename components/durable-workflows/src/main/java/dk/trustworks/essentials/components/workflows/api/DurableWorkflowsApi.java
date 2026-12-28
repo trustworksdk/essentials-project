@@ -47,13 +47,17 @@ public interface DurableWorkflowsApi {
                                           long offset, int limit);
 
     /**
-     * An instance read from its history, with its timeline and steps, and its dead letters read from the queue; empty when
-     * it does not exist. The timeline's payloads and the dead letters' error text are {@code null} unless the caller holds
-     * {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER}. The error's exception type is given to every
+     * An instance read from its history, with one page of its timeline (oldest entry first), all its steps, and its dead
+     * letters read from the queue; empty when it does not exist. The timeline's payloads and the dead letters' error text
+     * are {@code null} unless the caller holds {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER}. The error's exception type is given to every
      * reader; it is {@code null} unless the text starts with a package-qualified class name ending in {@code Exception} or
      * {@code Error} ({@link ApiWorkflowDeadLetters}). {@link #getInstances} does not show dead letters
+     *
+     * @param offset the timeline entries to skip, 0 or higher; {@code null} for the last page, the newest {@code limit} entries
+     * @param limit  the most timeline entries to return, 1 or higher; at most {@link DefaultDurableWorkflowsApi#MAX_PAGE_SIZE},
+     *               a larger ask is clamped
      */
-    Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id);
+    Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id, Long offset, int limit);
 
     /** @return false when the instance does not exist */
     boolean signal(Object principal, WorkflowName type, WorkflowId id, ApiSignalRequest signal);

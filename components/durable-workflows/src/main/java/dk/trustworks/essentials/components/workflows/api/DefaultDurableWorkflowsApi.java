@@ -36,7 +36,10 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * {@link DurableWorkflowsQueries} (lists and counts from the instances view)
  */
 public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
-    /** The largest page of instances listed, checked for an upgrade or upgraded in one call; a larger ask is clamped */
+    /**
+     * The largest page of instances listed, checked for an upgrade or upgraded, or of timeline entries returned, in one
+     * call; a larger ask is clamped
+     */
     public static final int MAX_PAGE_SIZE = 1_000;
 
     private static final Logger log = LoggerFactory.getLogger(DefaultDurableWorkflowsApi.class);
@@ -75,9 +78,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
         if (offset < 0) {
             throw new IllegalArgumentException("offset must be >= 0");
         }
-        if (limit < 1) {
-            throw new IllegalArgumentException("limit must be >= 1");
-        }
+        var clamped = pageSize(limit);
         if (version.isPresent() && type.isEmpty()) {
             throw new IllegalArgumentException("A version filter needs a type");
         }
@@ -88,23 +89,32 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
         if (!statuses.isEmpty()) {
             filter = filter.withStatuses(statuses);
         }
-        var clamped = Math.min(limit, MAX_PAGE_SIZE);
         var page = queries.list(filter.page(offset, clamped)).stream().map(ApiWorkflowInstance::from).toList();
         return new ApiWorkflowInstancesPage(page, queries.count(filter), offset, clamped);
     }
 
     @Override
-    public Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id) {
+    public Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id, Long offset, int limit) {
         reader(principal);
         requireNonNull(type, "No type provided");
         requireNonNull(id, "No id provided");
-        var status = workflows.status(type, id);
-        if (status.isEmpty()) {
-            return Optional.empty();
+        if (offset != null && offset < 0) {
+            throw new IllegalArgumentException("offset must be >= 0");
         }
-        var history = workflows.history(type, id);
+        var clamped = pageSize(limit);
         var payloads = payloadReader(principal);
-        return Optional.of(new ApiWorkflowInstanceDetail(ApiWorkflowInstance.from(status.get()), timeline(history, payloads), steps(history), deadLetters(type, id, payloads)));
+        return workflows.instanceHistory(type, id).map(instance -> detail(instance, offset, clamped, payloads, deadLetters(type, id, payloads)));
+    }
+
+    /** @param offset null for the last page of the timeline */
+    private static ApiWorkflowInstanceDetail detail(WorkflowInstanceHistory instance, Long offset, int limit, boolean payloads, ApiWorkflowDeadLetters deadLetters) {
+        var history = instance.history();
+        var total = history.size();
+        var pageOffset = offset == null ? Math.max(0, total - limit) : offset;
+        var from = (int) Math.min(pageOffset, total);
+        var to = Math.min(total, from + limit);
+        return new ApiWorkflowInstanceDetail(ApiWorkflowInstance.from(instance.status()), timeline(history, from, to, payloads), total, pageOffset, limit,
+                                             steps(history), deadLetters);
     }
 
     /**
@@ -199,7 +209,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     public ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion, WorkflowId startAfter, int limit) {
         writer(principal);
         requireNonNull(from, "No from provided");
-        var summary = workflows.upgradeAll(from, toVersion, startAfter, upgradeLimit(limit));
+        var summary = workflows.upgradeAll(from, toVersion, startAfter, pageSize(limit));
         var refused = new LinkedHashMap<String, String>();
         summary.refused().forEach((id, why) -> refused.put(id.toString(), why));
         return new ApiUpgradeAllResult(from.name().toString(), from.version(), toVersion,
@@ -213,7 +223,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     public ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion, WorkflowId startAfter, int limit) {
         reader(principal);
         requireNonNull(from, "No from provided");
-        var check = workflows.checkUpgradeAll(from, toVersion, startAfter, upgradeLimit(limit));
+        var check = workflows.checkUpgradeAll(from, toVersion, startAfter, pageSize(limit));
         var wouldRefuse = new LinkedHashMap<String, String>();
         check.wouldRefuse().forEach((id, why) -> wouldRefuse.put(id.toString(), why));
         return new ApiUpgradeCheckResult(from.name().toString(), from.version(), toVersion,
@@ -223,7 +233,7 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
                                          check.continueAfter() == null ? null : check.continueAfter().toString());
     }
 
-    private static int upgradeLimit(int limit) {
+    private static int pageSize(int limit) {
         if (limit < 1) {
             throw new IllegalArgumentException("limit must be >= 1");
         }
@@ -453,54 +463,50 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
 
     // ------------------------------------------------------------------------------------------------ the history, readable
 
-    static List<ApiTimelineEntry> timeline(List<HistoryEvent> history) {
-        return timeline(history, true);
-    }
-
     /**
-     * @param payloads false keeps each entry's payload type name and leaves its payload JSON null; the payload in the
-     *                 summary of an ignored fact is then written as {@code <redacted TypeName>}
+     * The entries from position {@code from} up to, but not including, {@code to}; nothing is built for the others
+     *
+     * @param payloads false keeps each entry's payload type name and leaves its payload JSON null, without serializing the
+     *                 payload; the payload in the summary of an ignored fact is then written as {@code <redacted TypeName>}
      */
-    static List<ApiTimelineEntry> timeline(List<HistoryEvent> history, boolean payloads) {
-        var entries = new ArrayList<ApiTimelineEntry>(history.size());
-        for (int i = 0; i < history.size(); i++) {
+    static List<ApiTimelineEntry> timeline(List<HistoryEvent> history, int from, int to, boolean payloads) {
+        var entries = new ArrayList<ApiTimelineEntry>(to - from);
+        for (int i = from; i < to; i++) {
             var event = history.get(i);
             var name = event.getClass().getSimpleName();
             var summary = UpgradeReplay.describe(event);
-            ApiTimelineEntry entry = switch (event) {
-                case WorkflowStarted e -> entry(i, e.at(), "FACT", name, null, null, summary, e.input());
-                case ActivityCompleted e -> entry(i, e.at(), "FACT", name, e.step().toString(), null, summary, e.result());
-                case ActivityFailed e -> entry(i, e.at(), "FACT", name, e.step().toString(), null, summary + ": " + e.failure().message(), null);
-                case TimerFired e -> entry(i, e.at(), "FACT", name, e.timer().toString(), null, summary, null);
-                case SignalReceived e -> entry(i, e.at(), "FACT", name, null, null, summary, e.signal());
-                case CancelRequested e -> entry(i, e.at(), "FACT", name, null, null, summary + ": " + e.reason(), null);
-                case ActivityScheduled e -> entry(i, e.at(), "EFFECT", name, e.step().toString(), null, "schedule step '" + e.step() + "' (" + e.activityType() + ")", e.request());
-                case TimerStarted e -> entry(i, e.at(), "EFFECT", name, e.timer().toString(), null, "start timer '" + e.timer() + "' due " + e.dueAt(), null);
-                case TimerCancelled e -> entry(i, e.at(), "EFFECT", name, e.timer().toString(), null, summary, null);
-                case WorkflowCompleted e -> entry(i, e.at(), "EFFECT", name, null, null, "completed", e.result());
-                case WorkflowFailed e -> entry(i, e.at(), e.byEngine() ? "ENGINE" : "EFFECT", name, null, null, "failed: " + e.reason(), null);
-                case WorkflowContinuedAsNew e -> entry(i, e.at(), "EFFECT", name, null, null, "continued as generation " + e.nextGeneration(), e.input());
-                case ActivityStarted e -> entry(i, e.at(), "ENGINE", name, e.step().toString(), e.attempt(), "attempt " + e.attempt() + " claimed by " + e.worker(), null);
+            entries.add(switch (event) {
+                case WorkflowStarted e -> entry(i, e.at(), "FACT", name, null, null, summary, e.input(), payloads);
+                case ActivityCompleted e -> entry(i, e.at(), "FACT", name, e.step().toString(), null, summary, e.result(), payloads);
+                case ActivityFailed e -> entry(i, e.at(), "FACT", name, e.step().toString(), null, summary + ": " + e.failure().message(), null, payloads);
+                case TimerFired e -> entry(i, e.at(), "FACT", name, e.timer().toString(), null, summary, null, payloads);
+                case SignalReceived e -> entry(i, e.at(), "FACT", name, null, null, summary, e.signal(), payloads);
+                case CancelRequested e -> entry(i, e.at(), "FACT", name, null, null, summary + ": " + e.reason(), null, payloads);
+                case ActivityScheduled e -> entry(i, e.at(), "EFFECT", name, e.step().toString(), null, "schedule step '" + e.step() + "' (" + e.activityType() + ")", e.request(), payloads);
+                case TimerStarted e -> entry(i, e.at(), "EFFECT", name, e.timer().toString(), null, "start timer '" + e.timer() + "' due " + e.dueAt(), null, payloads);
+                case TimerCancelled e -> entry(i, e.at(), "EFFECT", name, e.timer().toString(), null, summary, null, payloads);
+                case WorkflowCompleted e -> entry(i, e.at(), "EFFECT", name, null, null, "completed", e.result(), payloads);
+                case WorkflowFailed e -> entry(i, e.at(), e.byEngine() ? "ENGINE" : "EFFECT", name, null, null, "failed: " + e.reason(), null, payloads);
+                case WorkflowContinuedAsNew e -> entry(i, e.at(), "EFFECT", name, null, null, "continued as generation " + e.nextGeneration(), e.input(), payloads);
+                case ActivityStarted e -> entry(i, e.at(), "ENGINE", name, e.step().toString(), e.attempt(), "attempt " + e.attempt() + " claimed by " + e.worker(), null, payloads);
                 case ActivityAttemptFailed e -> entry(i, e.at(), "ENGINE", name, e.step().toString(), e.attempt(),
-                                                      "attempt " + e.attempt() + " failed: " + e.failure().message() + (e.nextAttempt() == null ? "" : "; next attempt " + e.nextAttempt()), null);
-                case WorkflowTerminated e -> entry(i, e.at(), "ENGINE", name, null, null, "terminated: " + e.reason(), null);
-                case WorkflowDiverged e -> entry(i, e.at(), "ENGINE", name, null, null, "diverged: " + e.reason(), null);
+                                                      "attempt " + e.attempt() + " failed: " + e.failure().message() + (e.nextAttempt() == null ? "" : "; next attempt " + e.nextAttempt()), null, payloads);
+                case WorkflowTerminated e -> entry(i, e.at(), "ENGINE", name, null, null, "terminated: " + e.reason(), null, payloads);
+                case WorkflowDiverged e -> entry(i, e.at(), "ENGINE", name, null, null, "diverged: " + e.reason(), null, payloads);
                 case WorkflowUpgraded e -> entry(i, e.at(), "ENGINE", name, null, null, "upgraded from version " + e.from().version() + " to " + e.to().version() +
-                                                                                     convertedSummary(e), e.payloads().isEmpty() ? null : e.payloads());
-                case UpgradeAnnounced e -> entry(i, e.at(), "FACT", name, null, null, summary, null);
-                case WorkflowResumed e -> entry(i, e.at(), "ENGINE", name, null, null, "resumed: " + e.reason(), null);
-                case FactIgnored e -> entry(i, e.at(), "ENGINE", name, null, null, "ignored " + (payloads ? e.fact() : redacted(e.fact())) + ": " + e.reason(), null);
-            };
-            entries.add(payloads || entry.payload() == null ? entry
-                                                            : new ApiTimelineEntry(entry.position(), entry.at(), entry.kind(), entry.event(), entry.step(), entry.attempt(),
-                                                                                   entry.summary(), entry.payloadType(), null));
+                                                                                     convertedSummary(e), e.payloads().isEmpty() ? null : e.payloads(), payloads);
+                case UpgradeAnnounced e -> entry(i, e.at(), "FACT", name, null, null, summary, null, payloads);
+                case WorkflowResumed e -> entry(i, e.at(), "ENGINE", name, null, null, "resumed: " + e.reason(), null, payloads);
+                case FactIgnored e -> entry(i, e.at(), "ENGINE", name, null, null, "ignored " + (payloads ? e.fact() : redacted(e.fact())) + ": " + e.reason(), null, payloads);
+            });
         }
         return entries;
     }
 
-    private static ApiTimelineEntry entry(int position, java.time.Instant at, String kind, String event, String step, Integer attempt, String summary, Object payload) {
+    private static ApiTimelineEntry entry(int position, java.time.Instant at, String kind, String event, String step, Integer attempt, String summary, Object payload,
+                                          boolean payloads) {
         return new ApiTimelineEntry(position, at, kind, event, step, attempt, summary, payload == null ? null : payload.getClass().getName(),
-                                    payload == null ? null : WorkflowJson.toTree(payload));
+                                    payload == null || !payloads ? null : WorkflowJson.toTree(payload));
     }
 
     /**

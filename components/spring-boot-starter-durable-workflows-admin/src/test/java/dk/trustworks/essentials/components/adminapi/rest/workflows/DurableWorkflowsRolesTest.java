@@ -107,8 +107,8 @@ class DurableWorkflowsRolesTest {
             var known = args != null && args.length > 1 && WorkflowId.of("w-1").equals(args[1]);
             return switch (method.getName()) {
                 case "status" -> known ? Optional.of(status) : Optional.empty();
-                case "history" -> known ? List.of(new HistoryEvent.WorkflowStarted(WorkflowType.of("orders", 1), SECRET, Instant.parse("2026-12-01T10:00:00Z")))
-                                        : List.of();
+                case "instanceHistory" -> known ? Optional.of(new WorkflowInstanceHistory(status, List.of(
+                        new HistoryEvent.WorkflowStarted(WorkflowType.of("orders", 1), SECRET, Instant.parse("2026-12-01T10:00:00Z"))))) : Optional.empty();
                 case "deadLetters" -> new WorkflowDeadLetters(1, "java.lang.IllegalStateException: " + SECRET, false);
                 case "cancel", "terminate" -> null;
                 case "resume" -> known;

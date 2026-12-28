@@ -146,7 +146,9 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `DurableWorkflowsRoles`, `WorkflowPayloadTypes`), G115-G122. Unreleased like the rest of the module (QP-0ce9f12906):
   the published admin modules do not know it; the REST side is `spring-boot-starter-durable-workflows-admin`. Payload
   type names from callers go through `WorkflowPayloadTypes` only, never `Class.forName`. Engine additions:
-  `DurableWorkflows.resume`/`history`, `WorkflowDefinition.signalTypes()`, `WorkflowFailed.byEngine`.
+  `DurableWorkflows.resume`/`history`/`instanceHistory`, `WorkflowDefinition.signalTypes()`, `WorkflowFailed.byEngine`.
+  `getInstance` reads the history once (`instanceHistory`) and returns one timeline page (null `offset` = last page, G119);
+  steps cover the whole history. Build payload JSON only for that page and only for a payload reader.
   Roles (`DurableWorkflowsRoles`): `essentials_workflow_reader` for reads and shadow runs, `essentials_workflow_writer`
   for changes, and `essentials_workflow_payload_reader` (G124), which gates no operation but decides whether
   `getInstance`'s timeline payloads and `shadow`'s result and trace payloads come back (as the queues'

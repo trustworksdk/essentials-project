@@ -219,6 +219,13 @@ public interface DurableWorkflows {
     List<HistoryEvent> history(WorkflowName type, WorkflowId id);
 
     /**
+     * {@link #status(WorkflowName, WorkflowId)} and {@link #history} from one read of the history, for a caller that needs both
+     *
+     * @return the status and the history it was derived from; empty when the instance does not exist
+     */
+    Optional<WorkflowInstanceHistory> instanceHistory(WorkflowName type, WorkflowId id);
+
+    /**
      * Reads which dead letters of the workflow type's queue ({@code wf:<name>}) address the instance's current
      * generation (G155): work that was given up with nothing recorded in the history, which {@link #status} therefore
      * does not show. One bounded read of the queue's dead letters; {@link WorkflowDeadLetters#truncated()} tells when

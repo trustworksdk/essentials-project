@@ -269,6 +269,7 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             }
         }));
         assertThat(limits).containsOnlyKeys("GET /workflows/instances",
+                                            "GET /workflows/instances/{type}/{workflowId}",
                                             "GET /workflows/types/{type}/versions/{version}/upgrade-check",
                                             "POST /workflows/types/{type}/versions/{version}/upgrade");
         assertThat(limits.values()).allSatisfy(description -> assertThat(description).contains("at most " + DefaultDurableWorkflowsApi.MAX_PAGE_SIZE));

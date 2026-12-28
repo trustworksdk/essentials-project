@@ -32,7 +32,7 @@ W = `essentials_workflow_writer`, P = `essentials_workflow_payload_reader` (need
 | Method and path | SPI | Role |
 |---|---|---|
 | `GET /workflows/instances?type=&version=&status=(repeatable)&offset=0&limit=100` | `getInstances` | R |
-| `GET /workflows/instances/{type}/{workflowId}` (404 when unknown) | `getInstance` | R (+P for payloads) |
+| `GET /workflows/instances/{type}/{workflowId}?offset=&limit=100` (404 when unknown; one timeline page, `limit` clamped to 1000, no `offset` = last page, `timelineTotal` = all; steps complete, G119) | `getInstance` | R (+P for payloads) |
 | `POST /workflows/instances/{type}/{workflowId}/signal` body `ApiSignalRequest` | `signal` | W |
 | `POST …/cancel`, `POST …/terminate`, optional body `ApiReasonRequest` | `cancel`, `terminate` | W |
 | `POST …/retry` | `retryNow` | W |

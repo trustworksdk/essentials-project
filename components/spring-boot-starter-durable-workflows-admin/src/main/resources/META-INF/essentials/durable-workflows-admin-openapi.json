@@ -152,7 +152,7 @@
         "tags": [
           "durable-workflows"
         ],
-        "summary": "One workflow instance with its history timeline, per-step attempts and dead-lettered queue messages.",
+        "summary": "One workflow instance with one page of its history timeline, per-step attempts and dead-lettered queue messages.",
         "operationId": "getWorkflowInstance",
         "parameters": [
           {
@@ -172,11 +172,34 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Timeline entries to skip, oldest first. Without it the last page is returned: the newest limit entries.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Timeline entries per page; at most 1000, a larger value is clamped to 1000. The steps are always all returned.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1,
+              "default": 100
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "200 \u2014 The instance, its timeline, its steps and its dead letters.",
+            "description": "200 \u2014 The instance, one page of its timeline, all its steps and its dead letters.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1608,6 +1631,9 @@
         "required": [
           "instance",
           "timeline",
+          "timelineTotal",
+          "timelineOffset",
+          "timelineLimit",
           "steps"
         ],
         "type": "object",
@@ -1619,7 +1645,23 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ApiTimelineEntry"
-            }
+            },
+            "description": "One page of the timeline, oldest entry first. An entry's position counts from the start of the history."
+          },
+          "timelineTotal": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many entries the whole timeline has."
+          },
+          "timelineOffset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many timeline entries are skipped: the offset asked for, or that of the last page when none was."
+          },
+          "timelineLimit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The page size applied, after clamping."
           },
           "steps": {
             "type": "array",
@@ -1633,7 +1675,7 @@
             "description": "Null when the queue's dead letters could not be read."
           }
         },
-        "description": "A workflow instance with its timeline, its steps and its dead-lettered queue messages."
+        "description": "A workflow instance with one page of its timeline, all its steps and its dead-lettered queue messages."
       },
       "ApiWorkflowDeadLetters": {
         "required": [

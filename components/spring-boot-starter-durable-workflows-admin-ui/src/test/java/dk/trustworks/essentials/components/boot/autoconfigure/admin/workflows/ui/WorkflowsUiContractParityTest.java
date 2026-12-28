@@ -137,6 +137,7 @@ class WorkflowsUiContractParityTest {
         assertThat(calls.keySet()).hasSize(13)
                                   .contains("POST /workflows/instances/{type}/{workflowId}/retry", "GET /workflows/running-per-version", "GET /workflows/upgrades");
         assertThat(calls.get("GET /workflows/instances")).containsExactlyInAnyOrder("type", "version", "offset", "limit", "status");
+        assertThat(calls.get("GET /workflows/instances/{type}/{workflowId}")).containsExactlyInAnyOrder("offset", "limit");
         assertThat(calls.get("POST /workflows/instances/{type}/{workflowId}/upgrade")).containsExactly("toVersion");
         assertThat(calls.get("GET /workflows/types/{type}/versions/{version}/upgrade-check")).containsExactlyInAnyOrder("toVersion", "startAfter");
         assertThat(calls.get("POST /workflows/types/{type}/versions/{version}/upgrade")).containsExactlyInAnyOrder("toVersion", "startAfter");
@@ -210,6 +211,22 @@ class WorkflowsUiContractParityTest {
                                .contains("upgradeRange(type, version, toVersion, r.continueAfter, total)")
                                .contains("checkRange(type, version, toVersion, r.continueAfter, total)")
                                .doesNotContain("pgraded.length", "wouldUpgrade.length", "retryLater.length");
+    }
+
+    /**
+     * The detail holds one page of the timeline: the page offers the others, starts at the last one again for every
+     * instance opened, and says which entries the Flow card is drawn from and that a page's last transition may continue
+     * on the next page.
+     */
+    @Test
+    void the_instance_detail_pages_its_timeline() {
+        assertThat(workflowsJs).contains("data-wf-timeline=\"${Math.max(0, offset - limit)}\"")
+                               .contains("data-wf-timeline=\"${next}\"")
+                               .contains("wf.selected = same ? null : picked;\n                wf.timelineOffset = null;")
+                               .contains("Drawn from timeline entries ${timelineRange(detail)}")
+                               .contains("const more = detail.timelineOffset + detail.timeline.length < detail.timelineTotal;")
+                               .contains("const cut = more && i === columns.length - 1;")
+                               .contains("${drawn}<div class=\"wf-flow-none nil\">may continue on the next timeline page</div>");
     }
 
     /**

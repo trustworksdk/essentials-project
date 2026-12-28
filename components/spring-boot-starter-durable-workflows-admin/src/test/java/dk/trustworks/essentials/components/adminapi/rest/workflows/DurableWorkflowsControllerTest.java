@@ -129,14 +129,18 @@ class DurableWorkflowsControllerTest {
         var payload = JsonNodeFactory.instance.objectNode().put("amount", 42);
         var detail = new ApiWorkflowInstanceDetail(instance(),
                                                    List.of(new ApiTimelineEntry(0, STARTED, "fact", "WorkflowStarted", null, null, "started", "com.acme.OrderInput", payload)),
+                                                   7, 0, 1,
                                                    List.of(new ApiWorkflowStep("reserve", "reserve-stock", "com.acme.Reserve", "COMPLETED", STARTED,
                                                                                List.of(new ApiStepAttempt(1, STARTED, "node-1", "COMPLETED", null, null)), "reserve-stock")),
                                                    new ApiWorkflowDeadLetters(2, "java.lang.IllegalStateException", null, true));
-        when(api.getInstance("test-principal", WorkflowName.of("orders"), WorkflowId.of("w-1"))).thenReturn(Optional.of(detail));
+        when(api.getInstance("test-principal", WorkflowName.of("orders"), WorkflowId.of("w-1"), 0L, 1)).thenReturn(Optional.of(detail));
 
-        mockMvc.perform(get(INSTANCE))
+        mockMvc.perform(get(INSTANCE).param("offset", "0").param("limit", "1"))
                .andExpect(status().isOk())
                .andExpect(jsonPath("$.instance.workflowId").value("w-1"))
+               .andExpect(jsonPath("$.timelineTotal").value(7))
+               .andExpect(jsonPath("$.timelineOffset").value(0))
+               .andExpect(jsonPath("$.timelineLimit").value(1))
                .andExpect(jsonPath("$.timeline[0].position").value(0))
                .andExpect(jsonPath("$.timeline[0].event").value("WorkflowStarted"))
                .andExpect(jsonPath("$.timeline[0].payload.amount").value(42))
@@ -153,12 +157,17 @@ class DurableWorkflowsControllerTest {
 
     @Test
     void an_unknown_instance_is_not_found() throws Exception {
-        when(api.getInstance(any(), any(), any())).thenReturn(Optional.empty());
+        when(api.getInstance(any(), any(), any(), any(), anyInt())).thenReturn(Optional.empty());
 
         mockMvc.perform(get(INSTANCE))
                .andExpect(status().isNotFound())
                .andExpect(jsonPath("$.status").value(404))
                .andExpect(jsonPath("$.error").value("Not Found"));
+        // the console sends a blank offset for the last page
+        mockMvc.perform(get(INSTANCE).param("offset", "").param("limit", "200")).andExpect(status().isNotFound());
+
+        verify(api).getInstance("test-principal", WorkflowName.of("orders"), WorkflowId.of("w-1"), null, 100);
+        verify(api).getInstance("test-principal", WorkflowName.of("orders"), WorkflowId.of("w-1"), null, 200);
     }
 
     @Test

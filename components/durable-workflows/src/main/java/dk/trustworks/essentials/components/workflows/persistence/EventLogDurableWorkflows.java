@@ -665,6 +665,16 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     @Override
+    public Optional<WorkflowInstanceHistory> instanceHistory(WorkflowName type, WorkflowId id) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        return inUnitOfWork(() -> readGeneration(type, id, false).flatMap(generation -> {
+            var history = historyStore.generation(generation).load(type, id);
+            return HistoryView.of(history).toStatus(id, generation).map(status -> new WorkflowInstanceHistory(status, history));
+        }));
+    }
+
+    @Override
     public int purgeStopped(WorkflowName type, Duration stoppedFor, int maxInstances) {
         requireNonNull(type, "No type provided");
         requireNonNull(stoppedFor, "No stoppedFor provided");

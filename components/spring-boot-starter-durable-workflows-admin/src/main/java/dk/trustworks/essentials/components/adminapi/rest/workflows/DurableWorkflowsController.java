@@ -67,9 +67,12 @@ public class DurableWorkflowsController {
                                                 limit);
     }
 
+    /** {@code offset} and {@code limit} page the timeline; an absent or blank offset is the last page */
     @GetMapping(INSTANCE)
-    public ApiWorkflowInstanceDetail getInstance(@PathVariable String type, @PathVariable String workflowId) {
-        return durableWorkflowsApi.getInstance(principal(), WorkflowName.of(type), WorkflowId.of(workflowId))
+    public ApiWorkflowInstanceDetail getInstance(@PathVariable String type, @PathVariable String workflowId,
+                                                 @RequestParam(required = false) Long offset,
+                                                 @RequestParam(defaultValue = "100") int limit) {
+        return durableWorkflowsApi.getInstance(principal(), WorkflowName.of(type), WorkflowId.of(workflowId), offset, limit)
                                   .orElseThrow(() -> notFound(type, workflowId));
     }
 

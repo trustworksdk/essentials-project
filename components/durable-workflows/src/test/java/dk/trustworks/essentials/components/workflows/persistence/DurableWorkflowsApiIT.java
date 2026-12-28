@@ -68,14 +68,16 @@ class DurableWorkflowsApiIT extends AbstractWorkflowIT {
         assertThat(api.countRunningPerVersion("admin", Optional.of(NAME))).extracting(ApiRunningVersionCount::version).containsExactly(1, 2);
 
         // get: the timeline of facts and effects, and the steps with their attempts
-        var detail = api.getInstance("admin", NAME, id).orElseThrow();
+        var detail = api.getInstance("admin", NAME, id, null, 100).orElseThrow();
         assertThat(detail.instance().status()).isEqualTo("WAITING_SIGNAL");
         assertThat(detail.timeline()).extracting(ApiTimelineEntry::event).startsWith("WorkflowStarted", "ActivityScheduled");
         assertThat(detail.steps()).singleElement().satisfies(step -> {
             assertThat(step.step()).isEqualTo("reserve-stock");
             assertThat(step.state()).isEqualTo("COMPLETED");
         });
-        assertThat(api.getInstance("admin", NAME, WorkflowId.of("nobody"))).isEmpty();
+        assertThat(detail.timelineTotal()).isEqualTo(history(NAME, id).size());
+        assertThat(api.getInstance("admin", NAME, WorkflowId.of("nobody"), null, 100)).isEmpty();
+        assertThat(workflows.instanceHistory(NAME, id)).contains(new WorkflowInstanceHistory(workflows.status(NAME, id).orElseThrow(), workflows.history(NAME, id)));
 
         // shadow of the live instance: read-only, the Go scripted, ship stubbed
         var historyBefore = history(NAME, id).size();

@@ -19,13 +19,18 @@ package dk.trustworks.essentials.components.workflows.api;
 import java.util.List;
 
 /**
- * An instance with its history: the status read from the history (never behind it), the timeline of its current
- * generation, per step its attempts, and the dead letters that address that generation. Only this detail shows the dead
- * letters: {@link DurableWorkflowsApi#getInstances} does not return them
+ * An instance with its history: the status read from the history (never behind it), one page of the timeline of its
+ * current generation, every step of that generation with all its attempts, and the dead letters that address that
+ * generation. Only this detail shows the dead letters: {@link DurableWorkflowsApi#getInstances} does not return them
  *
- * @param deadLetters {@code null} when the queue's dead letters could not be read
+ * @param timeline       the page's entries, oldest first; an entry's {@code position} counts from the start of the history
+ * @param timelineTotal  how many entries the whole timeline has
+ * @param timelineOffset how many entries come before the page; beyond {@code timelineTotal} when the caller asked for that
+ * @param timelineLimit  the page size applied, after clamping
+ * @param deadLetters    {@code null} when the queue's dead letters could not be read
  */
-public record ApiWorkflowInstanceDetail(ApiWorkflowInstance instance, List<ApiTimelineEntry> timeline, List<ApiWorkflowStep> steps, ApiWorkflowDeadLetters deadLetters) {
+public record ApiWorkflowInstanceDetail(ApiWorkflowInstance instance, List<ApiTimelineEntry> timeline, int timelineTotal, long timelineOffset, int timelineLimit,
+                                        List<ApiWorkflowStep> steps, ApiWorkflowDeadLetters deadLetters) {
     public ApiWorkflowInstanceDetail {
         timeline = List.copyOf(timeline);
         steps = List.copyOf(steps);

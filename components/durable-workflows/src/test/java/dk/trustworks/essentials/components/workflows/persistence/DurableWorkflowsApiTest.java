@@ -16,6 +16,7 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import com.fasterxml.jackson.annotation.JsonValue;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.api.*;
@@ -31,6 +32,7 @@ import dk.trustworks.essentials.components.workflows.upgrade.*;
 import java.lang.reflect.Proxy;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -77,9 +79,8 @@ class DurableWorkflowsApiTest {
         engine = (DurableWorkflows) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{DurableWorkflows.class}, (proxy, method, args) -> {
             calls.add(method.getName());
             return switch (method.getName()) {
-                case "status" -> KNOWN.equals(args[1]) ? Optional.of(new WorkflowStatus(UpgradeFlow.V1.type(), KNOWN, 0, status, null, 0, null, null, T0, T0, null))
-                                                       : Optional.empty();
-                case "history" -> history;
+                case "status" -> KNOWN.equals(args[1]) ? Optional.of(knownStatus()) : Optional.empty();
+                case "instanceHistory" -> KNOWN.equals(args[1]) ? Optional.of(new WorkflowInstanceHistory(knownStatus(), history)) : Optional.empty();
                 case "resume" -> true;
                 case "deadLetters" -> {
                     if (deadLetters == null) {
@@ -103,6 +104,10 @@ class DurableWorkflowsApiTest {
         api = new DefaultDurableWorkflowsApi(security, engine, new DurableWorkflowsQueries(noDatabase, registry), registry);
     }
 
+    private WorkflowStatus knownStatus() {
+        return new WorkflowStatus(UpgradeFlow.V1.type(), KNOWN, 0, status, null, 0, null, null, T0, T0, null);
+    }
+
     private static List<HistoryEvent> history() {
         var input = new UpgradeFlow.Input("n", false, true, null);
         var failure = new Failure("java.lang.RuntimeException", "boom", false);
@@ -122,7 +127,7 @@ class DurableWorkflowsApiTest {
     void a_reader_reads_and_shadows_but_changes_nothing() {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
 
-        assertThat(api.getInstance("p", NAME, KNOWN)).isPresent();
+        assertThat(api.getInstance("p", NAME, KNOWN, null, 100)).isPresent();
         assertThat(api.shadow("p", NAME, shadowFromInput(List.of(), "LENIENT")).outcome()).isNotNull();
         assertThatThrownBy(() -> api.signal("p", NAME, KNOWN, go())).isInstanceOf(EssentialsSecurityException.class)
                                                                    .hasMessageContaining(DurableWorkflowsRoles.WORKFLOW_WRITER);
@@ -142,7 +147,7 @@ class DurableWorkflowsApiTest {
         assertThat(api.signal("p", NAME, KNOWN, go())).isTrue();
         assertThat(api.cancel("p", NAME, KNOWN, "x")).isTrue();
         assertThat(api.upgrade("p", NAME, KNOWN, 2)).contains(new ApiUpgradeResult(NAME.toString(), 2));
-        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN)).isInstanceOf(EssentialsSecurityException.class)
+        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN, null, 100)).isInstanceOf(EssentialsSecurityException.class)
                                                                   .hasMessageContaining(DurableWorkflowsRoles.WORKFLOW_READER);
         assertThatThrownBy(() -> api.shadow("p", NAME, shadowFromInput(List.of(), "LENIENT"))).isInstanceOf(EssentialsSecurityException.class);
         assertThatThrownBy(() -> api.countRunningPerVersion("p", Optional.empty())).isInstanceOf(EssentialsSecurityException.class);
@@ -152,13 +157,13 @@ class DurableWorkflowsApiTest {
     void essentials_admin_may_do_both() {
         granted.add(EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName());
 
-        assertThat(api.getInstance("p", NAME, KNOWN)).isPresent();
+        assertThat(api.getInstance("p", NAME, KNOWN, null, 100)).isPresent();
         assertThat(api.terminate("p", NAME, KNOWN, "x")).isTrue();
     }
 
     @Test
     void nobody_without_a_role_gets_anything() {
-        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN)).isInstanceOf(EssentialsSecurityException.class);
+        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN, null, 100)).isInstanceOf(EssentialsSecurityException.class);
         assertThatThrownBy(() -> api.signal("p", NAME, KNOWN, go())).isInstanceOf(EssentialsSecurityException.class);
     }
 
@@ -482,7 +487,7 @@ class DurableWorkflowsApiTest {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
         granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
 
-        var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
+        var detail = api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow();
 
         assertThat(detail.instance().status()).isEqualTo("WAITING_SIGNAL");
         assertThat(detail.timeline()).extracting(ApiTimelineEntry::kind).containsExactly("FACT", "EFFECT", "ENGINE", "FACT");
@@ -493,7 +498,79 @@ class DurableWorkflowsApiTest {
             assertThat(step.attempts()).extracting(ApiStepAttempt::outcome).containsExactly("FAILED", "COMPLETED");
             assertThat(step.attempts().getFirst().error()).isEqualTo("boom");
         });
-        assertThat(api.getInstance("p", NAME, WorkflowId.of("unknown"))).isEmpty();
+        assertThat(api.getInstance("p", NAME, WorkflowId.of("unknown"), null, 100)).isEmpty();
+    }
+
+    /** A payload that counts how often it is written as JSON */
+    private record CountedPayload(AtomicInteger written) {
+        @JsonValue
+        String json() {
+            return "payload-" + written.incrementAndGet();
+        }
+    }
+
+    @Test
+    void a_reader_without_the_payload_role_costs_no_payload_serialization() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        var written = new AtomicInteger();
+        history = List.of(new SignalReceived(new CountedPayload(written), T0), new SignalReceived(new CountedPayload(written), T0));
+
+        assertThat(api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow().timeline()).extracting(ApiTimelineEntry::payloadType)
+                                                                              .containsOnly(CountedPayload.class.getName());
+        assertThat(written).hasValue(0);
+    }
+
+    @Test
+    void a_payload_reader_costs_only_the_payloads_of_the_page() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
+        var written = new AtomicInteger();
+        history = Collections.nCopies(10, new SignalReceived(new CountedPayload(written), T0));
+
+        assertThat(api.getInstance("p", NAME, KNOWN, 4L, 3).orElseThrow().timeline()).extracting(entry -> entry.payload().asString())
+                                                                                      .containsExactly("payload-1", "payload-2", "payload-3");
+        assertThat(written).hasValue(3);
+        assertThat(calls).as("the history is read once").containsExactly("instanceHistory", "deadLetters");
+    }
+
+    @Test
+    void the_timeline_is_paged_and_the_steps_cover_the_whole_history() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+
+        assertPage(0L, 3, 0, 0, 1, 2);
+        assertPage(3L, 3, 3, 3);
+        assertPage(1L, 2, 1, 1, 2);
+        assertPage(4L, 3, 4);
+        assertPage(Long.MAX_VALUE, 3, Long.MAX_VALUE);
+        // no offset: the newest entries
+        assertPage(null, 3, 1, 1, 2, 3);
+        assertPage(null, 4, 0, 0, 1, 2, 3);
+        assertPage(null, 100, 0, 0, 1, 2, 3);
+
+        var last = api.getInstance("p", NAME, KNOWN, 3L, 1).orElseThrow();
+        assertThat(last.steps()).singleElement().satisfies(step -> assertThat(step.attempts()).extracting(ApiStepAttempt::outcome).containsExactly("FAILED", "COMPLETED"));
+    }
+
+    private void assertPage(Long offset, int limit, long expectedOffset, Integer... positions) {
+        var detail = api.getInstance("p", NAME, KNOWN, offset, limit).orElseThrow();
+        assertThat(detail.timeline()).as("offset %s, limit %s", offset, limit).extracting(ApiTimelineEntry::position).containsExactly(positions);
+        assertThat(detail.timelineTotal()).isEqualTo(4);
+        assertThat(detail.timelineOffset()).isEqualTo(expectedOffset);
+        assertThat(detail.timelineLimit()).isEqualTo(limit);
+    }
+
+    @Test
+    void a_timeline_page_is_clamped_and_a_range_out_of_bounds_is_refused() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        history = Collections.nCopies(DefaultDurableWorkflowsApi.MAX_PAGE_SIZE + 1, new SignalReceived("go", T0));
+
+        var detail = api.getInstance("p", NAME, KNOWN, 0L, Integer.MAX_VALUE).orElseThrow();
+        assertThat(detail.timeline()).hasSize(DefaultDurableWorkflowsApi.MAX_PAGE_SIZE);
+        assertThat(detail.timelineLimit()).isEqualTo(DefaultDurableWorkflowsApi.MAX_PAGE_SIZE);
+        assertThat(detail.timelineTotal()).isEqualTo(DefaultDurableWorkflowsApi.MAX_PAGE_SIZE + 1);
+
+        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN, -1L, 100)).isInstanceOf(IllegalArgumentException.class).hasMessage("offset must be >= 0");
+        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN, null, 0)).isInstanceOf(IllegalArgumentException.class).hasMessage("limit must be >= 1");
     }
 
     // ------------------------------------------------------------------------------------------------ payload redaction
@@ -502,7 +579,7 @@ class DurableWorkflowsApiTest {
     void a_reader_without_the_payload_role_gets_payload_types_but_no_payloads() {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
 
-        var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
+        var detail = api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow();
         assertThat(detail.timeline()).extracting(ApiTimelineEntry::payload).containsOnlyNulls();
         assertThat(detail.timeline()).extracting(ApiTimelineEntry::payloadType)
                                      .containsExactly(UpgradeFlow.Input.class.getName(), UpgradeFlow.Reserve.class.getName(), null, String.class.getName());
@@ -527,13 +604,13 @@ class DurableWorkflowsApiTest {
         history = List.of(new FactIgnored(new Fact.ActivityCompleted(StepId.of("ship"), "secret-result"), "instance is COMPLETED", T0),
                           new FactIgnored(new Fact.SignalReceived(new UpgradeFlow.Go("secret-signal")), "instance is COMPLETED", T0));
 
-        assertThat(api.getInstance("p", NAME, KNOWN).orElseThrow().timeline())
+        assertThat(api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow().timeline())
                 .extracting(ApiTimelineEntry::summary)
                 .containsExactly("ignored ActivityCompleted[step=ship, result=<redacted java.lang.String>]: instance is COMPLETED",
                                  "ignored SignalReceived[signal=<redacted " + UpgradeFlow.Go.class.getName() + ">]: instance is COMPLETED");
 
         granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
-        var summaries = api.getInstance("p", NAME, KNOWN).orElseThrow().timeline().stream().map(ApiTimelineEntry::summary).toList();
+        var summaries = api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow().timeline().stream().map(ApiTimelineEntry::summary).toList();
         assertThat(summaries.get(0)).contains("secret-result");
         assertThat(summaries.get(1)).contains("secret-signal");
     }
@@ -543,7 +620,7 @@ class DurableWorkflowsApiTest {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
         granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
 
-        var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
+        var detail = api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow();
         assertThat(detail.timeline().get(0).payload().get("name").asString()).isEqualTo("n");
         assertThat(detail.timeline().get(1).payload().get("prefix").asString()).isEqualTo("reserve:");
         assertThat(detail.timeline().get(3).payload().asString()).isEqualTo("reserved:n");
@@ -574,7 +651,7 @@ class DurableWorkflowsApiTest {
 
     private ApiWorkflowDeadLetters deadLettersReturnedFor(WorkflowDeadLetters ofEngine) {
         deadLetters = ofEngine;
-        return api.getInstance("p", NAME, KNOWN).orElseThrow().deadLetters();
+        return api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow().deadLetters();
     }
 
     @Test
@@ -582,7 +659,7 @@ class DurableWorkflowsApiTest {
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
         deadLetters = null;
 
-        var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
+        var detail = api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow();
 
         assertThat(detail.deadLetters()).isNull();
         assertThat(detail.timeline()).hasSize(4);
@@ -591,11 +668,11 @@ class DurableWorkflowsApiTest {
     @Test
     void the_payload_role_alone_reads_nothing_and_essentials_admin_gets_the_payloads() {
         granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
-        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN)).isInstanceOf(EssentialsSecurityException.class);
+        assertThatThrownBy(() -> api.getInstance("p", NAME, KNOWN, null, 100)).isInstanceOf(EssentialsSecurityException.class);
 
         granted.clear();
         granted.add(EssentialsSecurityRoles.ESSENTIALS_ADMIN.getRoleName());
-        assertThat(api.getInstance("p", NAME, KNOWN).orElseThrow().timeline().get(1).payload()).isNotNull();
+        assertThat(api.getInstance("p", NAME, KNOWN, null, 100).orElseThrow().timeline().get(1).payload()).isNotNull();
         assertThat(api.shadow("p", NAME, shadowWithPayloads()).result().asString()).isEqualTo("done");
     }
 

@@ -44,10 +44,13 @@
         versions: {},             // per type name, the versions that count lists (every registered one)
         upgrades: null,           // the registered upgrades (GET /workflows/upgrades); null when they could not be loaded
         selected: null,           // { type, workflowId }
+        timelineOffset: null,     // the first timeline entry of the detail's page; null for the last page, the newest entries
         flash: null,              // { kind, text } after an action
         shadow: { type: '', version: '', workflowId: '', input: '', stubs: '[]', signals: '[]', mode: 'STRICT', startingAt: '',
                   result: null, resultVersion: null, error: null }   // resultVersion: the version the run behind result asked for
     };
+    /* Timeline entries per page of the instance detail. The Flow card draws from the same page. */
+    const TIMELINE_PAGE = 200;
     /* The shadow form's fields and the wf.shadow property each is kept in */
     const SHADOW_FIELDS = { wfShType: 'type', wfShVersion: 'version', wfShId: 'workflowId', wfShMode: 'mode', wfShStart: 'startingAt',
                             wfShInput: 'input', wfShStubs: 'stubs', wfShSignals: 'signals' };
@@ -352,9 +355,15 @@
         const flash = flashed ? `<div class="banner banner-${flashed.kind === 'info' ? 'info' : 'warning'}"><span aria-hidden="true">${flashed.kind === 'info' ? '●' : '▲'}</span>
             <div>${esc(flashed.text)}</div></div>` : '';
         const close = '<div class="toolbar"><div class="spacer"></div><button class="btn btn-sm" data-wf-close>Close</button></div>';
+        const load = () => api(`/workflows/instances/${enc(type)}/${enc(workflowId)}?offset=${wf.timelineOffset ?? ''}&limit=${TIMELINE_PAGE}`);
         let detail;
         try {
-            detail = await api(`/workflows/instances/${enc(type)}/${enc(workflowId)}`);
+            detail = await load();
+            /* The page is past the end (the instance continued as new, so its history starts over): show the last page. */
+            if (detail.timeline.length === 0 && detail.timelineTotal > 0) {
+                wf.timelineOffset = null;
+                detail = await load();
+            }
         } catch (err) {
             /* card() escapes its title */
             return DETAIL_ANCHOR + card(`Instance ${workflowId}`, `${close}${flash}${errorState(err, READER)}`);
@@ -418,11 +427,26 @@
                          stepRows, { empty: 'No steps scheduled' }), null, true)
             + card('Timeline · facts, effects and engine records',
                    table([{ label: '#', num: true }, { label: 'At' }, { label: 'Kind' }, { label: 'Record' }, { label: 'Step' },
-                          { label: 'Attempt', num: true }, { label: 'Summary' }], timelineRows, { empty: 'No history' }), null, true);
+                          { label: 'Attempt', num: true }, { label: 'Summary' }], timelineRows, { empty: 'No history' }) + timelinePager(detail), null, true);
+    }
+
+    /* Which entries of the whole timeline the page holds, by the position its # column shows (from 0): #200–#399 of 1000 */
+    const timelineRange = (detail) => `#${num(detail.timelineOffset)}–#${num(detail.timelineOffset + detail.timeline.length - 1)} of ${num(detail.timelineTotal)}`;
+
+    /* Nothing when one page holds the whole timeline. Newest goes back to the last page, which follows the history on a refresh. */
+    function timelinePager(detail) {
+        const { timelineOffset: offset, timelineTotal: total, timelineLimit: limit } = detail;
+        const next = offset + detail.timeline.length;
+        if (offset === 0 && next >= total) return '';
+        return `<div class="pager">
+            <span>Entries ${timelineRange(detail)}</span>
+            <button class="btn btn-sm" data-wf-timeline="${Math.max(0, offset - limit)}" ${offset > 0 ? '' : 'disabled'}>Previous</button>
+            <button class="btn btn-sm" data-wf-timeline="${next}" ${next < total ? '' : 'disabled'}>Next</button>
+            <button class="btn btn-sm" data-wf-timeline="" ${next < total ? '' : 'disabled'}>Newest</button></div>`;
     }
 
     /* ── Flow ─────────────────────────────────────────────────────────────────────────────────
-       The instance's path, drawn from its history (the timeline and steps the detail call already returned): one
+       The instance's path, drawn from the page of the timeline shown below it and the steps, both already returned by the detail call: one
        column per transition, left to right. A column's head is the fact that triggered it; below it is what that
        transition decided (steps with their state now, timers, the end). An engine record that changes the course of
        the instance (an upgrade, a divergence, a resume, a termination, an engine failure) gets a column of its own.
@@ -456,8 +480,11 @@
 
     const shortType = (name) => (name ? String(name).replace(/^.*[.$]/, '') : '');
 
-    function flowHead(column) {
+    function flowHead(column, timelineOffset) {
         const e = column.head;
+        if (!e && timelineOffset > 0) {
+            return { label: 'Earlier transition', sub: 'it begins on an earlier timeline page' };
+        }
         if (!e) {
             return { label: 'Before the first fact', sub: '' };
         }
@@ -515,11 +542,15 @@
         const all = flowColumns(detail.timeline);
         const columns = all.slice(-FLOW_MAX_COLUMNS);
         const hidden = all.length - columns.length;
-        const cols = columns.map((column) => {
-            const head = flowHead(column);
-            const items = column.items.length
-                ? column.items.map((e) => flowItem(e, steps, detail.instance.currentStep)).join('')
-                : '<div class="wf-flow-none nil">nothing new</div>';
+        /* a page that is not the last can end inside a transition, so its last column may lack some or all of its items */
+        const more = detail.timelineOffset + detail.timeline.length < detail.timelineTotal;
+        const cols = columns.map((column, i) => {
+            const head = flowHead(column, detail.timelineOffset);
+            const drawn = column.items.map((e) => flowItem(e, steps, detail.instance.currentStep)).join('');
+            const cut = more && i === columns.length - 1;
+            const items = cut
+                ? `${drawn}<div class="wf-flow-none nil">may continue on the next timeline page</div>`
+                : drawn || '<div class="wf-flow-none nil">nothing new</div>';
             return `<li class="wf-flow-col">
                 <div class="wf-flow-head${column.marker ? ` wf-flow-marker wf-flow-${esc(column.marker)}` : ''}">
                   <strong>${esc(head.label)}</strong>
@@ -527,9 +558,11 @@
                   <span class="wf-flow-sub">${column.head ? ts(column.head.at) : ''}</span></div>
                 <div class="wf-flow-items">${items}</div></li>`;
         }).join('');
-        const note = hidden > 0 ? `<div class="nil wf-flow-note">${num(hidden)} earlier transition${hidden === 1 ? '' : 's'} not drawn; the timeline below has every one</div>` : '';
+        const note = hidden > 0 ? `<div class="nil wf-flow-note">${num(hidden)} earlier transition${hidden === 1 ? '' : 's'} on this timeline page not drawn; the timeline below has every one</div>` : '';
+        const whole = detail.timelineOffset === 0 && detail.timeline.length >= detail.timelineTotal;
+        const page = whole ? '' : `<div class="nil wf-flow-note">Drawn from timeline entries ${timelineRange(detail)}; change the timeline page below to see other transitions</div>`;
         return card('Flow · the path this instance took',
-                    `${note}<div class="wf-flow-scroll"><ol class="wf-flow" aria-label="Transitions of the instance, oldest first">${cols}</ol></div>`);
+                    `${page}${note}<div class="wf-flow-scroll"><ol class="wf-flow" aria-label="Transitions of the instance, oldest first">${cols}</ol></div>`);
     }
 
     /* A payload shows only when the API returned one: null means none, or one withheld from this caller. */
@@ -827,11 +860,12 @@
             }
             if (e.target.closest('[data-wf-apply]')) { readFilters(); return refresh(); }
             if (e.target.closest('[data-wf-clear]')) {
-                Object.assign(wf, { type: '', version: '', statuses: new Set(), offset: 0, selected: null, flash: null });
+                Object.assign(wf, { type: '', version: '', statuses: new Set(), offset: 0, selected: null, timelineOffset: null, flash: null });
                 return refresh();
             }
             if (e.target.closest('[data-wf-close]')) {
                 wf.selected = null;
+                wf.timelineOffset = null;
                 wf.flash = null;
                 return refresh();
             }
@@ -840,12 +874,19 @@
                 wf.offset = Math.max(0, wf.offset + Number(pageBtn.dataset.wfPage) * wf.limit);
                 return refresh();
             }
+            const timelineBtn = e.target.closest('[data-wf-timeline]');
+            if (timelineBtn && !timelineBtn.disabled) {
+                const offset = timelineBtn.dataset.wfTimeline;
+                wf.timelineOffset = offset === '' ? null : Number(offset);
+                return refresh();
+            }
             /* The instance's button, or any other cell of its row: only an instance row holds a [data-wf-select]. */
             const select = e.target.closest('[data-wf-select]') ?? e.target.closest('tr')?.querySelector('[data-wf-select]');
             if (select) {
                 const picked = { type: select.dataset.type, workflowId: select.dataset.id };
                 const same = wf.selected && wf.selected.type === picked.type && wf.selected.workflowId === picked.workflowId;
                 wf.selected = same ? null : picked;
+                wf.timelineOffset = null;
                 wf.flash = null;
                 /* The re-render replaces the button: give focus back to this instance's, so the keyboard keeps its place. */
                 return Promise.resolve(refresh()).then(() => {

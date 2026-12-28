@@ -87,7 +87,7 @@ class WorkflowLimitsIT extends AbstractWorkflowIT {
         // the history shows nothing of it, so the admin API reports the instance's dead letters beside its status (G155)
         durableQueues.queueMessageAsDeadLetterMessage(EventLogDurableWorkflows.queueName(NAME), Message.of(new Resume(id, 1)), new IllegalStateException("another generation"));
         var api = new DefaultDurableWorkflowsApi(new EssentialsSecurityProvider.AllAccessSecurityProvider(), workflows, workflows.queries(), PhaseFiveFlow.registry());
-        var detail = api.getInstance("admin", NAME, id).orElseThrow();
+        var detail = api.getInstance("admin", NAME, id, null, 100).orElseThrow();
         assertThat(detail.instance().status()).isEqualTo("RUNNING");
         assertThat(detail.deadLetters().count()).isEqualTo(1);
         assertThat(detail.deadLetters().lastErrorType()).isEqualTo(WorkflowLimitExceededException.class.getName());
