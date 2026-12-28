@@ -68,8 +68,8 @@ Counting method: lines of Java in `src/main`, excluding the license header, blan
 |---|---|---|
 | Process logic | `ReconciliationImport` 95 | `ReconciliationProcess` 186 + `ProcessEvent` 17 + `ReconciliationProcessHandlers` 179 = 382 |
 | Step adapters | 7 activities 113 + `ReconciliationMessages` 27 = 140 | none (handlers call `ReconciliationSteps` directly) |
-| Dry-run guard | in the engine (`@WorkflowActivity(rollbackOnly = true)`) | `RollbackOnlyPreviews` 39 |
-| **Orchestration total** | **235** | **421** |
+| Dry-run guard | in the engine (`@WorkflowActivity(rollbackOnly = true)`) | `RollbackOnlyPreviews` 45 |
+| **Orchestration total** | **235** | **427** |
 | Wiring and entry point (not orchestration) | `ReconciliationApplication` 27 + `ReconciliationImports` 59 + `CausationRecordingMapper` 8 = 94, plus 19 lines of `application.yml` | `BaselineReconciliationApp` 190 |
 
 The two wiring rows are not like for like. The workflow version is a Spring Boot application: the PostgreSQL,
@@ -143,7 +143,7 @@ the handlers, and drain the queue before removing anything. Nothing checks that 
 
 The **rollback-only dry run of the domain** (step 4) exists in both: the engine's `rollbackOnly` activity, and the
 baseline's `RollbackOnlyPreviews`, which copies the engine's approach (own unit of work on its own thread, always
-rolled back, appends refused by an interceptor before they draw a `global_order`). It took about 40 lines and the
+rolled back, appends refused by an interceptor before they draw a `global_order`). It took about 45 lines and the
 knowledge that a savepoint is not enough because the repository appends at commit.
 
 A **dry run of the process** is where the two differ. The workflow version runs `ReconciliationImport` as a shadow run
@@ -163,7 +163,7 @@ timers, so the approval and expiry paths are tested only in the integration test
   together. That is easy to reason about, and the crash test passes without any lease logic.
 - **Fewer moving parts per step.** There are no activity adapter classes or request/result records; handlers call the
   domain directly. The adapters account for 140 of the workflow version's 235 lines.
-- **Freedom to deviate.** The parse checkpoint is simply the committed lines; the dry run guard is 40 lines the team
+- **Freedom to deviate.** The parse checkpoint is simply the committed lines; the dry run guard is 45 lines the team
   owns and can read.
 
 What the comparison bears out is the design's claim in its narrower form: the baseline can be made correct, and here

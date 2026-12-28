@@ -46,28 +46,39 @@ final class RollbackOnlyPreviews implements EventStoreInterceptor {
         this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory provided");
     }
 
+    /**
+     * Waits for the dry run without a time limit, so everything its thread can fail with, opening the unit of work and
+     * rolling it back included, must complete {@code outcome}
+     */
     <R> R run(Function<Handle, R> dryRun) {
         var outcome = new CompletableFuture<R>();
-        Thread.ofVirtual().name("recon-baseline-preview").start(() -> {
-            var unitOfWork = unitOfWorkFactory.getOrCreateNewUnitOfWork();
-            running.add(unitOfWork);
+        var thread = Thread.ofVirtual().name("recon-baseline-preview").start(() -> {
             try {
-                outcome.complete(dryRun.apply(unitOfWork.handle()));
+                outcome.complete(runInOwnUnitOfWork(dryRun));
             } catch (Throwable t) {
                 outcome.completeExceptionally(t);
-            } finally {
-                running.remove(unitOfWork);
-                unitOfWork.rollback();
             }
         });
         try {
             return outcome.get();
         } catch (InterruptedException e) {
+            thread.interrupt();
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Interrupted while waiting for a dry run", e);
         } catch (ExecutionException e) {
             if (e.getCause() instanceof RuntimeException re) throw re;
             throw new IllegalStateException("The dry run failed", e.getCause());
+        }
+    }
+
+    private <R> R runInOwnUnitOfWork(Function<Handle, R> dryRun) {
+        var unitOfWork = unitOfWorkFactory.getOrCreateNewUnitOfWork();
+        running.add(unitOfWork);
+        try {
+            return dryRun.apply(unitOfWork.handle());
+        } finally {
+            running.remove(unitOfWork);
+            unitOfWork.rollback();
         }
     }
 
