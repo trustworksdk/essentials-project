@@ -610,10 +610,10 @@ if (payment.byCard) {
       <figure class="code w">
         <figcaption>fulfilment/workflow/OrderFulfilmentSignals.kt (the warehouse's events become one signal type)</figcaption>
 <pre>@MessageHandler
-fun on(e: OrderPackagingRequested, message: OrderedMessage) = signal(e.id, WarehouseDecision.Packed(e.id))
+fun on(e: OrderPackagingRequested) = signal(e.id, WarehouseDecision.Packed(e.id))
 
 @MessageHandler
-fun on(e: OrderCancelled, message: OrderedMessage) = signal(e.id, WarehouseDecision.Cancelled(e.id, e.reason))</pre>
+fun on(e: OrderCancelled) = signal(e.id, WarehouseDecision.Cancelled(e.id, e.reason))</pre>
       </figure>
       <p class="small muted">A cancel after packing is not waited for: the flow has moved past the <code>"warehouse"</code> wait. In the processor version a cancel is not seen by the capture policy at all.</p>
     </div>

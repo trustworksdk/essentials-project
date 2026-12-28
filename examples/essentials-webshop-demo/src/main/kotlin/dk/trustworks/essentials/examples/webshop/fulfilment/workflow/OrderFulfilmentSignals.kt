@@ -21,7 +21,6 @@ import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorD
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreUnitOfWorkFactory
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.Inboxes
-import dk.trustworks.essentials.components.foundation.messaging.queue.OrderedMessage
 import dk.trustworks.essentials.components.workflows.DurableWorkflows
 import dk.trustworks.essentials.components.workflows.WorkflowId
 import dk.trustworks.essentials.components.workflows.WorkflowInstanceStatus
@@ -73,24 +72,24 @@ class OrderFulfilmentSignals(
 ) {
 
     @MessageHandler
-    fun on(e: OrderPlaced, message: OrderedMessage) {
+    fun on(e: OrderPlaced) {
         workflows.start(OrderFulfilment::class.java, WorkflowId.of(e.id), FulfilOrder(e.id, paymentProperties.reconcileCapturesAfter))
     }
 
     @MessageHandler
-    fun on(e: OrderPackagingRequested, message: OrderedMessage) = signal(e.id, WarehouseDecision.Packed(e.id))
+    fun on(e: OrderPackagingRequested) = signal(e.id, WarehouseDecision.Packed(e.id))
 
     @MessageHandler
-    fun on(e: OrderCancelled, message: OrderedMessage) = signal(e.id, WarehouseDecision.Cancelled(e.id, e.reason))
+    fun on(e: OrderCancelled) = signal(e.id, WarehouseDecision.Cancelled(e.id, e.reason))
 
     @MessageHandler
-    fun on(e: FundsCaptured, message: OrderedMessage) = signal(e.id, CaptureSettled.Captured(e.id, e.gatewayReference))
+    fun on(e: FundsCaptured) = signal(e.id, CaptureSettled.Captured(e.id, e.gatewayReference))
 
     @MessageHandler
-    fun on(e: FundsCaptureFailed, message: OrderedMessage) = signal(e.id, CaptureSettled.Failed(e.id, e.reason))
+    fun on(e: FundsCaptureFailed) = signal(e.id, CaptureSettled.Failed(e.id, e.reason))
 
     @MessageHandler
-    fun on(e: OrderShipped, message: OrderedMessage) = signal(e.id, Shipped(e.id, e.trackingNumber.toString()))
+    fun on(e: OrderShipped) = signal(e.id, Shipped(e.id, e.trackingNumber.toString()))
 
     private fun signal(orderId: OrderId, signal: Any) {
         val id = WorkflowId.of(orderId)
