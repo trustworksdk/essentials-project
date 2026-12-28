@@ -165,7 +165,8 @@ public interface EventStoreSubscriptionManager extends Lifecycle {
      *                                                                EventStream associated with the <code>aggregateType</code>
      * @param onlyIncludeEventsForTenant                              if {@link Optional#isPresent()} then only include events that belong to the specified {@link Tenant}, otherwise all Events matching the criteria are returned
      * @param maxBatchSize                                            the maximum batch size before processing
-     * @param maxLatency                                              the maximum time to wait before processing a partial batch
+     * @param maxLatency                                              the maximum time to wait before processing a partial batch, counted from its first event. While another batch is
+     *                                                                being handled a partial batch waits until that one ends
      * @param eventHandler                                            the event handler that will receive the published {@link PersistedEvent}'s in batches<br>
      *                                                                Exceptions thrown from the eventHandler are handled according to the manager's {@link SubscriptionErrorPolicy}, applied to the
      *                                                                batch as a whole - by default ({@link SubscriptionErrorPolicy#defaultPolicy()}) the batch is retried, then the subscription stops
@@ -381,7 +382,8 @@ public interface EventStoreSubscriptionManager extends Lifecycle {
      *                                                                EventStream associated with the <code>aggregateType</code>
      * @param onlyIncludeEventsForTenant                              if {@link Optional#isPresent()} then only include events that belong to the specified {@link Tenant}, otherwise all Events matching the criteria are returned
      * @param maxBatchSize                                            the maximum number of events in a batch
-     * @param maxLatency                                              the longest a partial batch waits for more events before it is handled
+     * @param maxLatency                                              the longest a partial batch waits for more events before it is handled, counted from its first event. While another
+     *                                                                batch is being handled a partial batch waits until that one ends
      * @param fencedLockAwareSubscriber                               Callback interface that will be called when the exclusive/fenced lock is acquired or released
      * @param eventHandler                                            the handler receiving the batches. Exceptions it throws are handled according to the
      *                                                                {@link SubscriptionErrorPolicy}, applied to the batch as a whole

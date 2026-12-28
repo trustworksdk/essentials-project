@@ -51,7 +51,9 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  *   <li>Only requests more events after batch processing completes, and then only up to
  *       <code>max(eventStorePollingBatchSize, 2 * maxBatchSize)</code> events requested and not yet handled.
  *       With an {@link EventStoreSubscription} implementation of your own, this limits each request only</li>
- *   <li>Supports max latency for processing partial batches</li>
+ *   <li>Supports max latency for processing partial batches, counted from the first event collected for the batch. While
+ *       another batch is being handled a partial batch keeps collecting events; if max latency has passed when that one
+ *       ends, it is handled then</li>
  * </ul>
  * Batches are handled on a single thread owned by this subscriber (not a JVM-wide scheduler), so a batch whose
  * {@link SubscriptionErrorPolicy.Mode#RETRY_N_THEN_SKIP} retries are backing off holds up only this subscription.
@@ -129,7 +131,17 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      */
     private final Scheduler                             batchHandlerScheduler;
     private final AtomicReference<ScheduledFuture<?>>   scheduledProcessing;
-    private final AtomicLong                            lastEventTimestamp;
+    /**
+     * {@link #firstEventCollectedAt} when no event has been collected since the last batch was taken
+     */
+    private static final long                           NO_EVENT_COLLECTED    = 0;
+    /**
+     * {@link System#nanoTime()} when the first event of the batch being collected arrived, or {@link #NO_EVENT_COLLECTED}.
+     * Set after the event was added to {@link #eventQueue} and cleared before a batch is taken from it, so an event left
+     * in the queue always has a time. That time can be an earlier event's, which only makes a batch partial sooner
+     */
+    private final AtomicLong                            firstEventCollectedAt = new AtomicLong(NO_EVENT_COLLECTED);
+    private final long                                  maxLatencyNanos;
     /**
      * Batches collected but not yet started: a batch is started only once the handling of the batch before it has ended,
      * I/O retries included (see {@link #startNextBatchIfIdle()})
@@ -179,7 +191,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      * @param eventStorePollingBatchSize The batch size used when polling events from the {@link EventStore}
      * @param eventStore                 The {@link EventStore} to use
      * @param maxBatchSize               The maximum number of events to include in a batch before processing
-     * @param maxLatency                 The maximum time to wait before processing a partial batch
+     * @param maxLatency                 The maximum time to wait before processing a partial batch, counted from its first event
      */
     BatchedPersistedEventSubscriber(BatchedPersistedEventHandler eventHandler,
                              EventStoreSubscription eventStoreSubscription,
@@ -211,7 +223,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      * @param eventStorePollingBatchSize            The batch size used when polling events from the {@link EventStore}
      * @param eventStore                            The {@link EventStore} to use
      * @param maxBatchSize                          The maximum number of events to include in a batch before processing
-     * @param maxLatency                            The maximum time to wait before processing a partial batch
+     * @param maxLatency                            The maximum time to wait before processing a partial batch, counted from its first event
      */
     BatchedPersistedEventSubscriber(BatchedPersistedEventHandler eventHandler,
                                            EventStoreSubscription eventStoreSubscription,
@@ -288,6 +300,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         this.eventStore = requireNonNull(eventStore, "No eventStore provided");
         this.maxBatchSize = maxBatchSize;
         this.maxLatency = requireNonNull(maxLatency, "No maxLatency provided");
+        this.maxLatencyNanos = TimeUnit.NANOSECONDS.convert(maxLatency);
         this.maxOutstandingEvents = Math.max(eventStorePollingBatchSize, 2L * maxBatchSize);
 
         requireTrue(eventStorePollingBatchSize > 0, "eventStorePollingBatchSize must be > 0");
@@ -302,7 +315,6 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         this.eventQueue = new ConcurrentLinkedQueue<>();
         this.queueSize = new AtomicInteger(0);
         this.processingLock = new ReentrantLock();
-        this.lastEventTimestamp = new AtomicLong(System.currentTimeMillis());
 
         // Create a daemon scheduler for the latency-based batch processing
         var executor = new ScheduledThreadPoolExecutor(1, r -> {
@@ -317,7 +329,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         this.scheduledProcessing = new AtomicReference<>();
 
         // Schedule the first check for partial batches
-        schedulePartialBatchProcessing();
+        schedulePartialBatchProcessing(maxLatencyNanos);
     }
 
     @Override
@@ -394,7 +406,10 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         // Add the event to our queue
         eventQueue.add(event);
         int currentSize = queueSize.incrementAndGet();
-        lastEventTimestamp.set(System.currentTimeMillis());
+        if (firstEventCollectedAt.get() == NO_EVENT_COLLECTED) {
+            // | 1: never NO_EVENT_COLLECTED
+            firstEventCollectedAt.set(System.nanoTime() | 1);
+        }
 
         log.trace("[{}-{}] Added event #{} to batch (batch size: {}/{})",
                   eventStoreSubscription.subscriberId(),
@@ -465,28 +480,22 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
     }
 
     /**
-     * Schedule a check for partial batch processing based on max latency
+     * Schedule a check for partial batch processing based on max latency. The check schedules the next one: when the batch
+     * being collected is due, or after max latency when none is
      */
-    private void schedulePartialBatchProcessing() {
+    private void schedulePartialBatchProcessing(long delayNanos) {
         // Cancel any existing scheduled task
         cancelScheduledProcessing();
 
         // Schedule a new check
         var future = scheduler.schedule(() -> {
+            var nextCheckNanos = maxLatencyNanos;
             try {
-                var currentTime   = System.currentTimeMillis();
-                var lastEventTime = lastEventTimestamp.get();
-                var currentSize   = queueSize.get();
-
-                // Process if we have events and have exceeded max latency
-                if (currentSize > 0 && currentTime - lastEventTime >= maxLatency.toMillis()) {
-                    log.debug("[{}-{}] Processing partial batch of {} events due to max latency ({} ms)",
-                              eventStoreSubscription.subscriberId(),
-                              eventStoreSubscription.aggregateType(),
-                              currentSize,
-                              maxLatency.toMillis());
-
-                    processBatchIfNotAlreadyProcessing();
+                var remainingNanos = nanosUntilPartialBatchIsDue();
+                if (remainingNanos > 0) {
+                    nextCheckNanos = remainingNanos;
+                } else {
+                    processPartialBatchIfDue();
                 }
             } catch (Throwable t) {
                 log.error("[{}-{}] Error in scheduled partial batch processing",
@@ -496,12 +505,38 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
             } finally {
                 // Reschedule for next check if not disposed
                 if (!isDisposed()) {
-                    schedulePartialBatchProcessing();
+                    schedulePartialBatchProcessing(nextCheckNanos);
                 }
             }
-        }, maxLatency.toMillis(), TimeUnit.MILLISECONDS);
+        }, delayNanos, TimeUnit.NANOSECONDS);
 
         scheduledProcessing.set(future);
+    }
+
+    /**
+     * @return how long until the batch being collected has waited max latency - 0 or less once it has, and max latency
+     * when no event has been collected
+     */
+    private long nanosUntilPartialBatchIsDue() {
+        var collectedAt = firstEventCollectedAt.get();
+        return collectedAt == NO_EVENT_COLLECTED ? maxLatencyNanos : maxLatencyNanos - (System.nanoTime() - collectedAt);
+    }
+
+    /**
+     * Process the batch being collected if it has waited max latency and no batch is being handled. While one is, a partial
+     * batch could only wait behind it, so it keeps collecting events instead - otherwise a handler slower than max latency
+     * would be handed ever more small batches. {@link #startNextBatchIfIdle()} calls this again once no batch is left
+     */
+    private void processPartialBatchIfDue() {
+        if (nanosUntilPartialBatchIsDue() > 0 || batchInFlight.get() || resumePointHeld || isStopped()) {
+            return;
+        }
+        log.debug("[{}-{}] Processing partial batch of {} events due to max latency ({})",
+                  eventStoreSubscription.subscriberId(),
+                  eventStoreSubscription.aggregateType(),
+                  queueSize,
+                  maxLatency);
+        processBatchIfNotAlreadyProcessing();
     }
 
     /**
@@ -541,6 +576,9 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      * Process the current batch of events
      */
     private void processBatch() {
+        // Before the events are taken: one added from here on sets it again, see firstEventCollectedAt
+        firstEventCollectedAt.set(NO_EVENT_COLLECTED);
+
         // Return early if queue is empty
         if (eventQueue.isEmpty()) {
             return;
@@ -677,9 +715,6 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                         // since gap-filled batches can complete out of order and must not rewind it
                         resumePoint.advanceResumeFromAndIncluding(lastEvent.globalEventOrder().increment());
                     }
-
-                    // Reschedule latency check
-                    schedulePartialBatchProcessing();
                 } finally {
                     batchHandlingEnded();
                 }
@@ -760,8 +795,10 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                 return;
             }
             batchInFlight.set(false);
+            // Re-checked after releasing: a batch added meanwhile by a thread that found batchInFlight set is started by the loop
             if (pendingBatches.isEmpty()) {
-                // Re-checked after releasing: a batch added meanwhile by a thread that found batchInFlight set is started by the loop
+                // A partial batch that became due while a batch was being handled was left for now
+                processPartialBatchIfDue();
                 disposeHandlerSchedulerIfIdle();
                 return;
             }

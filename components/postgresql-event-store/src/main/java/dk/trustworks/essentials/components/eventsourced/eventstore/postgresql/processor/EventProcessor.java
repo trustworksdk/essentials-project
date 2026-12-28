@@ -521,6 +521,7 @@ public abstract class EventProcessor extends AbstractEventProcessor {
     /**
      * The longest a partial batch waits for more events before it is forwarded, when {@link #getForwardBatchSize()} is
      * above {@code 1}. Default {@link #DEFAULT_BATCH_MAX_LATENCY}.
+     * Counted from the batch's first event. While another batch is being forwarded a partial batch waits until that one ends.
      *
      * @return the maximum time a partial batch waits
      */

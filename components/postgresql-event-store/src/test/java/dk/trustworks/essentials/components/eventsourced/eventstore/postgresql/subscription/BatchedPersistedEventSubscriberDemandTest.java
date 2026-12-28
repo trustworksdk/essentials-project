@@ -39,8 +39,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 /**
- * How many events {@link BatchedPersistedEventSubscriber} has requested but not handled yet. Mocks only: the test plays
- * the event store, and delivers no more events than the subscriber has requested.
+ * How many events {@link BatchedPersistedEventSubscriber} has requested but not handled yet, and how long it collects
+ * them for a partial batch. Mocks only: the test plays the event store, and delivers no more events than the subscriber
+ * has requested.
  */
 class BatchedPersistedEventSubscriberDemandTest {
     private static final SubscriberId  SUBSCRIBER_ID = SubscriberId.of("DemandSubscriber");
@@ -153,25 +154,113 @@ class BatchedPersistedEventSubscriberDemandTest {
         Awaitility.await().untilAsserted(() -> assertThat(outstanding()).isEqualTo(109));
     }
 
+    @Test
+    void max_latency_counts_from_the_first_event_of_the_batch_however_often_events_keep_arriving() {
+        var maxLatency     = Duration.ofMillis(400);
+        var firstHandledAt = new AtomicLong();
+        subscribe(100, 100, maxLatency, events -> {
+            firstHandledAt.compareAndSet(0, System.nanoTime());
+            handledBatches.add(events.size());
+            return 100;
+        });
+
+        var firstEvent       = nextEvent();
+        var firstDeliveredAt = System.nanoTime();
+        subscriber.onNext(firstEvent);
+        // One event per poll, i.e. far more often than maxLatency
+        Awaitility.await().pollInSameThread().atMost(Duration.ofSeconds(3)).pollInterval(Duration.ofMillis(40)).until(() -> {
+            deliver(1);
+            return !handledBatches.isEmpty();
+        });
+
+        // Not before maxLatency, and well before the 2 x maxLatency a check once per maxLatency could take
+        assertThat(Duration.ofNanos(firstHandledAt.get() - firstDeliveredAt)).isBetween(maxLatency, Duration.ofMillis(700));
+    }
+
+    @Test
+    void a_partial_batch_that_became_due_while_another_batch_was_handled_is_handled_when_that_one_ends() {
+        var maxLatency      = Duration.ofMillis(400);
+        var handling        = new AtomicBoolean();
+        var release         = new CompletableFuture<Void>();
+        var secondHandledAt = new AtomicLong();
+        subscribe(100, 2, maxLatency, events -> {
+            if (handling.compareAndSet(false, true)) {
+                release.join();
+            } else {
+                secondHandledAt.set(System.nanoTime());
+            }
+            handledBatches.add(events.size());
+            return 100;
+        });
+        // A full batch, handled at once, and then one event that has to wait for it
+        deliver(2);
+        Awaitility.await().untilTrue(handling);
+        deliver(1);
+        var collectedAt = System.nanoTime();
+
+        // By then the timer has found the event due and the first batch in flight, so its next check is a whole maxLatency later
+        var pastDue = maxLatency.plusMillis(50);
+        Awaitility.await().pollInterval(Duration.ofMillis(10)).until(() -> System.nanoTime() - collectedAt >= pastDue.toNanos());
+        var releasedAt = System.nanoTime();
+        release.complete(null);
+
+        awaitHandledBatches(2);
+        assertThat(handledBatches).containsExactly(2, 1);
+        // The timer alone would have taken about 350 ms
+        assertThat(Duration.ofNanos(secondHandledAt.get() - releasedAt)).isBetween(Duration.ZERO, Duration.ofMillis(200));
+    }
+
+    @Test
+    void events_arriving_while_a_batch_is_handled_are_collected_into_one_batch() {
+        var handling = new AtomicBoolean();
+        var release  = new CompletableFuture<Void>();
+        subscribe(100, 100, events -> {
+            handling.set(true);
+            release.join();
+            handledBatches.add(events.size());
+            return 100;
+        });
+        deliver(1);
+        Awaitility.await().untilTrue(handling);
+
+        // Each event arrives more than MAX_LATENCY after the one before it
+        var deliveredWhileHandling = new AtomicInteger();
+        Awaitility.await().pollInSameThread().pollInterval(MAX_LATENCY.multipliedBy(3)).until(() -> {
+            deliver(1);
+            return deliveredWhileHandling.incrementAndGet() == 10;
+        });
+        release.complete(null);
+
+        Awaitility.await().untilAsserted(() -> assertThat(handledBatches).containsExactly(1, 10));
+    }
+
     private long outstanding() {
         return requested.get() - delivered;
     }
 
     private void deliver(int events) {
         for (var i = 0; i < events; i++) {
-            delivered++;
-            var event = mock(PersistedEvent.class);
-            when(event.globalEventOrder()).thenReturn(GlobalEventOrder.of(delivered));
-            subscriber.onNext(event);
+            subscriber.onNext(nextEvent());
         }
+    }
+
+    private PersistedEvent nextEvent() {
+        delivered++;
+        var event = mock(PersistedEvent.class);
+        when(event.globalEventOrder()).thenReturn(GlobalEventOrder.of(delivered));
+        return event;
     }
 
     private void awaitHandledBatches(int batches) {
         Awaitility.await().pollInterval(Duration.ofMillis(2)).until(() -> handledBatches.size() == batches);
     }
 
-    @SuppressWarnings("unchecked")
     private void subscribe(int eventStorePollingBatchSize, int maxBatchSize, BatchedPersistedEventHandler handler) {
+        subscribe(eventStorePollingBatchSize, maxBatchSize, MAX_LATENCY, handler);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void subscribe(int eventStorePollingBatchSize, int maxBatchSize, Duration maxLatency, BatchedPersistedEventHandler handler) {
         var subscription = mock(EventStoreSubscription.class);
         when(subscription.subscriberId()).thenReturn(SUBSCRIBER_ID);
         when(subscription.aggregateType()).thenReturn(ORDERS);
@@ -201,7 +290,7 @@ class BatchedPersistedEventSubscriberDemandTest {
                                                          eventStorePollingBatchSize,
                                                          eventStore,
                                                          maxBatchSize,
-                                                         MAX_LATENCY,
+                                                         maxLatency,
                                                          SubscriptionErrorPolicy.skip());
         subscriber.onSubscribe(new Subscription() {
             @Override

@@ -467,6 +467,7 @@ public abstract class PartitionedViewEventProcessor extends AbstractEventProcess
 
     /**
      * The longest a partial batch waits for more events before it is forwarded. Default {@link #DEFAULT_BATCH_MAX_LATENCY}.
+     * Counted from the batch's first event. While another batch is being forwarded a partial batch waits until that one ends.
      *
      * @return the maximum time a partial batch waits
      */
