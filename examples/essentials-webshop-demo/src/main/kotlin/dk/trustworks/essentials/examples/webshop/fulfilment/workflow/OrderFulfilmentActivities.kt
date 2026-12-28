@@ -69,7 +69,7 @@ class LookUpPaymentTermsActivity(private val orderSummaries: OrderSummaryViewRep
         val summary = orderSummaries.findById(request.orderId.toString()).orElse(null)
         val total = summary?.total
         val method = summary?.paymentMethod
-        if (summary == null || !summary.placed || total == null || method == null) {
+        if (summary?.placed != true || total == null || method == null) {
             throw OrderNotProjectedYetException(request)
         }
         return PaymentTerms(total, method == PaymentMethod.CREDIT_CARD.name)
