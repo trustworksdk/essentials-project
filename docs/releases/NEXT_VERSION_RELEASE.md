@@ -553,7 +553,11 @@ Hardened before release (code review of the preview). Each item changed what an 
   `rollback`, `setAutoCommit` and `close` throw. Before, a hook that committed made the clear commit before the
   progress reset, and a crash in between left an empty view resuming at the head. New public
   `PageTransaction.guarded(OpenPage)` gives other code the same guard. A `ViewProjection` whose rebuild fails is
-  restarted if it was running; before, it stayed stopped.
+  restarted if it was running; before, it stayed stopped. It is not restarted when its handler outlives the bounded stop:
+  the rebuild is refused with an `IllegalStateException`, and you call `start()` once that handler has returned. If the
+  restart after a failed rebuild throws an exception (not an `Error`), the projection stays stopped and that exception is
+  suppressed in the rebuild's, which is the one thrown. In `ViewProjection.rebuild`, a failed rollback no longer replaces
+  the exception that caused it either; it is suppressed in that exception.
 - `EventReactor.reset(StartFrom)` also starts a running reactor again when the reset throws, or when
   `StartFrom.head()` finds no progress row (it returns `false`). Before, the reactor stayed stopped until something
   called `start()`. If the start after a failed reset fails too, the reactor stays stopped and that failure is a
