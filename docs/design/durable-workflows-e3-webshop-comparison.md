@@ -78,6 +78,7 @@ class OrderFulfilment : StepWorkflow<FulfilOrder, FulfilmentOutcome>() {
 
     override fun type(): WorkflowType = WorkflowType.of("OrderFulfilment", 1)
 
+    @Suppress("ReturnCount") // each return is one outcome of the order, given at the step of the business flow that decides it
     override fun run(order: FulfilOrder, ctx: StepContext): FulfilmentOutcome {
         val payment = ctx.step("look-up-payment", LookUpPaymentTerms(order.orderId), PaymentTerms::class.java)
 
@@ -124,7 +125,7 @@ class OrderFulfilment : StepWorkflow<FulfilOrder, FulfilmentOutcome>() {
 }
 ```
 
-(The file's license header, imports and class comment are left out here; it is 85 lines with them.)
+(The file's license header, imports and class comment are left out here; it is 86 lines with them.)
 
 Where the two differ in behaviour, which neither test suite can see because the events are the same:
 
@@ -144,7 +145,7 @@ Where the two differ in behaviour, which neither test suite can see because the 
 Counting method, as in the E1 comparison: lines of code in `src/main` (Kotlin here), excluding the license header,
 blank lines, comment and KDoc lines, `package` and `import` lines. Shared code (deciders, commands, events, the
 gateway, the views, the webhook endpoint) is excluded from both. The one-line `@ProcessorOrderFlow` added to each
-policy for the switch is not counted.
+policy for the switch is not counted, nor is the one-line `@Suppress` on `OrderFulfilment.run`.
 
 | | Durable workflow | Event processors |
 |---|---|---|

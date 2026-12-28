@@ -420,11 +420,12 @@ svg .ctr { text-anchor: middle; }
     </svg>
     </div>
     <figure class="code w">
-      <figcaption>fulfilment/workflow/OrderFulfilment.kt, lines 38-85 (85 lines in the file; licence header, imports and class KDoc above line 38)</figcaption>
+      <figcaption>fulfilment/workflow/OrderFulfilment.kt, lines 38-86 (86 lines in the file; licence header, imports and class KDoc above line 38)</figcaption>
 <pre><span class="k">class</span> OrderFulfilment : StepWorkflow&lt;FulfilOrder, FulfilmentOutcome&gt;() {
 
     <span class="k">override fun</span> type(): WorkflowType = WorkflowType.of("OrderFulfilment", 1)
 
+    @Suppress("ReturnCount") <span class="c">// each return is one outcome of the order, given at the step of the business flow that decides it</span>
     <span class="k">override fun</span> run(order: FulfilOrder, ctx: StepContext): FulfilmentOutcome {
         val payment = ctx.step("look-up-payment", LookUpPaymentTerms(order.orderId), PaymentTerms::class.java)
 
@@ -652,7 +653,7 @@ fun reconcileUnansweredCaptures() {
     <div class="col w">
       <h3 class="tag-flow">Workflow</h3>
       <figure class="code w">
-        <figcaption>fulfilment/workflow/OrderFulfilment.kt, lines 75-84</figcaption>
+        <figcaption>fulfilment/workflow/OrderFulfilment.kt, lines 76-85</figcaption>
 <pre>private fun awaitCaptureOutcome(order: FulfilOrder, payment: PaymentTerms, ctx: StepContext): CaptureSettled {
     for (round in 1..MAX_RE_ASKS) {
         val outcome = ctx.awaitSignal("capture-outcome-$round", CaptureSettled::class.java, order.reAskCaptureAfter)
@@ -716,8 +717,8 @@ fun reconcileUnansweredCaptures() {
     <thead><tr><th>Measure</th><th class="s">Event processors</th><th class="w">Durable workflow</th><th>How counted</th></tr></thead>
     <tbody>
       <tr><th>Files only in this version</th><td class="n">5</td><td class="n">5 + 1 yml</td><td>Processors: 3 classes + 2 JPA rows under <code>payment/automations/</code>. Workflow: the 5 files in <code>fulfilment/workflow/</code> and <code>application-workflow.yml</code>. <code>config/OrderFlow.kt</code> (the switch) is shared.</td></tr>
-      <tr><th>Code lines, orchestration</th><td class="n">208</td><td class="n">203</td><td>Lines in <code>src/main</code> after stripping <code>/* */</code> blocks (licence, KDoc), <code>//</code> lines, blank, <code>package</code> and <code>import</code> lines; one <code>@ProcessorOrderFlow</code> line removed per processor class. Processors: Hold 65, Capture 62, Reconciler 48, rows 17 + 16. Workflow: flow 36, activities 91, messages 24, signals 52; configuration 7 not included. The comparison doc gives 206 for the processors; the 2-line gap is in the two policies.</td></tr>
-      <tr><th>Lines with comments</th><td class="n">589</td><td class="n">504</td><td><code>wc -l</code> of the same files (workflow incl. configuration). Both are heavily commented teaching code.</td></tr>
+      <tr><th>Code lines, orchestration</th><td class="n">208</td><td class="n">203</td><td>Lines in <code>src/main</code> after stripping <code>/* */</code> blocks (licence, KDoc), <code>//</code> lines, blank, <code>package</code> and <code>import</code> lines; one <code>@ProcessorOrderFlow</code> line removed per processor class, and the <code>@Suppress</code> line on <code>OrderFulfilment.run</code>. Processors: Hold 65, Capture 62, Reconciler 48, rows 17 + 16. Workflow: flow 36, activities 91, messages 24, signals 52; configuration 7 not included. The comparison doc gives 206 for the processors; the 2-line gap is in the two policies.</td></tr>
+      <tr><th>Lines with comments</th><td class="n">589</td><td class="n">505</td><td><code>wc -l</code> of the same files (workflow incl. configuration). Both are heavily commented teaching code.</td></tr>
       <tr><th>Lines that state the order of steps</th><td class="n">0</td><td class="n">36</td><td>The body of <code>OrderFulfilment</code>. No processor file states the sequence.</td></tr>
       <tr><th>Event handlers</th><td class="n">9</td><td class="n">6</td><td><code>fun on(e:</code> methods: Hold policy 5, Capture policy 4; signal adapter 6 (1 start, 5 signals).</td></tr>
       <tr><th>Activities / step kinds</th><td class="n">n/a</td><td class="n">5</td><td><code>@WorkflowActivity</code> classes.</td></tr>

@@ -39,6 +39,7 @@ class OrderFulfilment : StepWorkflow<FulfilOrder, FulfilmentOutcome>() {
 
     override fun type(): WorkflowType = WorkflowType.of("OrderFulfilment", 1)
 
+    @Suppress("ReturnCount") // each return is one outcome of the order, given at the step of the business flow that decides it
     override fun run(order: FulfilOrder, ctx: StepContext): FulfilmentOutcome {
         val payment = ctx.step("look-up-payment", LookUpPaymentTerms(order.orderId), PaymentTerms::class.java)
 
