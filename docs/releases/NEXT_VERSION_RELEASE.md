@@ -331,7 +331,8 @@ method as the old processor did - payload, optionally an `OrderedMessage`, `@Mes
 forwarded exactly once; the enqueue joins that transaction through the `UnitOfWorkFactory` passed in, which must be the
 one the page transactions and the inbox's queues share. The event travels with its payload, queued under
 the key `<aggregateType>|<aggregateId>` and ordered by event order, with its metadata plus its aggregate type and event id
-under `EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` and `EVENT_ID_METADATA_KEY`; a handler's `OrderedMessage#getKey()`
+under `EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` and `EVENT_ID_METADATA_KEY`, and the event id also under
+`MessageMetaData.CAUSED_BY_EVENT_ID` unless the event's metadata already holds that key; a handler's `OrderedMessage#getKey()`
 is the plain aggregate id. Events of two aggregate types sharing an id therefore stay separate messages, with no order
 between them, and may be handled at the same time when more than one consumer, in one instance or across instances, serves
 the inbox: a handler that reads and saves one row for both types must guard against a lost update. Hooks,
@@ -486,6 +487,15 @@ Hardened before release (code review of the preview). Each item changed what an 
   not UUIDs, that array could pass PostgreSQL's 1 GB allocation limit, so the operator got a database error instead of
   the refusals. The scan now only counts, and one more query per kind of refused row reads its ten lowest global orders.
   The report is unchanged.
+- `EventLogInboxProcessor` puts the events of a page that a handler takes into its inbox with one
+  `Inbox.addMessagesReceived` call; a page with none makes no call. Before, it called `addMessageReceived` once per such
+  event, so catching up on a long history cost at least one database round trip per forwarded event, all inside the page
+  transaction. The messages' payload, key and order and the exactly-once forwarding are unchanged. Each message now
+  carries its event's id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key,
+  also when `CausationDurableQueuesInterceptor`, which wrote it before, is not registered. A `DurableQueuesInterceptor`
+  now sees one `QueueMessages` operation for such a page instead of a `QueueMessage` per forwarded event, and a
+  `MessageHandlerInterceptor` runs only around the processor's own handlers, no longer around the forwarding of each
+  event as well.
 - The event-log tail reader no longer lets an unrelated long transaction stall a type's `CONTIGUOUS` subscribers. A
   hole's candidate waited for every transaction of the database that held an xid, so a batch job, a migration or a
   session idle in a transaction after any write held the watermark of every type for its whole life. After a candidate
@@ -932,6 +942,8 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-21** — the event-log reference says that a message an `EventLogInboxProcessor` queues also carries its event's
+  id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key (§2.5).
 - **0.61.1-20** — the event-log reference says that the event-log migration also refuses while a session has
   `track_activities` off (§2.7).
 - **0.61.1-19** — the spring-postgresql-event-store reference says that `afterRollback` is also called after a commit

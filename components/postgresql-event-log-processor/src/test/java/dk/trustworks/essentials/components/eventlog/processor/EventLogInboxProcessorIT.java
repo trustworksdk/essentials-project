@@ -15,7 +15,7 @@
  */
 package dk.trustworks.essentials.components.eventlog.processor;
 
-import dk.trustworks.essentials.components.eventlog.ErrorSettings;
+import dk.trustworks.essentials.components.eventlog.*;
 import dk.trustworks.essentials.components.eventlog.processor.test_data.Added;
 import dk.trustworks.essentials.components.foundation.causation.CausationContext;
 import dk.trustworks.essentials.components.foundation.fencedlock.FencedLockManager;
@@ -29,6 +29,7 @@ import dk.trustworks.essentials.components.queue.shardowned.adapter.ShardOwnedDu
 import org.junit.jupiter.api.*;
 
 import java.lang.reflect.*;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -83,7 +84,11 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
         volatile CountDownLatch           release  = new CountDownLatch(0);
 
         Forwarding(List<String> aggregateTypes, Inboxes inboxes, Set<ProcessorMutant> mutants) {
-            super("forwarding", aggregateTypes, new EventLogProcessorDependencies(eventLog, serializer, source(SourceKind.JDBI, Set.of())), inboxes, unitOfWorkFactory);
+            this(aggregateTypes, inboxes, source(SourceKind.JDBI, Set.of()), mutants);
+        }
+
+        Forwarding(List<String> aggregateTypes, Inboxes inboxes, PageTransactionSource pages, Set<ProcessorMutant> mutants) {
+            super("forwarding", aggregateTypes, new EventLogProcessorDependencies(eventLog, serializer, pages), inboxes, unitOfWorkFactory);
             seams(AbstractProcessorIT.seams(mutants, Set.of()));
         }
 
@@ -122,11 +127,8 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
         return Inboxes.durableQueueBasedInboxes(durableQueues, mock(FencedLockManager.class));
     }
 
-    /**
-     * Inboxes whose inbox fails the enqueue of amount {@link #X} once, after the message was enqueued: the page fails
-     * after its enqueues and is redelivered
-     */
-    private Inboxes failingOnceAfterEnqueueOfX(AtomicBoolean failed) {
+    /** Inboxes whose inbox notes the enqueue of a page holding amount {@link #X} */
+    private Inboxes notingEnqueueOfX(AtomicBoolean enqueuedX) {
         var real = inboxes();
         return proxy(Inboxes.class, (proxy, method, args) -> {
             var result = invoke(method, real, args);
@@ -135,13 +137,32 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
             }
             return proxy(Inbox.class, (inboxProxy, inboxMethod, inboxArgs) -> {
                 var inboxResult = invoke(inboxMethod, inbox, inboxArgs);
-                if (inboxMethod.getName().equals("addMessageReceived") && inboxArgs[0] instanceof Message message
-                        && message.getPayload() instanceof Added added && added.amount() == X && failed.compareAndSet(false, true)) {
-                    throw new IllegalStateException("fails once after the enqueue of " + X);
+                if ("addMessagesReceived".equals(inboxMethod.getName()) && inboxArgs[0] instanceof List<?> messages
+                        && messages.stream().anyMatch(message -> message instanceof Message m && m.getPayload() instanceof Added added && added.amount() == X)) {
+                    enqueuedX.set(true);
                 }
                 return inboxResult == inbox ? inboxProxy : inboxResult;
             });
         });
+    }
+
+    /**
+     * Page transactions whose commit fails once, rolled back, for the first page that enqueued amount {@link #X}: the page
+     * fails after its enqueue returned and is redelivered. Failing in the inbox call instead would also roll back an
+     * enqueue made in a unit of work of its own
+     */
+    private PageTransactionSource failingOnceAfterEnqueueOfX(AtomicBoolean enqueuedX, AtomicBoolean failed) {
+        var real = source(SourceKind.JDBI, Set.of());
+        return () -> {
+            var page = real.begin();
+            return proxy(PageTransactionSource.OpenPage.class, (proxy, method, args) -> {
+                if ("commit".equals(method.getName()) && enqueuedX.getAndSet(false) && failed.compareAndSet(false, true)) {
+                    page.rollback();
+                    throw new SQLException("fails once after the enqueue of " + X);
+                }
+                return invoke(method, page, args);
+            });
+        };
     }
 
     @Test
@@ -156,8 +177,9 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
 
     private void exactlyOnceArm(Set<ProcessorMutant> mutants) throws Exception {
         appendEvents(-1);
+        var enqueuedX = new AtomicBoolean();
         var failed    = new AtomicBoolean();
-        var processor = new Forwarding(List.of(ORDERS), failingOnceAfterEnqueueOfX(failed), mutants);
+        var processor = new Forwarding(List.of(ORDERS), notingEnqueueOfX(enqueuedX), failingOnceAfterEnqueueOfX(enqueuedX, failed), mutants);
         processor.start();
         try {
             var key = processor.projections().getFirst().key();

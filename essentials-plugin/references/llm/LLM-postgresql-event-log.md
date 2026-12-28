@@ -245,7 +245,8 @@ each event is forwarded **exactly once**. The `unitOfWorkFactory` passed in must
 the inbox's queues share (in Spring, the transaction-aware one); outside a page the enqueue fails. The forwarded message
 carries the payload, is queued under the key `<aggregateType>|<aggregateId>` (`EventLogPartitionedViewProcessor.qualifiedKey`)
 and ordered by event order, and carries the event's metadata plus its aggregate type and event id under
-`EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` / `EVENT_ID_METADATA_KEY`. A handler's `OrderedMessage.getKey()` is the
+`EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` / `EVENT_ID_METADATA_KEY`, and the event id also under
+`MessageMetaData.CAUSED_BY_EVENT_ID` unless the event's metadata already holds that key. A handler's `OrderedMessage.getKey()` is the
 plain aggregate id; ask `inbox().hasOrderedMessageQueuedForKey(...)` with the qualified key. Events of two aggregate types
 sharing an id have no order between them and may be handled at the same time when more than one consumer, in one instance
 or across instances, serves the inbox: a handler that reads and saves one row for both types must guard against a lost

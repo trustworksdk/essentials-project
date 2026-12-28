@@ -344,8 +344,8 @@ public abstract class EventLogViewProcessor implements Lifecycle {
 
     /**
      * How each projection applies its events: one event at a time through the {@link MessageHandler} methods. Package-private
-     * so a framework subclass that works on whole pages ({@link EventLogPartitionedViewProcessor}'s reading side) can
-     * apply a page at once.
+     * so a framework subclass that works on whole pages (the reading sides of {@link EventLogInboxProcessor} and
+     * {@link EventLogPartitionedViewProcessor}) can apply a page at once.
      */
     ViewProjection.Builder applier(ViewProjection.Builder builder) {
         return builder.on(Object.class, (event, context) -> handle(event));

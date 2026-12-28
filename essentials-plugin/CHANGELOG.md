@@ -3,6 +3,11 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-21 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-postgresql-event-log.md` says that a message an `EventLogInboxProcessor` queues also carries its
+  event's id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key.
+
 ## 0.61.1-20 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` says that the event-log migration also refuses while a session has the

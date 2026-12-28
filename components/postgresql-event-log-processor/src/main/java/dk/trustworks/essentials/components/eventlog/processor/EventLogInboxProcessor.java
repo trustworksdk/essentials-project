@@ -54,15 +54,16 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * <ul>
  *     <li>The events are read {@code CONTIGUOUS}, from {@link #startFrom()} (the beginning unless overridden), by one instance at a time (an
  *     {@link EventLogViewProcessor} inside). A page of up to {@link #forwardPageSize()} events is forwarded in one page
- *     transaction: every enqueue commits together with the subscription's progress, so each event is forwarded exactly
- *     once, at one commit per page (the old processor's {@code getForwardBatchSize()}).</li>
+ *     transaction, with one {@link Inbox#addMessagesReceived(List)} for those a handler takes: the enqueue commits
+ *     together with the subscription's progress, so each event is forwarded exactly once, at one commit per page (the old processor's {@code getForwardBatchSize()}).</li>
  *     <li>The enqueue joins the page transaction through {@code unitOfWorkFactory}, so that factory must be the one the
  *     inbox's queues and {@link EventLogProcessorDependencies#pageTransactions()} share - in Spring the transaction-aware
  *     one. Outside a page the enqueue fails.</li>
  *     <li>An event is forwarded with its payload (the old processor forwards a reference and reads the event back), queued
  *     under the key {@code <aggregateType>|<aggregateId>} ({@link EventLogPartitionedViewProcessor#qualifiedKey(String, String)})
  *     and ordered by event order, with the event's metadata plus its aggregate type under
- *     {@link #AGGREGATE_TYPE_METADATA_KEY} and its event id under {@link #EVENT_ID_METADATA_KEY}. A payload no handler
+ *     {@link #AGGREGATE_TYPE_METADATA_KEY} and its event id under {@link #EVENT_ID_METADATA_KEY} and, unless the event's
+ *     metadata already holds that key, under {@link MessageMetaData#CAUSED_BY_EVENT_ID}. A payload no handler
  *     takes is not forwarded; when every handled payload type is final it is not even read ({@link #eventTypeFilter()}).</li>
  *     <li>A handler sees the plain aggregate id as {@link OrderedMessage#getKey()}. Key order covers one aggregate of one
  *     aggregate type: events of two aggregate types sharing an id have no order between them, and may be handled at the
@@ -262,28 +263,39 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
     }
 
     /**
-     * Runs inside the page transaction: the enqueue joins the page's unit of work and commits with the page and its
-     * progress. Outside a page it fails.
+     * Runs inside the page transaction: one enqueue for the page's handled events, in page order. It joins the page's unit
+     * of work and commits with the page and its progress. Outside a page it fails.
      */
-    void forward(DeliveredEvent event) {
-        if (!handler.handlesMessageWithPayload(event.payload().getClass())) {
+    void forward(List<DeliveredEvent> page) {
+        var messages = new ArrayList<Message>(page.size());
+        for (var event : page) {
+            if (handler.handlesMessageWithPayload(event.payload().getClass())) {
+                messages.add(toMessage(event));
+            }
+        }
+        if (messages.isEmpty()) {
             return;
         }
-        var message = toMessage(event);
         if (seams.has(ProcessorMutant.INBOX_FORWARD_OUTSIDE_PAGE_TRANSACTION)) {
-            log.warn("[{}] MUTANT INBOX_FORWARD_OUTSIDE_PAGE_TRANSACTION: {} enqueued in a unit of work of its own", name, event.globalOrder());
-            ProcessorSeams.runOnOwnThread("eventlog-mutant-inbox-forward", () -> unitOfWorkFactory.usingUnitOfWork(() -> inbox.addMessageReceived(message)));
+            log.warn("[{}] MUTANT INBOX_FORWARD_OUTSIDE_PAGE_TRANSACTION: {} message(s) enqueued in a unit of work of their own", name, messages.size());
+            ProcessorSeams.runOnOwnThread("eventlog-mutant-inbox-forward", () -> unitOfWorkFactory.usingUnitOfWork(() -> inbox.addMessagesReceived(messages)));
             return;
         }
         unitOfWorkFactory.getRequiredUnitOfWork();
-        inbox.addMessageReceived(message);
+        inbox.addMessagesReceived(messages);
     }
 
-    /** @return the message queued for the event: its key names the aggregate type too, so two types sharing an id do not collide */
+    /**
+     * @return the message queued for the event: its key names the aggregate type too, so two types sharing an id do not
+     * collide. Its {@link MessageMetaData#CAUSED_BY_EVENT_ID} is the event's id, unless the event's metadata already holds
+     * that key, whose value is kept. It is set here because a page's messages are queued together, so no single event can
+     * be bound for {@link CausationDurableQueuesInterceptor} to record
+     */
     static ForwardedEvent toMessage(DeliveredEvent event) {
         var aggregateType = event.aggregateType().toString();
         var metaData      = messageMetaData(event);
         metaData.put(AGGREGATE_TYPE_METADATA_KEY, aggregateType);
+        metaData.putIfAbsent(MessageMetaData.CAUSED_BY_EVENT_ID, event.eventId().toString());
         return new ForwardedEvent(event.payload(), EventLogPartitionedViewProcessor.qualifiedKey(aggregateType, event.raw().aggregateId()), event.eventOrder().longValue(), metaData);
     }
 
@@ -327,10 +339,9 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
     }
 
     /**
-     * The reading side: an {@link EventLogViewProcessor} whose single handler takes every event and hands it to the
-     * owner's {@link #forward(DeliveredEvent)}, inside the page transaction. Kept apart from the owner because
-     * {@link EventLogViewProcessor} dispatches to the {@link MessageHandler} methods of {@code this}: were the owner itself
-     * the view processor, it would call its own handlers directly instead of forwarding.
+     * The reading side: an {@link EventLogViewProcessor} applying whole pages, each through the owner's
+     * {@link #forward(List)}, inside the page transaction. Kept apart from the owner, whose {@link MessageHandler} methods
+     * are the inbox consumer's to call, not the view processor's.
      */
     private static final class PageForwarder extends EventLogViewProcessor {
         private final EventLogInboxProcessor owner;
@@ -351,7 +362,7 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
             return Optional.of(errorSettings);
         }
 
-        /** The owner's filter: the forwarder's own handler takes every payload */
+        /** The owner's filter: the forwarder has no handlers to derive one from */
         @Override
         protected EventTypeFilter eventTypeFilter() {
             return owner.eventTypeFilter();
@@ -363,9 +374,9 @@ public abstract class EventLogInboxProcessor implements Lifecycle {
             return owner.startFrom();
         }
 
-        @MessageHandler
-        void handle(Object payload, DeliveredEvent event) {
-            owner.forward(event);
+        @Override
+        ViewProjection.Builder applier(ViewProjection.Builder builder) {
+            return builder.onPage((events, context) -> owner.forward(events));
         }
     }
 
