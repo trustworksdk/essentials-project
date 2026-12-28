@@ -497,17 +497,17 @@ svg .ctr { text-anchor: middle; }
     <div class="col s">
       <h3 class="tag-slice">Processor</h3>
       <figure class="code">
-        <figcaption>payment/automations/hold_funds_on_order_placed/HoldFundsOnOrderPlacedPolicy.kt, lines 97-139 (KDoc and logging trimmed)</figcaption>
+        <figcaption>payment/automations/hold_funds_on_order_placed/HoldFundsOnOrderPlacedPolicy.kt, lines 96-139 (KDoc and logging trimmed)</figcaption>
 <pre>@MessageHandler
-fun on(e: CheckOutRequested, message: OrderedMessage) =
+fun on(e: CheckOutRequested) =
     updateThenAct(e.orderId) { it.total = e.total }
 
 @MessageHandler
-fun on(e: PaymentDetailsAdded, message: OrderedMessage) =
+fun on(e: PaymentDetailsAdded) =
     updateThenAct(e.id) { it.paymentMethod = e.paymentMethod.name }
 
 @MessageHandler
-fun on(e: OrderPlaced, message: OrderedMessage) =
+fun on(e: OrderPlaced) =
     updateThenAct(e.id) { it.placed = true }
 <span class="c">… two more handlers record the outcome (HELD / REJECTED)</span>
 

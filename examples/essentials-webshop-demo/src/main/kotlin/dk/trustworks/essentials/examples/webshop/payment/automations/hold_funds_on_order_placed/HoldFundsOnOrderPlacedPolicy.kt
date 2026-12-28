@@ -22,7 +22,6 @@ import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorD
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreUnitOfWorkFactory
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.Inboxes
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler
-import dk.trustworks.essentials.components.foundation.messaging.queue.OrderedMessage
 import dk.trustworks.essentials.examples.webshop.payment.config.PaymentAggregateTypes
 import dk.trustworks.essentials.examples.webshop.payment.events.CreditCardHoldPlaced
 import dk.trustworks.essentials.examples.webshop.payment.events.CreditCardHoldRejected
@@ -95,23 +94,23 @@ class HoldFundsOnOrderPlacedPolicy(
     override fun startFrom(): StartFrom = StartFrom.head()
 
     @MessageHandler
-    fun on(e: CheckOutRequested, message: OrderedMessage) =
+    fun on(e: CheckOutRequested) =
         updateThenAct(e.orderId) { it.total = e.total }
 
     @MessageHandler
-    fun on(e: PaymentDetailsAdded, message: OrderedMessage) =
+    fun on(e: PaymentDetailsAdded) =
         updateThenAct(e.id) { it.paymentMethod = e.paymentMethod.name }
 
     @MessageHandler
-    fun on(e: OrderPlaced, message: OrderedMessage) =
+    fun on(e: OrderPlaced) =
         updateThenAct(e.id) { it.placed = true }
 
     @MessageHandler
-    fun on(e: CreditCardHoldPlaced, message: OrderedMessage) =
+    fun on(e: CreditCardHoldPlaced) =
         updateThenAct(e.id) { it.outcome = "HELD" }
 
     @MessageHandler
-    fun on(e: CreditCardHoldRejected, message: OrderedMessage) =
+    fun on(e: CreditCardHoldRejected) =
         updateThenAct(e.id) { it.outcome = "REJECTED" }
 
     /**
