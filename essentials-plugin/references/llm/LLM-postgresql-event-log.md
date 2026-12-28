@@ -595,6 +595,11 @@ session is hidden from it: another role's session, such as a monitoring tool's, 
 connected, `preflight()` refuses with `SESSIONS_HIDDEN` and `copyEpoch()` throws `IllegalStateException`, copying
 nothing; both messages name the grant.
 
+They refuse the same way while a session is connected with the PostgreSQL setting `track_activities` off. Such a session
+reports its transactions to no role, so the grant does not help: turn the setting on (`postgresql.conf`,
+`ALTER DATABASE`, `ALTER ROLE` or the session's own `SET`) and reconnect the session. Both messages then name the setting
+and the sessions' roles.
+
 ## Known limits
 
 - **Preview.** API, properties and table layout may change in a minor release.

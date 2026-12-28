@@ -166,6 +166,77 @@ class MigrationEpochIT extends AbstractMigrationIT {
     }
 
     @Test
+    void the_epoch_refuses_while_a_session_with_track_activities_off_has_an_append_in_flight() throws Exception {
+        // Such a session reports no xact_start, not even to a superuser: the epoch took the held append for no transaction
+        // and copied past its global_order
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        old.streams(TYPE, 2, 5);                                   // 1-10
+        var migration = migration(old);
+        migration.prepare();
+        var role = "\"" + postgres.getUsername() + "\"";
+        execute("ALTER ROLE " + role + " SET track_activities = off");
+        HeldWriter held;
+        try {
+            held = old.held(TYPE);                                 // 11, in flight
+            held.awaitInserted();
+        } finally {
+            execute("ALTER ROLE " + role + " RESET track_activities");
+        }
+        try {
+            old.stream(TYPE, 1);                                   // 12, committed
+            assertThatThrownBy(migration::copyEpoch).isInstanceOf(IllegalStateException.class)
+                                                    .hasMessageContaining("track_activities")
+                                                    .hasMessageContaining("roles: " + postgres.getUsername())
+                                                    .hasMessageNotContaining("GRANT");
+            assertThat(migration.status(TYPE).orElseThrow().copiedThrough()).isZero();
+            assertThat(migration.preflight().planRefusals()).extracting(PreflightReport.Refusal::kind).containsExactly(PreflightReport.RefusalKind.SESSIONS_HIDDEN);
+        } finally {
+            held.releaseAndJoin();
+        }
+        assertThat(migration.copyEpoch().rows()).isEqualTo(12);
+        assertThat(differingRows(old, TYPE, oldMax(old, TYPE))).isZero();
+    }
+
+    @Test
+    void preflight_refuses_a_transaction_begun_before_its_session_turned_track_activities_on() throws Exception {
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        try (var session = dataSource.getConnection(); var statement = session.createStatement()) {
+            statement.execute("SET track_activities = off");
+            session.setAutoCommit(false);
+            statement.execute("SELECT 1");
+            statement.execute("SET track_activities = on");
+            assertThat(migration(old).preflight().planRefusals()).extracting(PreflightReport.Refusal::kind).containsExactly(PreflightReport.RefusalKind.SESSIONS_HIDDEN);
+            session.commit();
+            assertThat(migration(old).preflight().passed()).isTrue();
+        }
+    }
+
+    @Test
+    void the_epoch_refuses_when_a_transaction_it_waits_for_turns_track_activities_off() throws Exception {
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        old.streams(TYPE, 2, 5);
+        var migration = migration(CopySettings.defaults().withEpochWaitTimeout(Duration.ofSeconds(20)), old);
+        migration.prepare();
+        try (var session = dataSource.getConnection(); var statement = session.createStatement()) {
+            session.setAutoCommit(false);
+            statement.execute("SELECT 1");
+            var epoch = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return migration.copyEpoch();
+                } catch (Exception e) {
+                    throw new CompletionException(e);
+                }
+            });
+            // The epoch's connection has asked for older transactions at least once
+            await(() -> queryLong("SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%pg_prepared_xacts%'") > 0, Duration.ofSeconds(10));
+            statement.execute("SET track_activities = off");
+            assertThatThrownBy(() -> epoch.get(30, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class).hasMessageContaining("track_activities");
+            session.rollback();
+        }
+        assertThat(migration.status(TYPE).orElseThrow().copiedThrough()).isZero();
+    }
+
+    @Test
     void the_throttle_holds_the_copy_rate() throws Exception {
         var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
         old.streams(TYPE, 10, 10);

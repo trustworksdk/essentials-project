@@ -84,6 +84,7 @@ public final class Migration {
                         EventLogSchema.EVENT_TYPES_TABLE + ", but the event log has " + Short.MAX_VALUE + " ids"));
             }
             hiddenSessions(connection).ifPresent(detail -> planRefusals.add(Refusal.of(RefusalKind.SESSIONS_HIDDEN, detail)));
+            untrackedSessions(connection).ifPresent(detail -> planRefusals.add(Refusal.of(RefusalKind.SESSIONS_HIDDEN, detail)));
             var report = new PreflightReport(reports, planRefusals);
             log.info("Migration pre-flight {}:\n{}", report.passed() ? "passed" : "REFUSED", report.describe());
             return report;
@@ -261,8 +262,10 @@ public final class Migration {
      * @return the epoch's report; on a wait timeout nothing was copied and the report names the blockers
      * @throws IllegalStateException if a type is not {@code COPYING} (not prepared, or already cut over), a row written
      *                               after pre-flight cannot be copied, the target was written by someone else, or the
-     *                               database has sessions whose transactions the migration's role may not see (nothing
-     *                               was copied; the message names the grant)
+     *                               database has sessions whose transactions the epoch cannot see: hidden from the
+     *                               migration's role (the message names the grant), or not reported because
+     *                               {@code track_activities} is off (the message names the setting); nothing was copied
+     *                               then
      */
     public EpochReport copyEpoch() throws SQLException {
         try (var connection = connection()) {
@@ -279,16 +282,16 @@ public final class Migration {
             }
             var waitStart = System.nanoTime();
             if (!seams.has(EPOCH_WITHOUT_WAIT)) {
-                // Once is enough: a session that connects after t0 cannot hold a transaction the epoch must wait for.
-                // Refused, not waited for: a connection pool's sessions stay hidden for as long as they are open
-                var hidden = hiddenSessions(connection);
-                if (hidden.isPresent()) {
-                    throw new IllegalStateException("Migration epoch refused, nothing copied: " + hidden.get());
-                }
+                // Refused, not waited for: a connection pool's sessions stay hidden for as long as they are open.
+                // Hidden sessions once: one that connects after t0 cannot hold a transaction the epoch must wait for
+                refuseEpochIf(hiddenSessions(connection));
+                refuseEpochIf(untrackedSessions(connection));
                 var deadline = waitStart + plan.settings().epochWaitTimeout().toNanos();
                 while (true) {
                     var blockers = olderTransactions(connection, t0);
                     if (blockers.isEmpty()) {
+                        // Again: a session can turn track_activities off in the transaction the epoch waited for
+                        refuseEpochIf(untrackedSessions(connection));
                         break;
                     }
                     if (System.nanoTime() - deadline >= 0) {
@@ -698,6 +701,25 @@ public final class Migration {
             return Optional.of("PostgreSQL hides the transactions of " + resultSet.getLong(1) + " sessions of this database (roles: " + resultSet.getString(2) + ") from the migration's role " +
                                        role + ", so an epoch could copy past an append still in flight there and lose it. Run GRANT pg_read_all_stats TO " + role +
                                        ", or migrate as a role that may see all of those sessions");
+        }
+    }
+
+    /** @return a sentence for the operator if sessions of this database do not report their transactions, else empty */
+    private static Optional<String> untrackedSessions(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement(UNTRACKED_SESSIONS); var resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                return Optional.empty();
+            }
+            return Optional.of(resultSet.getLong(1) + " sessions of this database (roles: " + resultSet.getString(2) + ") do not report their transactions, because the PostgreSQL setting " +
+                                       "track_activities is off for them or was when their transaction began, so an epoch could copy past an append still in flight there and lose it. " +
+                                       "Turn track_activities on where it is off (postgresql.conf, ALTER DATABASE, ALTER ROLE or the session's own SET) and reconnect those sessions. " +
+                                       "No role or privilege shows these transactions");
+        }
+    }
+
+    private static void refuseEpochIf(Optional<String> reason) {
+        if (reason.isPresent()) {
+            throw new IllegalStateException("Migration epoch refused, nothing copied: " + reason.get());
         }
     }
 

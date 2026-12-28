@@ -474,6 +474,13 @@ Hardened before release (code review of the preview). Each item changed what an 
   if no session is hidden from it: another role's session, such as a monitoring tool's, can be. If you already ran
   epochs as a role other than the old engine's, without that grant, and have not cut over, run `verifyAll()` after
   them: it compares every copied row again.
+- The event-log migration also refuses to copy while the database has a session with the PostgreSQL setting
+  `track_activities` off. Such a session reports its transactions to no role, not even a superuser, so an append in
+  flight there could be copied past and lost in the same way. `preflight()` and `prepare()` refuse with
+  `SESSIONS_HIDDEN` and `copyEpoch()` throws `IllegalStateException`, naming the setting and the sessions' roles. What to
+  do: turn `track_activities` on (it is on by default) and reconnect those sessions; `pg_read_all_stats` does not help
+  here. If you already ran epochs while such a session was writing to the old tables, and have not cut over, run
+  `verifyAll()` after them.
 - The event-log tail reader no longer lets an unrelated long transaction stall a type's `CONTIGUOUS` subscribers. A
   hole's candidate waited for every transaction of the database that held an xid, so a batch job, a migration or a
   session idle in a transaction after any write held the watermark of every type for its whole life. After a candidate
@@ -920,6 +927,8 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-20** — the event-log reference says that the event-log migration also refuses while a session has
+  `track_activities` off (§2.7).
 - **0.61.1-19** — the spring-postgresql-event-store reference says that `afterRollback` is also called after a commit
   that failed (§3).
 - **0.61.1-18** — the foundation reference says that a rollback to a savepoint also takes back a rollback-only mark made

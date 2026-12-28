@@ -61,11 +61,24 @@ final class MigrationStorage {
      * The sessions of this database whose activity PostgreSQL hides from the migration's role: their count, their roles
      * and the migration's own role; no row if there are none. {@link #OLDER_TRANSACTIONS} cannot see a transaction of
      * such a session. A visible session always has a {@code backend_start}; a row without a {@code usesysid} is a server
-     * process, not a session
+     * process, not a session. A visible session can still report no transaction: {@link #UNTRACKED_SESSIONS}
      */
     static final String HIDDEN_SESSIONS =
             "SELECT count(*), string_agg(DISTINCT coalesce(usename::text, usesysid::text), ', '), quote_ident(current_user) FROM pg_stat_activity " +
                     "WHERE datname = current_database() AND pid <> pg_backend_pid() AND usesysid IS NOT NULL AND backend_start IS NULL " +
+                    "HAVING count(*) > 0";
+    /**
+     * The sessions of this database that the migration's role may see but that do not report their transactions, because
+     * {@code track_activities} is off for them: their count and their roles; no row if there are none. PostgreSQL then
+     * shows the state {@code disabled} and no {@code xact_start}, to every role, so {@link #OLDER_TRANSACTIONS} cannot
+     * see a transaction of such a session. A transaction begun while the setting was off stays without
+     * {@code xact_start} after it is turned on; it is found here while its session is idle in it, not while it runs a
+     * statement: an {@code active} session without {@code xact_start} may just be about to begin a transaction
+     */
+    static final String UNTRACKED_SESSIONS =
+            "SELECT count(*), string_agg(DISTINCT coalesce(usename::text, usesysid::text), ', ') FROM pg_stat_activity " +
+                    "WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid() AND xact_start IS NULL " +
+                    "AND state IN ('disabled', 'idle in transaction', 'idle in transaction (aborted)') " +
                     "HAVING count(*) > 0";
 
     private final SourceTable         source;
