@@ -138,9 +138,10 @@ running. The `Inbox` write happens in the request's own transaction (`@Transacti
 if the message is safely stored, and consumption is `SingleGlobalConsumer` so two instances cannot both record an
 outcome for the same order and neither see the other's.
 
-The signature check is demo-grade — a shared secret, where the real thing is an HMAC over the raw body plus a
-timestamp, compared in constant time, with the timestamp checked so a captured callback cannot be replayed next
-week. What is *not* demo-grade is the decision to verify at all: this URL is public and it moves money.
+The signature check is demo-grade — the header carries the shared secret itself, where the real thing is an HMAC
+over the raw body plus a timestamp, with the timestamp checked so a captured callback cannot be replayed next week.
+What is *not* demo-grade is the constant-time comparison (`MessageDigest.isEqual`), or the decision to verify at
+all: this URL is public and it moves money.
 
 ## A timeout is not a failure
 

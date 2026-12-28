@@ -78,12 +78,12 @@ data class WebshopPaymentProperties(
     val webhookBaseUrl: String = "",
 
     /**
-     * Shared secret the webhook is signed with.
+     * Shared secret the gateway sends with every webhook, as it is, in the signature header.
      *
-     * A demo-grade stand-in for the real thing, which is an HMAC over the raw body plus a timestamp, compared in
-     * constant time, with the timestamp checked so a captured callback cannot be replayed a week later. What is
-     * *not* demo-grade is the decision to verify at all: a payment webhook endpoint is a public URL that moves
-     * money, and an unverified one lets anyone mark any order as paid.
+     * A demo-grade stand-in for the real thing, which is an HMAC over the raw body plus a timestamp, with the
+     * timestamp checked so a captured callback cannot be replayed a week later. What is *not* demo-grade is the
+     * constant-time comparison, or the decision to verify at all: a payment webhook endpoint is a public URL that
+     * moves money, and an unverified one lets anyone mark any order as paid.
      */
     val webhookSecret: String = "demo-gateway-secret",
 

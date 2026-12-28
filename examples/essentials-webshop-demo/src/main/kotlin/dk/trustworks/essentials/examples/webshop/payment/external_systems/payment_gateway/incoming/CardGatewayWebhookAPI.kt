@@ -36,6 +36,7 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RestController
+import java.security.MessageDigest
 import java.time.Duration
 
 /**
@@ -46,6 +47,11 @@ import java.time.Duration
  * into a timeout at the gateway, the gateway would retry, and the retry would race the request still running.
  * So the endpoint does exactly two things - verify the call is really from the gateway, and store the message
  * durably - and answers `202 Accepted`. The work happens afterwards, on a queue that can retry on *our* terms.
+ *
+ * **Do not copy the signature scheme.** The simulated gateway sends the shared secret itself in
+ * [SIGNATURE_HEADER], which ties the header to nothing in the request: whoever sees one callback can forge the
+ * next. A real gateway signs the raw body and a timestamp with an HMAC, and the receiver recomputes it and
+ * refuses an old timestamp - `WebhookSignatureVerifier` in `essentials-trading-demo` does exactly that.
  *
  * **Why an [Inbox] and not a thread pool.** Storing the message and acknowledging the caller must not come
  * apart: acknowledge first and a crash loses a settled payment, work first and the caller times out. The Inbox
@@ -70,7 +76,7 @@ class CardGatewayWebhookAPI(
     companion object {
         private val logger = LoggerFactory.getLogger(CardGatewayWebhookAPI::class.java)
 
-        /** Where the gateway puts the signature. Named here because the gateway simulator sends it. */
+        /** Where the gateway puts the shared secret. Named here because the gateway simulator sends it. */
         const val SIGNATURE_HEADER: String = "X-Gateway-Signature"
 
         /** The wait before the first redelivery, and the base the backoff multiplies for the ones after it. */
@@ -116,7 +122,7 @@ class CardGatewayWebhookAPI(
         @RequestHeader(value = SIGNATURE_HEADER, required = false) signature: String?,
         @RequestBody webhook: CaptureOutcomeWebhook
     ): ResponseEntity<Void> {
-        if (signature != properties.webhookSecret) {
+        if (!isFromTheGateway(signature)) {
             // This URL is public and it moves money. An unverified one lets anyone mark any order as paid.
             logger.warn("Rejected a capture callback for order '{}': bad signature", webhook.orderId)
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build()
@@ -138,4 +144,11 @@ class CardGatewayWebhookAPI(
         )
         return ResponseEntity.accepted().build()
     }
+
+    /**
+     * [MessageDigest.isEqual] and not `==`, which stops at the first difference and so lets the response time say
+     * how much of a guess was right.
+     */
+    private fun isFromTheGateway(signature: String?): Boolean =
+        signature != null && MessageDigest.isEqual(signature.toByteArray(), properties.webhookSecret.toByteArray())
 }
