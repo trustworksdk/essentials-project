@@ -91,6 +91,7 @@ SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 PIN_ROW = re.compile(r"^(\| `essentials\.version` \| \*\*)([^*]+)(\*\*.*)$", re.M)
 CHANGELOG_HEADING = re.compile(r"^## (\S+) — targets Essentials (\S+)\s*$", re.M)
 FENCE = re.compile(r"^\s*(```|~~~)")
+NUMBERED = re.compile(r"^(\d+)\.\s+(.*)$")
 NONE_SO_FAR = "None so far."
 
 
@@ -307,14 +308,22 @@ def is_placeholder(para: list[str], skeleton: list[list[str]]) -> bool:
 
 
 def toc(entries: list[tuple[int, str]]) -> list[str]:
+    """The table of contents as one list, since bullet and numbered entries side by side are two lists that touch
+    (MD032). Numbered when every section is, or all but the first, which then gets 0; otherwise bullets, with a
+    section's number kept in its link text."""
+    numbers = [NUMBERED.match(title) for level, title in entries if level == 2]
+    ordered = all(numbers[1:]) and any(numbers)
     out = ["## Table of contents", ""]
     for level, title in entries:
-        if level == 2:
-            m = re.match(r"^(\d+)\.\s+(.*)$", title)
-            out.append(f"{m.group(1)}. [{m.group(2)}](#{github_slug(title)})" if m
-                       else f"- [{title}](#{github_slug(title)})")
+        link = f"(#{github_slug(title)})"
+        if level != 2:
+            out.append(f"{'   ' if ordered else '  '}- [{title}]{link}")
+        elif not ordered:
+            out.append(f"- [{title}]{link}")
+        elif m := NUMBERED.match(title):
+            out.append(f"{m.group(1)}. [{m.group(2)}]{link}")
         else:
-            out.append(f"   - [{title}](#{github_slug(title)})")
+            out.append(f"0. [{title}]{link}")
     return out
 
 
@@ -842,6 +851,24 @@ Not published; listed because they are the reference for how to use the framewor
 |---|---|
 """
 
+# (case, headings as (level, title), table-of-contents entries expected)
+TOC_CASES = [
+    ("every section numbered",
+     [(2, "1. Breaking"), (3, "1.1 Queues"), (2, "3. Bug fixes")],
+     ["1. [Breaking](#1-breaking)", "   - [1.1 Queues](#11-queues)", "3. [Bug fixes](#3-bug-fixes)"]),
+    ("an unnumbered section before the numbered ones",
+     [(2, "Upgrade order"), (3, "Queues first"), (2, "1. Breaking"), (2, "2. New features")],
+     ["0. [Upgrade order](#upgrade-order)", "   - [Queues first](#queues-first)", "1. [Breaking](#1-breaking)",
+      "2. [New features](#2-new-features)"]),
+    ("an unnumbered section between numbered ones",
+     [(2, "1. Breaking"), (3, "1.1 Queues"), (2, "Upgrade order"), (2, "2. New features")],
+     ["- [1. Breaking](#1-breaking)", "  - [1.1 Queues](#11-queues)", "- [Upgrade order](#upgrade-order)",
+      "- [2. New features](#2-new-features)"]),
+    ("no section numbered",
+     [(2, "Breaking"), (2, "Bug fixes")],
+     ["- [Breaking](#breaking)", "- [Bug fixes](#bug-fixes)"]),
+]
+
 # (version, text, whole-version match expected)
 VERSION_RE_CASES = [
     ("9.8.2", "(9.8.2)", True),
@@ -921,6 +948,9 @@ def self_test() -> int:
     notes, reset = convert(version_re(marker).sub(v, SELF_TEST_NEXT), prev, v, f"*Covers everything since `{prev}`.*")
     report("convert: release notes", diff("notes", notes, SELF_TEST_NOTES))
     report("convert: reset NEXT_VERSION_RELEASE.md", diff("reset", reset, SELF_TEST_RESET))
+    for case, entries, want_entries in TOC_CASES:
+        want_toc = ["## Table of contents", "", *want_entries]
+        report(f"table of contents: {case}", diff("toc", "\n".join(toc(entries)), "\n".join(want_toc)))
     for ver, text, want in VERSION_RE_CASES:
         got = bool(version_re(ver).search(text))
         report(f"version_re({ver}) in {text!r}: {'matches' if want else 'no match'}",
