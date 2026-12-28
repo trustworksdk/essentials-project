@@ -78,7 +78,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   one component). Travels beside the fact in `engine.FactDetails`, as business key does; code that replays or copies a
   `FactEvent` must keep it (`FactDetails.of(event)`, which also skips the duplicate check: a carried signal's id is in
   `WorkflowStarted.previousSignalIds` too). Dedup: `HistoryView.hasReceivedSignal`, ids this generation
-  received plus its `WorkflowStarted.previousSignalIds` (scope: G156). `unconsumedSignals` returns payloads only; `TransitionLoop.withIds` finds their ids. New `HistoryView` field = bump
+  received plus its `WorkflowStarted.previousSignalIds` (scope: G156). Max length (`FactDetails.MAX_SIGNAL_ID_LENGTH`) checked
+  in `FactDetails.ofSignal` only, never in constructor: recorded id must always replay. `unconsumedSignals` returns payloads only; `TransitionLoop.withIds` finds their ids. New `HistoryView` field = bump
   `WorkflowSnapshots.FORMAT`. Tests `TransitionLoopTest`, `StepWorkflowTest`, `ContinueAsNewIT`.
 - Dead letters per instance (G155): `DurableWorkflows.deadLetters(type, id)` reads one page (`MAX_DEAD_LETTERS_EXAMINED`)
   of `wf:<name>`'s dead letters, matches current generation; never page further (`PostgresqlDurableQueues` returns them

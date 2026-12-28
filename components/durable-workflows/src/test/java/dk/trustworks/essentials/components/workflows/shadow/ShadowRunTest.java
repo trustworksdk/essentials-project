@@ -110,6 +110,16 @@ class ShadowRunTest {
     }
 
     @Test
+    void a_signal_id_above_256_characters_is_refused() {
+        var run = base();
+
+        assertThatThrownBy(() -> run.signal(Duration.ofHours(4), new Packed(), "e".repeat(257)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("at most 256 characters");
+        assertThat(run.signal(Duration.ofHours(4), new Packed(), "e".repeat(256)).run().outcome()).isEqualTo(new ShadowOutcome.Completed("shipped"));
+    }
+
+    @Test
     void a_signal_after_the_timeout_is_never_delivered_because_the_instance_has_stopped() {
         var result = base().signal(Duration.ofDays(4), new Packed()).run();
 

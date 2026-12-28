@@ -96,8 +96,10 @@ public interface DurableWorkflows {
      *
      * @param signalId names the signal within the instance and is the same on every redelivery, such as the id of the
      *                 event or message the signal is made from. The reason recorded with an ignored signal holds it, and
-     *                 every reader of the instance sees that reason, so it must not hold anything secret
-     * @throws IllegalArgumentException when {@code signalId} is null or blank
+     *                 every reader of the instance sees that reason, so it must not hold anything secret. At most 256
+     *                 characters ({@code FactDetails.MAX_SIGNAL_ID_LENGTH}); for a longer key, such as a URL, pass a hash of it
+     * @throws IllegalArgumentException when {@code signalId} is null, blank or longer than 256 characters; nothing is
+     *                                  recorded
      * @throws IllegalStateException    when the instance does not exist, has stopped and did not receive
      *                                  {@code signalId} before, or runs a version that is not registered in this
      *                                  deployment, also for a repeated id

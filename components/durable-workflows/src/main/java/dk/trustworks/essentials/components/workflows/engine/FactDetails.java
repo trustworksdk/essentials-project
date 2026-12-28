@@ -38,6 +38,13 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  *                          ignored; {@code null} otherwise
  */
 public record FactDetails(String businessKey, List<String> previousSignalIds, String signalId, boolean signalAccepted, Integer answeredAttempt) {
+    /**
+     * The maximum length of a signal id a sender gives, in {@code char}s ({@link String#length()}); {@link #ofSignal}
+     * refuses a longer one. Every id a generation received is written into the next generation's
+     * {@link WorkflowStarted#previousSignalIds()}, which no payload limit measures (G156).
+     */
+    public static final int MAX_SIGNAL_ID_LENGTH = 256;
+
     private static final FactDetails NONE = new FactDetails(null, List.of(), null, false, null);
 
     public FactDetails {
@@ -57,12 +64,19 @@ public record FactDetails(String businessKey, List<String> previousSignalIds, St
     }
 
     /**
-     * A signal as its sender delivers it.
+     * A signal as its sender delivers it. The length is checked here and not in the constructor, so a recorded signal is
+     * replayed ({@link #of(FactEvent)}) whatever the length of its id.
      *
      * @param signalId the optional signal id, or {@code null}
+     * @throws IllegalArgumentException when {@code signalId} is blank or longer than {@link #MAX_SIGNAL_ID_LENGTH}
      */
     public static FactDetails ofSignal(String signalId) {
-        return signalId == null ? NONE : new FactDetails(null, List.of(), signalId, false, null);
+        if (signalId == null) {
+            return NONE;
+        }
+        requireTrue(signalId.length() <= MAX_SIGNAL_ID_LENGTH,
+                    "A signal id must be at most " + MAX_SIGNAL_ID_LENGTH + " characters long, but this one has " + signalId.length());
+        return new FactDetails(null, List.of(), signalId, false, null);
     }
 
     /**

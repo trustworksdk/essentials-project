@@ -246,6 +246,9 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
         assertThat(newest.subList(newest.size() - 2, newest.size())).allMatch(HistoryEvent.FactIgnored.class::isInstance);
         assertThatThrownBy(() -> workflows.signal(PollFlow.class, id, new Go("go"), null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> workflows.signal(PollFlow.class, id, new Go("go"), " ")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> workflows.signal(PollFlow.class, id, new Go("go"), "e".repeat(257))).isInstanceOf(IllegalArgumentException.class)
+                                                                                                   .hasMessageContaining("at most 256 characters");
+        assertThat(history(id, 1)).as("a refused id records nothing").isEqualTo(newest);
     }
 
     @Test

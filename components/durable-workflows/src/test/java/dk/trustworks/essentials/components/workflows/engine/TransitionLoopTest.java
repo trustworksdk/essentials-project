@@ -416,6 +416,38 @@ class TransitionLoopTest {
     }
 
     @Test
+    void a_signal_id_above_the_maximum_length_is_refused_with_nothing_recorded() {
+        var definition = new Scripted((s, f) -> List.of());
+        loop.start(definition, ID, "in", T0);
+        var longest = "e".repeat(FactDetails.MAX_SIGNAL_ID_LENGTH);
+
+        assertThatThrownBy(() -> signal(loop, definition, longest + "e"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A signal id must be at most 256 characters long, but this one has 257");
+        assertThat(loop.store().load(WorkflowName.of("Scripted"), ID)).hasSize(1);
+
+        assertThat(signal(loop, definition, longest).appended()).containsExactly(new HistoryEvent.SignalReceived("go", T0, longest));
+    }
+
+    @Test
+    void a_recorded_signal_id_above_the_maximum_length_is_still_replayed_and_handed_on() {
+        var recordedId = "e".repeat(FactDetails.MAX_SIGNAL_ID_LENGTH + 1);
+        var recorded = new HistoryEvent.SignalReceived("go", T0, recordedId);
+        assertThat(FactDetails.of(recorded).signalId()).isEqualTo(recordedId);
+
+        var definition = carryingWithIds(List.of("go", "go", "go"), f -> List.of());
+        loop.start(definition, ID, "in", T0);
+        loop.store().append(WorkflowName.of("Scripted"), ID, 1, List.of(recorded));
+        signal(loop, definition, "e-2");
+        var newest = loop.continueAsNew(definition, ID, signal(loop, definition, "e-3"), null).lastGeneration();
+
+        assertThat(newest.appended()).containsExactly(new WorkflowStarted(definition.type(), "next", T0, null, List.of(recordedId, "e-2", "e-3")),
+                                                      recorded,
+                                                      new HistoryEvent.SignalReceived("go", T0, "e-2"),
+                                                      new HistoryEvent.SignalReceived("go", T0, "e-3"));
+    }
+
+    @Test
     void a_first_decide_that_continues_as_new_again_is_refused() {
         var definition = new Scripted((s, f) -> List.of(new Effect.ContinueAsNew("again")));
         var closed = loop.start(definition, ID, "in", T0);

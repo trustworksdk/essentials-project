@@ -107,7 +107,8 @@ public interface ShadowRun {
      * {@link #signal(Duration, Object)} with a signal id, as {@code DurableWorkflows.signal} takes one: a second signal
      * with the same id, or with an id the live instance already received, is ignored. The trace shows it with no effects.
      *
-     * @throws IllegalArgumentException when {@code signalId} is null or blank
+     * @param signalId at most 256 characters, as for {@code DurableWorkflows.signal}
+     * @throws IllegalArgumentException when {@code signalId} is null, blank or longer than 256 characters
      */
     ShadowRun signal(Duration after, Object signal, String signalId);
 
