@@ -17,7 +17,7 @@
 package dk.trustworks.essentials.components.workflows.dsl;
 
 import dk.trustworks.essentials.components.workflows.*;
-import dk.trustworks.essentials.components.workflows.engine.NonDeterministicWorkflowException;
+import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.shadow.*;
 import org.junit.jupiter.api.Test;
 
@@ -401,6 +401,104 @@ class StepWorkflowTest {
 
         // one signal, two waits: the first takes it, the second times out
         assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("early,none"));
+    }
+
+    /** Two approvals of one signal type; the second expires after a day */
+    static Object twoApprovals(String in, StepContext ctx) {
+        var first = ctx.awaitSignal("first", Ping.class);
+        var second = ctx.awaitSignal("second", Ping.class, Duration.ofDays(1));
+        return first.value() + "," + second.map(Ping::value).orElse("none");
+    }
+
+    @Test
+    void a_redelivered_signal_without_an_id_satisfies_the_next_wait_of_its_type() {
+        var result = shadow(StepWorkflowTest::twoApprovals)
+                .signal(Duration.ofHours(1), new Ping("ann"))
+                .signal(Duration.ofHours(2), new Ping("ann")).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ann,ann"));
+    }
+
+    @Test
+    void a_redelivered_signal_with_an_id_does_not_satisfy_the_next_wait_of_its_type() {
+        var result = shadow(StepWorkflowTest::twoApprovals)
+                .signal(Duration.ofHours(1), new Ping("ann"), "event-1")
+                .signal(Duration.ofHours(2), new Ping("ann"), "event-1").run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ann,none"));
+        assertThat(effectsOf(result, 2)).as("the redelivery").isEmpty();
+    }
+
+    @Test
+    void two_signals_with_an_equal_payload_and_ids_of_their_own_satisfy_two_waits() {
+        var result = shadow(StepWorkflowTest::twoApprovals)
+                .signal(Duration.ofHours(1), new Ping("ann"), "event-1")
+                .signal(Duration.ofHours(2), new Ping("ann"), "event-2").run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ann,ann"));
+    }
+
+    @Test
+    void carried_signals_with_ids_are_taken_once_each_across_two_continues_and_redeliveries_are_ignored() {
+        var result = shadow((in, ctx) -> onePingPerGeneration(in, ctx) + "," + ctx.awaitSignal("extra", Ping.class, Duration.ofDays(1)).map(Ping::value).orElse("none"))
+                .signal(Duration.ofMinutes(1), new Ping("a"), "event-1")
+                .signal(Duration.ofMinutes(2), new Ping("a"), "event-2")
+                .signal(Duration.ofMinutes(3), new Ping("c"), "event-3")
+                .signal(Duration.ofHours(2), new Ping("a"), "event-1")
+                .signal(Duration.ofHours(3), new Ping("a"), "event-2")
+                .signal(Duration.ofHours(4), new Ping("c"), "event-3")
+                .snapshotEvery(1)
+                .run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("in,a,a,c,none"));
+    }
+
+    @Test
+    void a_shadow_run_from_a_generation_that_was_given_a_carried_signal_replays_it() {
+        var flow = new Flow((in, ctx) -> {
+            var first = ctx.awaitSignal("first", Ping.class).value();
+            if ("in".equals(in)) {
+                ctx.awaitSignal("go", Req.class);
+                throw ctx.continueAsNew("next");
+            }
+            return first + "," + ctx.awaitSignal("second", Ping.class, Duration.ofDays(1)).map(Ping::value).orElse("none");
+        });
+        var id = WorkflowId.of("live-2");
+        var name = flow.type().name();
+        var loop = TransitionLoop.inMemory();
+        loop.start(flow, id, "in", START);
+        loop.transition(flow, id, new Fact.SignalReceived(new Ping("ann")), START, loop.store().load(name, id), FactDetails.ofSignal("event-1"));
+        loop.transition(flow, id, new Fact.SignalReceived(new Ping("bob")), START, loop.store().load(name, id), FactDetails.ofSignal("event-2"));
+        var closed = loop.transition(flow, id, new Fact.SignalReceived(new Req("go")), START);
+        loop.continueAsNew(flow, id, closed, null);
+
+        var result = ShadowRun.fromHistory(flow, id, 1, loop.generation(1).store().load(name, id))
+                              .signal(Duration.ofHours(1), new Ping("bob"), "event-2").run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("bob,none"));
+    }
+
+    @Test
+    void a_signal_id_that_is_null_or_blank_is_refused() {
+        var run = shadow(StepWorkflowTest::twoApprovals);
+
+        assertThatThrownBy(() -> run.signal(Duration.ZERO, new Ping("ann"), null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> run.signal(Duration.ZERO, new Ping("ann"), " ")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void a_shadow_run_from_a_live_instance_knows_the_signal_ids_in_its_history() {
+        var flow = new Flow(StepWorkflowTest::twoApprovals);
+        var id = WorkflowId.of("live-1");
+        var loop = TransitionLoop.inMemory();
+        loop.start(flow, id, "in", START);
+        loop.transition(flow, id, new Fact.SignalReceived(new Ping("ann")), START.plusSeconds(1), loop.store().load(flow.type().name(), id),
+                        FactDetails.ofSignal("event-1"));
+
+        var result = ShadowRun.fromHistory(flow, id, 0, loop.store().load(flow.type().name(), id))
+                              .signal(Duration.ofHours(1), new Ping("ann"), "event-1").run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("ann,none"));
     }
 
     @Test

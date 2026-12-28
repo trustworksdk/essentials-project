@@ -62,6 +62,7 @@ class HistoryJsonGoldenTest {
         // without a business key (written before phase 6, or started without one): the field is absent, not null
         records.put("WorkflowStarted-string-input", new WorkflowStarted(WorkflowType.of("OrderLifecycle", 1), "o-1", AT));
         records.put("WorkflowStarted-null-input", new WorkflowStarted(WorkflowType.of("OrderLifecycle", 1), null, AT));
+        records.put("WorkflowStarted-previous-signal-ids", new WorkflowStarted(WorkflowType.of("OrderLifecycle", 1), "o-1", AT, null, List.of("e-1", "e-2")));
         records.put("ActivityScheduled", new ActivityScheduled(STEP, "Accounts.Reserve", new GoldenPayloads.Reserve("a-1", 100),
                                                                new ActivityOptions(new RetrySchedule(Duration.ofSeconds(1), 2.0, Duration.ofMinutes(5), 10,
                                                                                                      Set.of(IllegalStateException.class)),
@@ -77,6 +78,7 @@ class HistoryJsonGoldenTest {
         records.put("TimerFired", new HistoryEvent.TimerFired(TIMER, AT));
         records.put("TimerCancelled", new TimerCancelled(TIMER, AT));
         records.put("SignalReceived", new HistoryEvent.SignalReceived(new GoldenPayloads.Fill("f-1", 60), AT));
+        records.put("SignalReceived-signal-id", new HistoryEvent.SignalReceived(new GoldenPayloads.Fill("f-1", 60), AT, "e-1"));
         records.put("CancelRequested", new HistoryEvent.CancelRequested("customer cancelled", AT));
         records.put("WorkflowCompleted", new WorkflowCompleted(GoldenPayloads.Outcome.SETTLED, AT));
         records.put("WorkflowFailed", new WorkflowFailed("step reserve failed: boom", AT));

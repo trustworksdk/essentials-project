@@ -417,6 +417,18 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     @Override
+    public void signal(WorkflowName type, WorkflowId id, Object signal, String signalId) {
+        requireNonNull(signal, "No signal provided");
+        requireNonNull(signalId, "No signalId provided");
+        factTransition(type, id, new Fact.SignalReceived(signal), FactDetails.ofSignal(signalId));
+    }
+
+    @Override
+    public void signal(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object signal, String signalId) {
+        signal(typeOf(definition).name(), id, signal, signalId);
+    }
+
+    @Override
     public void signal(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object signal) {
         signal(typeOf(definition).name(), id, signal);
     }
@@ -1365,15 +1377,22 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     // ------------------------------------------------------------------------------------------------ transition core
 
     private void factTransition(WorkflowName type, WorkflowId id, Fact fact) {
+        factTransition(type, id, fact, FactDetails.none());
+    }
+
+    private void factTransition(WorkflowName type, WorkflowId id, Fact fact, FactDetails details) {
         requireNonNull(type, "No type provided");
         requireNonNull(id, "No id provided");
         inUnitOfWork(() -> transition(type, id, false, Optional.empty(), tx -> {
             requireExisting(type, id, tx);
-            if (tx.view.isStopped()) {
+            // G156: a redelivery of a signal the instance already received is recorded as ignored instead of being refused
+            // because the instance stopped. It still fails when the instance's version is not registered or its history is
+            // full
+            if (tx.view.isStopped() && !tx.view.hasReceivedSignal(details.signalId())) {
                 throw new IllegalStateException("Workflow " + type + "/" + id + " is " + tx.view.status() + "; " +
                                                 fact.getClass().getSimpleName() + " refused");
             }
-            tx.appended(tx.loop.transition(definitionOf(type, id, tx.view), id, fact, tx.at, tx.history));
+            tx.appended(tx.loop.transition(definitionOf(type, id, tx.view), id, fact, tx.at, tx.history, details));
             return null;
         }));
     }
@@ -1462,7 +1481,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * Phase 8 (decisions G3, G9, G98-G100): the transition appended {@code WorkflowContinuedAsNew} to generation n; in
      * the same savepoint, the old generation's snapshot rows and leases are deleted, the head row moves to n+1, and
      * generation n+1 starts (stream {@code <id>~<n+1>}, {@code WorkflowStarted} with the new input, the same version
-     * and business key) with its first {@code decide}, whose effects are enqueued for n+1. The signals generation n left
+     * and business key, and the signal ids handed on (G156)) with its first {@code decide}, whose effects are enqueued for n+1. The signals generation n left
      * unconsumed are delivered to n+1 there too, one transition each; when one of them makes n+1 continue as new as well,
      * the head row moves on to the newest generation, and only that one's effects are enqueued. The old generation's open
      * steps and pending timers are abandoned: their queue messages carry generation n and are acknowledged and ignored

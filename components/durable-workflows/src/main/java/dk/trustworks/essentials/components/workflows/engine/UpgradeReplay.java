@@ -76,8 +76,7 @@ public final class UpgradeReplay {
             }
             TransitionResult<?> result;
             try {
-                result = loop.transition(definition, id, fact.fact(), fact.at(), store.load(name, id),
-                                         fact instanceof WorkflowStarted started ? started.businessKey() : null);
+                result = loop.transition(definition, id, fact.fact(), fact.at(), store.load(name, id), FactDetails.of(fact));
             } catch (RuntimeException e) {
                 return refused(version + " failed while replaying " + describe(fact) + ": " + e);
             }

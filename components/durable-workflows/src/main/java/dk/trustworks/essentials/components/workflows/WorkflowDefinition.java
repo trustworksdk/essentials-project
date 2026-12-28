@@ -80,6 +80,9 @@ public interface WorkflowDefinition<INPUT, STATE> {
      * keeps a signal for later either returns it here or puts it in the input it continues with; the engine carries
      * nothing else over. A {@link dk.trustworks.essentials.components.workflows.dsl.StepWorkflow} returns the signals no
      * {@code awaitSignal} of its run took.
+     * <p>
+     * Return the payloads as they were received: the engine finds the signal id of each one by comparing it with the
+     * received signals, and delivers a payload that equals none of them without an id.
      *
      * @param state the state after the transition that continued as new
      * @return the signals to deliver to the next generation

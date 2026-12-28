@@ -65,11 +65,51 @@ public interface DurableWorkflows {
     WorkflowType start(WorkflowType type, WorkflowId id, Object input, StartOptions options);
 
     /**
-     * Delivers a signal. Refused for an unknown or completed instance.
+     * Delivers a signal. Refused for an unknown or stopped instance.
+     * <p>
+     * Every call is a signal of its own, also one with an equal payload. An Inbox handler that calls this may run more
+     * than once for one message, and the second signal can then satisfy a later wait for the same signal type: one
+     * approval would approve two steps. Such a caller uses {@link #signal(WorkflowName, WorkflowId, Object, String)}, or
+     * the workflow checks the payload itself (an {@code Approved} that names the step it approves).
+     *
+     * @throws IllegalStateException when the instance does not exist or has stopped
      */
     void signal(WorkflowName type, WorkflowId id, Object signal);
 
+    /**
+     * {@link #signal(WorkflowName, WorkflowId, Object)} for the type of {@code definition}.
+     */
     void signal(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object signal);
+
+    /**
+     * Delivers a signal at most once per {@code signalId} (G156). When the instance has already received a signal with
+     * this id, the call returns normally and the signal is recorded in the history as ignored, whatever its payload:
+     * the definition never sees it. That also holds when the instance has stopped since. A repeated id still fails when
+     * the instance's version is not registered in this deployment, or its history is full. A signal with a new id is
+     * refused for an unknown or stopped instance, as {@link #signal(WorkflowName, WorkflowId, Object)} is.
+     * <p>
+     * An instance knows the ids its current generation received and those that generation was started with
+     * ({@code WorkflowStarted.previousSignalIds}). A {@code continueAsNew} hands on the ids the closing generation
+     * received, not those it was started with, so after two continues an id counts as new again. A generation that starts
+     * and ends within one continue, on a signal carried over to it, hands on both and does not count as one of the two.
+     * A signal carried over by a {@code continueAsNew} keeps its id.
+     *
+     * @param signalId names the signal within the instance and is the same on every redelivery, such as the id of the
+     *                 event or message the signal is made from. The reason recorded with an ignored signal holds it, and
+     *                 every reader of the instance sees that reason, so it must not hold anything secret
+     * @throws IllegalArgumentException when {@code signalId} is null or blank
+     * @throws IllegalStateException    when the instance does not exist, has stopped and did not receive
+     *                                  {@code signalId} before, or runs a version that is not registered in this
+     *                                  deployment, also for a repeated id
+     * @throws WorkflowLimitExceededException when the payload is too large, or the history is full, also for a repeated
+     *                                        id: an ignored signal is an entry in it too
+     */
+    void signal(WorkflowName type, WorkflowId id, Object signal, String signalId);
+
+    /**
+     * {@link #signal(WorkflowName, WorkflowId, Object, String)} for the type of {@code definition}.
+     */
+    void signal(Class<? extends WorkflowDefinition<?, ?>> definition, WorkflowId id, Object signal, String signalId);
 
     /**
      * Requests cancellation: the instance runs its compensations, then fails.
@@ -203,6 +243,8 @@ public interface DurableWorkflows {
      *     whether it comes from {@link #completeActivity} or {@link #failActivity}, or from an external activity attempt
      *     that was still running when the instance stopped. Where the engine takes snapshots, it can also write a new
      *     {@code wf_snapshots} row. A later call purges both once the instance qualifies again</li>
+     *     <li>a signal redelivered with a signal id the instance already received does the same, because it is recorded
+     *     as ignored too</li>
      *     <li>the exception is a late {@link #completeActivity} or {@link #failActivity} for a generation that had
      *     continued as new: the restored {@code wf_instances} row names that older generation, so a later call does not
      *     purge it until a rebuild of the view, or a late outcome of the current generation, has replaced it with the

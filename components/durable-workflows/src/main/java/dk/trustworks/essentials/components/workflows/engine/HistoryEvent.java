@@ -64,12 +64,23 @@ public sealed interface HistoryEvent {
     /**
      * @param businessKey the optional business key given to {@code start} ({@link StartOptions}), or {@code null}; added
      *                    in phase 6 and written only when present, so a history written before it reads as having none
+     * @param previousSignalIds the signal ids this generation was started with, handed on by a
+     *                          {@code continueAsNew} so a redelivery of one of them is still recognised (G156); written
+     *                          only when there are any. They are the ids the generation before this one received and,
+     *                          when that one started and ended within one continue, the ids it was started with
      */
     record WorkflowStarted(WorkflowType type, @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object input, Instant at,
-                           @JsonInclude(JsonInclude.Include.NON_NULL) String businessKey) implements FactEvent {
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String businessKey,
+                           @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> previousSignalIds) implements FactEvent {
         public WorkflowStarted {
             requireNonNull(type, "No type provided");
             requireNonNull(at, "No at provided");
+            previousSignalIds = previousSignalIds == null ? List.of() : List.copyOf(previousSignalIds);
+        }
+
+        /** A start that carries no signal ids over */
+        public WorkflowStarted(WorkflowType type, Object input, Instant at, String businessKey) {
+            this(type, input, at, businessKey, List.of());
         }
 
         /** A start without a business key */
@@ -104,7 +115,20 @@ public sealed interface HistoryEvent {
         }
     }
 
-    record SignalReceived(@JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object signal, Instant at) implements FactEvent {
+    /**
+     * @param signalId the optional id the sender gave the signal, or {@code null} (G156); written only when present
+     */
+    record SignalReceived(@SuppressFBWarnings(value = "JACKSON_UNSAFE_DESERIALIZATION",
+                                              justification = "The mapper (WorkflowJson) does not limit the class name read back, but no caller supplies it: Jackson writes it from "
+                                                              + "the signal's own class, and it is read from the application's own database. The admin API takes a payload type "
+                                                              + "from a caller only through the allow-list in WorkflowPayloadTypes")
+                          @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS, include = JsonTypeInfo.As.WRAPPER_OBJECT) Object signal, Instant at,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) String signalId) implements FactEvent {
+        /** A signal without an id */
+        public SignalReceived(Object signal, Instant at) {
+            this(signal, at, null);
+        }
+
         @Override
         public Fact fact() {
             return new Fact.SignalReceived(signal);
@@ -253,24 +277,34 @@ public sealed interface HistoryEvent {
     }
 
     /**
-     * A fact that arrived when the instance could not take it: after it stopped, for a step that is not open, or for a
-     * timer that is not pending. Recorded, so nothing is lost, but neither folded nor decided.
+     * A fact that arrived when the instance could not take it: after it stopped, for a step that is not open, for a
+     * timer that is not pending, or a signal whose id was already received. Recorded, so nothing is lost, but neither
+     * folded nor decided.
      */
     record FactIgnored(Fact fact, String reason, Instant at) implements HistoryEvent {
     }
 
     /**
-     * @return the history entry that records {@code fact} at {@code at}
+     * @return the history entry that records {@code fact} at {@code at}, without {@link FactDetails}
      */
     static FactEvent of(Fact fact, WorkflowType type, Instant at) {
+        return of(fact, type, at, FactDetails.none());
+    }
+
+    /**
+     * @param details recorded with a start or a signal; ignored for any other fact
+     * @return the history entry that records {@code fact} at {@code at}
+     */
+    static FactEvent of(Fact fact, WorkflowType type, Instant at, FactDetails details) {
         requireNonNull(fact, "No fact provided");
         requireNonNull(at, "No at provided");
+        requireNonNull(details, "No details provided");
         return switch (fact) {
-            case Fact.Started started -> new WorkflowStarted(type, started.input(), at);
+            case Fact.Started started -> new WorkflowStarted(type, started.input(), at, details.businessKey(), details.previousSignalIds());
             case Fact.ActivityCompleted completed -> new ActivityCompleted(completed.step(), completed.result(), at);
             case Fact.ActivityFailed failed -> new ActivityFailed(failed.step(), failed.failure(), at);
             case Fact.TimerFired fired -> new TimerFired(fired.timer(), at);
-            case Fact.SignalReceived signal -> new SignalReceived(signal.signal(), at);
+            case Fact.SignalReceived signal -> new SignalReceived(signal.signal(), at, details.signalId());
             case Fact.CancelRequested cancel -> new CancelRequested(cancel.reason(), at);
             case Fact.Upgraded upgraded -> new UpgradeAnnounced(upgraded.from(), upgraded.to(), at);
         };

@@ -313,6 +313,104 @@ class TransitionLoopTest {
         assertThat(second.appended().getLast()).isEqualTo(new HistoryEvent.WorkflowContinuedAsNew("in", 2, T0.plusSeconds(1)));
     }
 
+    private TransitionResult<List<Fact>> signal(TransitionLoop generation, Scripted definition, String signalId) {
+        return generation.transition(definition, ID, new SignalReceived("go"), T0, generation.store().load(WorkflowName.of("Scripted"), ID),
+                                     FactDetails.ofSignal(signalId));
+    }
+
+    @Test
+    void a_repeated_signal_id_is_recorded_as_ignored_also_after_the_instance_stopped() {
+        var definition = new Scripted((s, f) -> s.size() == 3 ? List.of(complete("done")) : List.of());
+        loop.start(definition, ID, "in", T0);
+
+        var first = signal(loop, definition, "e-1");
+        var repeated = signal(loop, definition, "e-1");
+        var second = signal(loop, definition, "e-2");
+        var afterStop = signal(loop, definition, "e-2");
+
+        assertThat(first.appended()).containsExactly(new HistoryEvent.SignalReceived("go", T0, "e-1"));
+        assertThat(repeated.appended()).containsExactly(new FactIgnored(new SignalReceived("go"), "signal id 'e-1' was already received", T0));
+        assertThat(repeated.state()).as("not folded").hasSize(2);
+        assertThat(second.view().status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
+        assertThat(afterStop.appended()).containsExactly(new FactIgnored(new SignalReceived("go"), "signal id 'e-2' was already received", T0));
+    }
+
+    @Test
+    void a_signal_id_is_remembered_for_the_generation_after_the_one_that_received_it() {
+        var definition = new Scripted((s, f) -> f instanceof SignalReceived ? List.of(new Effect.ContinueAsNew("in")) : List.of());
+        loop.start(definition, ID, "in", T0);
+        var next = loop.continueAsNew(definition, ID, signal(loop, definition, "e-1"), null).lastGeneration();
+
+        assertThat(next.appended().getFirst()).isEqualTo(new WorkflowStarted(WorkflowType.of("Scripted", 1), "in", T0, null, List.of("e-1")));
+        assertThat(signal(loop.generation(1), definition, "e-1").ignored()).isTrue();
+
+        // generation 2 carries generation 1's own ids only, so the list does not grow with every generation
+        var third = loop.generation(1).continueAsNew(definition, ID, signal(loop.generation(1), definition, "e-2"), null).lastGeneration();
+        assertThat(((WorkflowStarted) third.appended().getFirst()).previousSignalIds()).containsExactly("e-2");
+        assertThat(signal(loop.generation(2), definition, "e-1").ignored()).isFalse();
+    }
+
+    private Scripted carryingWithIds(List<Object> carried, Function<Fact, List<Effect>> decider) {
+        return new Scripted((s, f) -> s.getFirst().equals(new Started("in")) ? (s.size() == 4 ? List.of(new Effect.ContinueAsNew("next")) : List.of()) : decider.apply(f)) {
+            @Override
+            public List<Object> unconsumedSignals(List<Fact> state) {
+                return state.getFirst().equals(new Started("in")) ? carried : List.of();
+            }
+        };
+    }
+
+    /** Generation 0 receives the equal signals "go" with the ids e-1, e-2 and e-3 and continues as new on the third */
+    private Continuation<List<Fact>> continueWithIds(Scripted definition) {
+        loop.start(definition, ID, "in", T0);
+        signal(loop, definition, "e-1");
+        signal(loop, definition, "e-2");
+        return loop.continueAsNew(definition, ID, signal(loop, definition, "e-3"), null);
+    }
+
+    @Test
+    void a_carried_signal_keeps_its_id_and_a_redelivery_of_it_or_of_a_consumed_one_is_ignored() {
+        var definition = carryingWithIds(List.of("go", "go"), f -> List.of());
+
+        var newest = continueWithIds(definition).lastGeneration();
+
+        assertThat(newest.appended()).as("the consumed one of equal signals is the oldest")
+                                     .containsExactly(new WorkflowStarted(definition.type(), "next", T0, null, List.of("e-1", "e-2", "e-3")),
+                                                      new HistoryEvent.SignalReceived("go", T0, "e-2"),
+                                                      new HistoryEvent.SignalReceived("go", T0, "e-3"));
+        assertThat(List.of("e-1", "e-2", "e-3")).allMatch(id -> signal(loop.generation(1), definition, id).ignored());
+        assertThat(signal(loop.generation(1), definition, "e-4").ignored()).isFalse();
+    }
+
+    @Test
+    void signal_ids_survive_a_generation_that_starts_and_ends_within_one_continue() {
+        var definition = carryingWithIds(List.of("go"), f -> f instanceof SignalReceived ? List.of(new Effect.ContinueAsNew("last")) : List.of());
+
+        var continuation = continueWithIds(definition);
+
+        assertThat(continuation.generation()).isEqualTo(2);
+        assertThat(continuation.lastGeneration().appended()).containsExactly(new WorkflowStarted(definition.type(), "last", T0, null, List.of("e-1", "e-2", "e-3")));
+        assertThat(List.of("e-1", "e-2", "e-3")).allMatch(id -> signal(loop.generation(2), definition, id).ignored());
+    }
+
+    @Test
+    void a_redelivery_of_a_carried_signal_the_stopped_generation_never_took_is_ignored_as_already_received() {
+        var definition = carryingWithIds(List.of("go"), f -> List.of(complete("done")));
+        continueWithIds(definition);
+
+        assertThat(signal(loop.generation(1), definition, "e-3").appended())
+                .containsExactly(new FactIgnored(new SignalReceived("go"), "signal id 'e-3' was already received", T0));
+    }
+
+    @Test
+    void a_carried_payload_that_equals_no_received_signal_is_delivered_without_an_id() {
+        var definition = carryingWithIds(List.of("changed"), f -> List.of());
+
+        var newest = continueWithIds(definition).lastGeneration();
+
+        assertThat(newest.appended().getLast()).isEqualTo(new HistoryEvent.SignalReceived("changed", T0));
+        assertThat(signal(loop.generation(1), definition, "e-3").ignored()).isTrue();
+    }
+
     @Test
     void a_first_decide_that_continues_as_new_again_is_refused() {
         var definition = new Scripted((s, f) -> List.of(new Effect.ContinueAsNew("again")));

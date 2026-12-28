@@ -116,10 +116,10 @@ public final class UpgradedHistory {
             }
             var value = payload.value();
             event = switch (payload.field()) {
-                case INPUT -> event instanceof WorkflowStarted e ? new WorkflowStarted(e.type(), value, e.at(), e.businessKey()) : event;
+                case INPUT -> event instanceof WorkflowStarted e ? new WorkflowStarted(e.type(), value, e.at(), e.businessKey(), e.previousSignalIds()) : event;
                 case REQUEST -> event instanceof ActivityScheduled e ? new ActivityScheduled(e.step(), payload.activityType(), value, e.options(), e.at()) : event;
                 case RESULT -> event instanceof HistoryEvent.ActivityCompleted e ? new HistoryEvent.ActivityCompleted(e.step(), value, e.at()) : event;
-                case SIGNAL -> event instanceof HistoryEvent.SignalReceived e ? new HistoryEvent.SignalReceived(value, e.at()) : event;
+                case SIGNAL -> event instanceof HistoryEvent.SignalReceived e ? new HistoryEvent.SignalReceived(value, e.at(), e.signalId()) : event;
             };
         }
         return event;

@@ -70,6 +70,12 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `EventLogDurableWorkflows.waitForVersion` acknowledges it and queues an identical copy delayed by the redelivery
   policy's capped schedule (metadata `versionMissingWaits`), so it never dead-letters (G153, test
   `WorkflowUpgradeIT.a_message_of_a_missing_version_waits_beyond_the_redelivery_cap_and_never_dead_letters`).
+- Signal id (G156, optional): stored on `HistoryEvent.SignalReceived`, never on `Fact.SignalReceived` (definitions match its
+  one component). Travels beside the fact in `engine.FactDetails`, as business key does; code that replays or copies a
+  `FactEvent` must keep it (`FactDetails.of(event)`, which also skips the duplicate check: a carried signal's id is in
+  `WorkflowStarted.previousSignalIds` too). Dedup: `HistoryView.hasReceivedSignal`, ids this generation
+  received plus its `WorkflowStarted.previousSignalIds` (scope: G156). `unconsumedSignals` returns payloads only; `TransitionLoop.withIds` finds their ids. New `HistoryView` field = bump
+  `WorkflowSnapshots.FORMAT`. Tests `TransitionLoopTest`, `StepWorkflowTest`, `ContinueAsNewIT`.
 - Dead letters per instance (G155): `DurableWorkflows.deadLetters(type, id)` reads one page (`MAX_DEAD_LETTERS_EXAMINED`)
   of `wf:<name>`'s dead letters, matches current generation; never page further (`PostgresqlDurableQueues` returns them
   unordered). `getInstance` returns null `deadLetters` when read fails; `getInstances` does not show them. New queue message type: add to

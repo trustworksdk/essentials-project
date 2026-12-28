@@ -226,6 +226,29 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void a_carried_signal_keeps_its_id_and_redeliveries_of_both_signals_are_ignored_after_the_continue() {
+        startWorkflows(registry());
+        var id = WorkflowId.of("poll-carried-signal-id");
+        workflows.start(PollFlow.class, id, new Round(0, 1, true));
+        // equal payloads: only the ids tell the two signals apart
+        unitOfWorkFactory.usingUnitOfWork(uow -> {
+            workflows.signal(PollFlow.class, id, new Go("go"), "event-1");
+            workflows.signal(PollFlow.class, id, new Go("go"), "event-2");
+        });
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+
+        workflows.signal(PollFlow.class, id, new Go("go"), "event-1");
+        workflows.signal(PollFlow.class, id, new Go("go"), "event-2");
+
+        var newest = history(id, 1);
+        assertThat(((HistoryEvent.WorkflowStarted) newest.getFirst()).previousSignalIds()).containsExactly("event-1", "event-2");
+        assertThat(newest.get(1)).isEqualTo(new HistoryEvent.SignalReceived(new Go("go"), newest.getFirst().at(), "event-2"));
+        assertThat(newest.subList(newest.size() - 2, newest.size())).allMatch(HistoryEvent.FactIgnored.class::isInstance);
+        assertThatThrownBy(() -> workflows.signal(PollFlow.class, id, new Go("go"), null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> workflows.signal(PollFlow.class, id, new Go("go"), " ")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void a_continue_killed_before_its_commit_leaves_nothing_and_succeeds_on_redelivery() {
         var engine = startWorkflows(registry());
         var id = WorkflowId.of("poll-crash");

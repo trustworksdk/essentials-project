@@ -22,6 +22,7 @@ import dk.trustworks.essentials.components.workflows.upgrade.*;
 
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Supplier;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
@@ -33,7 +34,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * <ol>
  *     <li>Load the history and fold it with {@code evolve} (the start with {@code initialState}).</li>
  *     <li>If the instance has stopped ({@code Complete}, {@code Fail}, a divergence), or the fact is stale (a result for
- *     a step that is not open, a timer that is not pending), record the fact as {@link FactIgnored} and stop.</li>
+ *     a step that is not open, a timer that is not pending) or a signal whose id was already received (G156), record
+ *     the fact as {@link FactIgnored} and stop.</li>
  *     <li>Fold the fact, then run {@code decide} with the fact's transition timestamp as {@code at}.</li>
  *     <li>Check the effects against the history: a {@code ScheduleActivity} for a step id already scheduled is dropped
  *     when the request is equal ({@link RequestEquality}) and a divergence when it differs; a request no activity
@@ -135,6 +137,12 @@ public final class TransitionLoop {
      * continue. When one of them makes that generation continue as new too, the generation after it is started the same
      * way with the signals still unconsumed. When the new generation stops otherwise, in its first {@code decide} or on a
      * carried signal, the signals not yet delivered are recorded there as {@link FactIgnored}.
+     * <p>
+     * Signal ids (G156): the new generation's {@link WorkflowStarted#previousSignalIds()} holds every id the closed
+     * generation received, the ids of the carried signals included, so a redelivery of any of them is ignored there. A
+     * carried signal is delivered with its own id, and is not taken for its own redelivery. The ids the closed generation
+     * was itself started with are left out, so the list does not grow with every continue; only a generation that started
+     * and ended within this call hands those on too.
      *
      * @param closed      the transition of this loop's generation that appended {@link WorkflowContinuedAsNew}
      * @param businessKey the closed generation's business key, or {@code null}
@@ -152,12 +160,14 @@ public final class TransitionLoop {
                 .orElseThrow(() -> new IllegalArgumentException("The transition of " + definition.type() + "/" + id + " did not continue as new"));
         var type = definition.type().name();
         var transitions = new ArrayList<TransitionResult<STATE>>();
+        var receivedIds = new LinkedHashSet<>(closed.view().signalIds());
         @SuppressWarnings("unchecked")
-        var signals = List.copyOf(definition.unconsumedSignals((STATE) closed.state()));
+        var signals = withIds(definition.unconsumedSignals((STATE) closed.state()), closed.view(), continued.at(), () -> store.load(type, id));
         while (true) {
             var next = generation(continued.nextGeneration());
             var history = new ArrayList<>(next.store.load(type, id));
-            var last = next.transition(definition, id, new Fact.Started(continued.input()), continued.at(), history, businessKey);
+            var last = next.transition(definition, id, new Fact.Started(continued.input()), continued.at(), history,
+                                       new FactDetails(businessKey, List.copyOf(receivedIds), null, false));
             if (continuedAsNew(last).isPresent()) {
                 throw new IllegalStateException("Workflow " + definition.type() + "/" + id + " asked for ContinueAsNew again in the first decide of generation " +
                                                 continued.nextGeneration() + "; a generation must do something before it continues as new");
@@ -166,7 +176,8 @@ public final class TransitionLoop {
             int delivered = 0;
             while (delivered < signals.size() && continuedAsNew(last).isEmpty()) {
                 history.addAll(last.appended());
-                last = next.transition(definition, id, new Fact.SignalReceived(signals.get(delivered)), continued.at(), history);
+                var signal = signals.get(delivered);
+                last = next.transition(definition, id, signal.fact(), continued.at(), history, FactDetails.of(signal));
                 transitions.add(last);
                 delivered++;
             }
@@ -174,7 +185,9 @@ public final class TransitionLoop {
             if (again.isEmpty()) {
                 return new Continuation<>(next.generation, transitions);
             }
-            var remaining = new ArrayList<>(definition.unconsumedSignals(last.state()));
+            history.addAll(last.appended());
+            receivedIds.addAll(last.view().signalIds());
+            var remaining = new ArrayList<>(withIds(definition.unconsumedSignals(last.state()), last.view(), again.get().at(), () -> history));
             remaining.addAll(signals.subList(delivered, signals.size()));
             if (remaining.size() >= signals.size()) {
                 throw new IllegalStateException("Workflow " + definition.type() + "/" + id + " asked for ContinueAsNew again in generation " + next.generation +
@@ -183,6 +196,32 @@ public final class TransitionLoop {
             signals = List.copyOf(remaining);
             continued = again.get();
         }
+    }
+
+    /**
+     * Gives each unconsumed signal the id it was received with. The definition returns payloads only, so each one is
+     * looked up among the received signals, from the newest back: of several equal ones the newest are taken to be
+     * unconsumed, because {@code awaitSignal} takes the oldest first. A payload that equals no received signal gets no id.
+     *
+     * @param at      the time of the continue
+     * @param history the closed generation's history; read only when there is an id to find
+     */
+    private List<HistoryEvent.SignalReceived> withIds(List<Object> unconsumed, HistoryView view, Instant at, Supplier<List<HistoryEvent>> history) {
+        var received = unconsumed.isEmpty() || view.signalIds().isEmpty()
+                       ? new ArrayList<HistoryEvent.SignalReceived>()
+                       : new ArrayList<>(UpgradedHistory.map(history.get()).stream()
+                                                        .filter(HistoryEvent.SignalReceived.class::isInstance)
+                                                        .map(HistoryEvent.SignalReceived.class::cast)
+                                                        .toList());
+        var signals = new ArrayList<HistoryEvent.SignalReceived>();
+        for (var payload : unconsumed.reversed()) {
+            int match = received.size() - 1;
+            while (match >= 0 && received.get(match).signal() != payload && !requestEquality.equal(received.get(match).signal(), payload)) {
+                match--;
+            }
+            signals.add(new HistoryEvent.SignalReceived(payload, at, match < 0 ? null : received.remove(match).signalId()));
+        }
+        return List.copyOf(signals.reversed());
     }
 
     /**
@@ -246,7 +285,7 @@ public final class TransitionLoop {
      */
     public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at,
                                                       List<HistoryEvent> history) {
-        return transition(definition, id, fact, at, history, null);
+        return transition(definition, id, fact, at, history, FactDetails.none());
     }
 
     /**
@@ -255,9 +294,21 @@ public final class TransitionLoop {
      *
      * @param businessKey the optional business key, or {@code null}
      */
-    @SuppressWarnings("unchecked")
     public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at,
                                                       List<HistoryEvent> history, String businessKey) {
+        return transition(definition, id, fact, at, history, FactDetails.ofStart(businessKey));
+    }
+
+    /**
+     * {@link #transition(WorkflowDefinition, WorkflowId, Fact, Instant, List)} that records {@code details} with a
+     * {@link Fact.Started} or a {@link Fact.SignalReceived}; ignored for any other fact. A signal whose id the instance
+     * has already received ({@link HistoryView#hasReceivedSignal}) is recorded as {@link FactIgnored}, unless
+     * {@link FactDetails#signalAccepted()}.
+     */
+    @SuppressWarnings("unchecked")
+    public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at,
+                                                      List<HistoryEvent> history, FactDetails details) {
+        requireNonNull(details, "No details provided");
         requireNonNull(definition, "No definition provided");
         requireNonNull(id, "No id provided");
         requireNonNull(fact, "No fact provided");
@@ -288,7 +339,7 @@ public final class TransitionLoop {
                                                    ", not the given definition's version " + type.version());
             }
             state = fold(definition, id, history);
-            var ignoreReason = ignoreReason(view, fact);
+            var ignoreReason = ignoreReason(view, fact, details);
             if (ignoreReason != null) {
                 var ignored = new FactIgnored(fact, ignoreReason, at);
                 limits.checkHistorySize(type.name(), id, history.size(), 1);
@@ -298,9 +349,7 @@ public final class TransitionLoop {
             }
         }
 
-        var factEvent = fact instanceof Fact.Started started && businessKey != null
-                        ? new WorkflowStarted(type, started.input(), at, businessKey)
-                        : HistoryEvent.of(fact, type, at);
+        var factEvent = HistoryEvent.of(fact, type, at, details);
         view.apply(factEvent);
         state = definition.evolve(state, fact, at);
         var effects = requireNonNull(definition.decide(state, fact, at),
@@ -654,7 +703,10 @@ public final class TransitionLoop {
         return true;
     }
 
-    private static String ignoreReason(HistoryView view, Fact fact) {
+    private static String ignoreReason(HistoryView view, Fact fact, FactDetails details) {
+        if (fact instanceof Fact.SignalReceived && !details.signalAccepted() && view.hasReceivedSignal(details.signalId())) {
+            return "signal id '" + details.signalId() + "' was already received";
+        }
         if (view.isStopped()) {
             return "instance is " + view.status();
         }

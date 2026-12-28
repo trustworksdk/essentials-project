@@ -170,6 +170,82 @@ class WorkflowUpgradePayloadsTest {
     }
 
     @Test
+    void a_converted_input_and_signal_keep_their_signal_ids() {
+        var at = Instant.parse("2026-12-14T09:00:00Z");
+        var converted = List.of(new ConvertedPayload(0, ConvertedPayload.Field.INPUT, "new input"),
+                                new ConvertedPayload(1, ConvertedPayload.Field.SIGNAL, "new signal"));
+        var history = List.<HistoryEvent>of(new WorkflowStarted(VERSION_1.type(), "old input", at, null, List.of("e-1")),
+                                            new HistoryEvent.SignalReceived("old signal", at, "e-2"),
+                                            new WorkflowUpgraded(VERSION_1.type(), VERSION_2.type(), StepIdMap.identity(), at, converted));
+
+        var mapped = UpgradedHistory.map(history);
+
+        assertThat(mapped.subList(0, 2)).containsExactly(new WorkflowStarted(VERSION_1.type(), "new input", at, null, List.of("e-1")),
+                                                         new HistoryEvent.SignalReceived("new signal", at, "e-2"));
+    }
+
+    public record ApprovedV1(String by) {
+    }
+
+    public record ApprovedV2(String by, String role) {
+    }
+
+    /** Keeps every signal unconsumed, and continues as new on the text "continue" */
+    static final class Collecting implements WorkflowDefinition<String, List<Object>> {
+        final int version;
+
+        Collecting(int version) {
+            this.version = version;
+        }
+
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of("Order", version);
+        }
+
+        @Override
+        public List<Object> initialState(String input) {
+            return List.of();
+        }
+
+        @Override
+        public List<Object> evolve(List<Object> state, Fact fact, Instant at) {
+            if (!(fact instanceof Fact.SignalReceived signal) || "continue".equals(signal.signal())) {
+                return state;
+            }
+            var signals = new ArrayList<>(state);
+            signals.add(signal.signal());
+            return List.copyOf(signals);
+        }
+
+        @Override
+        public List<Effect> decide(List<Object> state, Fact fact, Instant at) {
+            return fact instanceof Fact.SignalReceived signal && "continue".equals(signal.signal()) ? List.of(new Effect.ContinueAsNew("next")) : List.of();
+        }
+
+        @Override
+        public List<Object> unconsumedSignals(List<Object> state) {
+            return state;
+        }
+    }
+
+    @Test
+    void a_signal_an_upgrade_converted_is_carried_over_a_continue_as_new_with_its_original_id() {
+        var version1 = new Collecting(1);
+        var version2 = new Collecting(2);
+        var conversion = PayloadConversion.builder().signal(ApprovedV1.class, v1 -> new ApprovedV2(v1.by(), "manager")).build();
+        loop.start(version1, ID, "in", T0);
+        loop.transition(version1, ID, new Fact.SignalReceived(new ApprovedV1("ann")), T0, history(), FactDetails.ofSignal("e-1"));
+        loop.upgrade(version2, upgrade(version1, version2, conversion), ID, T0, history());
+        var closed = loop.transition(version2, ID, new Fact.SignalReceived("continue"), T0, history(), FactDetails.ofSignal("e-2"));
+
+        var next = loop.continueAsNew(version2, ID, closed, null).lastGeneration();
+
+        assertThat(next.appended()).containsExactly(new WorkflowStarted(version2.type(), "next", T0, null, List.of("e-1", "e-2")),
+                                                    new HistoryEvent.SignalReceived(new ApprovedV2("ann", "manager"), T0, "e-1"));
+    }
+
+    @Test
     void without_a_conversion_a_changed_result_type_refuses_the_upgrade() {
         reserved();
         var before = history();

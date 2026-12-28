@@ -144,6 +144,20 @@ class HistorySnapshotsTest {
     }
 
     @Test
+    void a_snapshot_keeps_the_signal_ids_the_covered_history_received() {
+        var history = List.<HistoryEvent>of(new HistoryEvent.WorkflowStarted(WorkflowType.of("LongFlow", 1), 8, START, null, List.of("e-1")),
+                                            new HistoryEvent.SignalReceived(new Go("ops"), START, "e-2"));
+        var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(history), runTo(1, 8).state(new LongFlow(), ID).orElseThrow(), List.of())
+                                       .orElseThrow();
+
+        var restored = HistoryView.restore(WorkflowSnapshots.decode(encoded).orElseThrow().view());
+
+        assertThat(restored.signalIds()).containsExactly("e-2");
+        assertThat(restored.hasReceivedSignal("e-1")).isTrue();
+        assertThat(restored.hasReceivedSignal("e-3")).isFalse();
+    }
+
+    @Test
     void a_snapshot_that_cannot_be_read_is_ignored() {
         var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(runTo(3, 8).store().load(WorkflowName.of("LongFlow"), ID)),
                                                runTo(3, 8).state(new LongFlow(), ID).orElseThrow(), List.of()).orElseThrow();

@@ -37,7 +37,7 @@ final class DefaultShadowRun implements ShadowRun {
 
     private static final WorkflowId SHADOW_ID = WorkflowId.of("shadow-run");
 
-    private record ScriptedSignal(Duration after, Object signal) {
+    private record ScriptedSignal(Duration after, Object signal, FactDetails details) {
     }
 
     private final WorkflowDefinition<?, ?>                         definition;
@@ -116,9 +116,18 @@ final class DefaultShadowRun implements ShadowRun {
 
     @Override
     public ShadowRun signal(Duration after, Object signal) {
+        return signal(after, signal, FactDetails.none());
+    }
+
+    @Override
+    public ShadowRun signal(Duration after, Object signal, String signalId) {
+        return signal(after, signal, FactDetails.ofSignal(requireNonNull(signalId, "No signalId provided")));
+    }
+
+    private ShadowRun signal(Duration after, Object signal, FactDetails details) {
         requireNonNull(after, "No after provided");
         requireFalse(after.isNegative(), "after must not be negative");
-        signals.add(new ScriptedSignal(after, signal));
+        signals.add(new ScriptedSignal(after, signal, details));
         return this;
     }
 
@@ -240,7 +249,7 @@ final class DefaultShadowRun implements ShadowRun {
                 } else {
                     nextSignal++;
                     advanceTo(start.plus(signal.after()));
-                    transition(new Fact.SignalReceived(signal.signal()));
+                    transition(new Fact.SignalReceived(signal.signal()), signal.details());
                 }
             }
             return result();
@@ -297,7 +306,7 @@ final class DefaultShadowRun implements ShadowRun {
                 now = fact.at();
                 TransitionResult<?> result;
                 try {
-                    result = apply(fact.fact(), fact instanceof WorkflowStarted started ? started.businessKey() : null);
+                    result = apply(fact.fact(), FactDetails.of(fact));
                 } catch (NonDeterministicWorkflowException e) {
                     // its message holds the fact and both effect lists with their payloads, which not every reader of the reason may see
                     log.debug("Shadow run of workflow {}/{} diverges: {}", definition.type(), id, e.getMessage());
@@ -330,12 +339,12 @@ final class DefaultShadowRun implements ShadowRun {
         }
 
         /** One transition at {@link #now}, recorded in the trace; the snapshot taken when due */
-        private TransitionResult<?> apply(Fact fact, String businessKey) {
+        private TransitionResult<?> apply(Fact fact, FactDetails details) {
             var full = loop.store().load(definition.type().name(), id);
             List<HistoryEvent> history = snapshot != null
                                          ? new SnapshottedHistory(snapshot, full.subList(snapshot.size(), full.size()), () -> full)
                                          : full;
-            TransitionResult<?> result = loop.transition(definition, id, fact, now, history, businessKey);
+            TransitionResult<?> result = loop.transition(definition, id, fact, now, history, details);
             if (snapshotEvery > 0 && result.view().size() - (snapshot == null ? 0 : snapshot.size()) >= snapshotEvery) {
                 WorkflowSnapshots.encode(definition, result.view(), result.state(), HistorySnapshot.upgradesIn(loop.store().load(definition.type().name(), id), 0))
                                  .flatMap(WorkflowSnapshots::decode)
@@ -347,10 +356,14 @@ final class DefaultShadowRun implements ShadowRun {
         }
 
         private void transition(Fact fact) {
+            transition(fact, FactDetails.none());
+        }
+
+        private void transition(Fact fact, FactDetails details) {
             if (++transitions > MAX_TRANSITIONS) {
                 throw new IllegalStateException("Shadow run of " + definition.type() + " exceeded " + MAX_TRANSITIONS + " transitions at virtual time " + now);
             }
-            TransitionResult<?> result = apply(fact, null);
+            TransitionResult<?> result = apply(fact, details);
             if (TransitionLoop.continuedAsNew(result).isPresent()) {
                 // phase 8: the next generation starts at once, with the signals the closed one left unconsumed; the
                 // closed generation's open steps are abandoned

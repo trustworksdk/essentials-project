@@ -135,6 +135,22 @@ class EventLogDurableWorkflowsIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void a_signal_redelivered_with_its_id_is_recorded_as_ignored_and_not_refused_after_the_instance_completed() {
+        var workflows = startWorkflows(TestFlow.registry());
+        var id = newId();
+        workflows.start(TestFlow.class, id, new TestFlow.Input(id.toString(), 0, 3, false, true, null));
+        workflows.signal(TestFlow.class, id, new TestFlow.Go("test"), "event-1");
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+
+        workflows.signal(NAME, id, new TestFlow.Go("test"), "event-1");
+
+        assertThat(history(NAME, id)).last().isInstanceOfSatisfying(HistoryEvent.FactIgnored.class, ignored -> assertThat(ignored.reason()).contains("event-1"));
+        assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
+        assertThatThrownBy(() -> workflows.signal(NAME, id, new TestFlow.Go("test"), "event-2")).isInstanceOf(IllegalStateException.class)
+                                                                                               .hasMessageContaining("COMPLETED");
+    }
+
+    @Test
     void cancel_fails_the_instance_through_its_definition() {
         var workflows = startWorkflows(TestFlow.registry());
         var id = newId();

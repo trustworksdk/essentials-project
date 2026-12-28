@@ -94,11 +94,20 @@ public interface StepContext {
      * takes the oldest signal of the type that no earlier wait in the run took, including one that arrived before the
      * wait was reached; a signal that arrives after the timer fired is left for a later wait.
      * A signal no wait took before {@link #continueAsNew(Object)} is left for the waits of the next generation.
+     * <p>
+     * A wait tells signals apart by type only. When a run waits for one type more than once, a signal delivered twice
+     * satisfies two waits, unless its sender gave it a signal id
+     * ({@link DurableWorkflows#signal(WorkflowName, WorkflowId, Object, String)}): the second delivery of an id is then
+     * ignored. Without an id, put what the signal answers in its payload (an {@code Approved} that names the step it
+     * approves) and wait again when it names another one.
      *
      * @return empty when the timer fired first
      */
     <S> Optional<S> awaitSignal(String id, Class<S> signalType, Duration timeout);
 
+    /**
+     * As {@link #awaitSignal(String, Class, Duration)}, without a timeout: waits until a signal of the type arrives.
+     */
     <S> S awaitSignal(String id, Class<S> signalType);
 
     /**

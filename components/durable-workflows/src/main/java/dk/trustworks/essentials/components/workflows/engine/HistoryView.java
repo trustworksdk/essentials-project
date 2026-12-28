@@ -51,6 +51,8 @@ public final class HistoryView {
     private Instant                                  lastAt;
     private String                                   lastError;
     private boolean                                  cancelRequested;
+    private final Set<String>                        signalIds         = new LinkedHashSet<>();
+    private final Set<String>                        previousSignalIds = new LinkedHashSet<>();
 
     private HistoryView() {
     }
@@ -113,6 +115,8 @@ public final class HistoryView {
      * @param lastAt          when the last entry was recorded
      * @param lastError       the last error
      * @param cancelRequested whether a cancel was recorded
+     * @param signalIds       the ids of the signals received, in the order they arrived
+     * @param previousSignalIds the signal ids this generation was started with ({@link WorkflowStarted#previousSignalIds()})
      */
     public record Memento(WorkflowType type,
                           List<ActivityScheduled> scheduled,
@@ -128,7 +132,9 @@ public final class HistoryView {
                           String businessKey,
                           Instant lastAt,
                           String lastError,
-                          boolean cancelRequested) {
+                          boolean cancelRequested,
+                          List<String> signalIds,
+                          List<String> previousSignalIds) {
         public Memento {
             scheduled = List.copyOf(requireNonNull(scheduled, "No scheduled provided"));
             closedSteps = List.copyOf(requireNonNull(closedSteps, "No closedSteps provided"));
@@ -136,6 +142,8 @@ public final class HistoryView {
             requireNonNull(status, "No status provided");
             failedAttempts = List.copyOf(requireNonNull(failedAttempts, "No failedAttempts provided"));
             started = List.copyOf(requireNonNull(started, "No started provided"));
+            signalIds = List.copyOf(requireNonNull(signalIds, "No signalIds provided"));
+            previousSignalIds = List.copyOf(requireNonNull(previousSignalIds, "No previousSignalIds provided"));
         }
     }
 
@@ -166,7 +174,9 @@ public final class HistoryView {
                            businessKey,
                            lastAt,
                            lastError,
-                           cancelRequested);
+                           cancelRequested,
+                           List.copyOf(signalIds),
+                           List.copyOf(previousSignalIds));
     }
 
     /**
@@ -190,6 +200,8 @@ public final class HistoryView {
         view.lastAt = memento.lastAt();
         view.lastError = memento.lastError();
         view.cancelRequested = memento.cancelRequested();
+        view.signalIds.addAll(memento.signalIds());
+        view.previousSignalIds.addAll(memento.previousSignalIds());
         return view;
     }
 
@@ -210,6 +222,8 @@ public final class HistoryView {
         copy.lastAt = lastAt;
         copy.lastError = lastError;
         copy.cancelRequested = cancelRequested;
+        copy.signalIds.addAll(signalIds);
+        copy.previousSignalIds.addAll(previousSignalIds);
         return copy;
     }
 
@@ -221,6 +235,7 @@ public final class HistoryView {
                 type = started.type();
                 startedAt = started.at();
                 businessKey = started.businessKey();
+                previousSignalIds.addAll(started.previousSignalIds());
             }
             case HistoryEvent.ActivityCompleted completed -> closedSteps.add(completed.step());
             case HistoryEvent.ActivityFailed failed -> {
@@ -228,7 +243,10 @@ public final class HistoryView {
                 lastError = describe(failed.failure());
             }
             case HistoryEvent.TimerFired fired -> pendingTimers.remove(fired.timer());
-            case HistoryEvent.SignalReceived ignored -> {
+            case HistoryEvent.SignalReceived signal -> {
+                if (signal.signalId() != null) {
+                    signalIds.add(signal.signalId());
+                }
             }
             case HistoryEvent.UpgradeAnnounced ignored -> {
                 // a fact for the newer version; the type moved with the WorkflowUpgraded before it
@@ -399,6 +417,23 @@ public final class HistoryView {
      */
     public Optional<String> businessKey() {
         return Optional.ofNullable(businessKey);
+    }
+
+    /**
+     * @return the ids of the signals this generation received, in the order they arrived; signals without an id, and
+     * signals recorded as {@link FactIgnored}, are not among them
+     */
+    public List<String> signalIds() {
+        return List.copyOf(signalIds);
+    }
+
+    /**
+     * @param signalId a signal's id, or {@code null} for a signal without one
+     * @return true when this generation received a signal with this id, or was started with it among its
+     * {@link WorkflowStarted#previousSignalIds()}; false for {@code null}
+     */
+    public boolean hasReceivedSignal(String signalId) {
+        return signalId != null && (signalIds.contains(signalId) || previousSignalIds.contains(signalId));
     }
 
     /**

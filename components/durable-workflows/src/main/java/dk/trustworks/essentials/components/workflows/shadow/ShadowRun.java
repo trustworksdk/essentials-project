@@ -104,6 +104,14 @@ public interface ShadowRun {
     ShadowRun signal(Duration after, Object signal);
 
     /**
+     * {@link #signal(Duration, Object)} with a signal id, as {@code DurableWorkflows.signal} takes one: a second signal
+     * with the same id, or with an id the live instance already received, is ignored. The trace shows it with no effects.
+     *
+     * @throws IllegalArgumentException when {@code signalId} is null or blank
+     */
+    ShadowRun signal(Duration after, Object signal, String signalId);
+
+    /**
      * The virtual instant the run starts at. Default {@link Instant#EPOCH}. Set it when the input carries absolute
      * instants (a market close, a settlement date), so the trace reads in the input's time.
      * <p>
