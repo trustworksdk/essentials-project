@@ -3,6 +3,11 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-19 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-spring-postgresql-event-store.md` says that `PersistedEventsCommitLifecycleCallback.afterRollback` is
+  also called after a commit that failed, which the database can still have committed.
+
 ## 0.61.1-18 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-foundation.md` says that `HandleAwareUnitOfWork.rollbackToSavepoint` also takes back a

@@ -609,6 +609,28 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         assertThat(deadLetters(NAME)).isZero();
     }
 
+    @Test
+    void a_claim_whose_commit_fails_gives_the_permit_back() {
+        jdbi.useHandle(h -> h.execute("CREATE TABLE refuses_commit (id INT UNIQUE DEFERRABLE INITIALLY DEFERRED)"));
+        var armed = new AtomicBoolean(true);
+        // one permit in all: were the claim whose commit failed to keep it, no later claim would get one
+        var workflows = startWorkflows(ExternalFlow.registry(), b -> b.setMaxConcurrentActivities(1).setBackpressureDelay(Duration.ofMillis(50)));
+        workflows.seams(reached -> {
+            if (reached == TransitionSeams.Point.LEASE_WRITTEN && armed.compareAndSet(true, false)) {
+                // PostgreSQL checks the deferred constraint at the commit, and refuses it
+                current().handle().execute("INSERT INTO refuses_commit VALUES (1), (1)");
+            }
+        });
+        var id = start(new Input(newKey("commit-fails"), false, 60_000, 60_000, 3), (request, ctx) -> "attempt " + ctx.attempt());
+
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        assertThat(armed).as("the commit of one claim was refused").isFalse();
+        assertThat(HistoryView.of(history(NAME, id)).result()).contains("attempt 1");
+        assertThat(history(NAME, id)).as("the failed claim recorded nothing").filteredOn(ActivityStarted.class::isInstance).hasSize(1);
+        assertThat(attemptFailures(id)).isEmpty();
+        assertThat(deadLetters(NAME)).isZero();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"HEAD_LOCKED", "HISTORY_LOADED", "HISTORY_APPENDED", "MESSAGES_ENQUEUED"})
     void a_completion_killed_at_any_point_commits_nothing_and_is_retried_in_process(String point) throws Exception {

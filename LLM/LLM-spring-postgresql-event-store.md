@@ -216,7 +216,7 @@ public interface PersistedEventsCommitLifecycleCallback {
     // After commit - exceptions logged, no rollback
     void afterCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> events);
 
-    // After rollback
+    // After rollback, and after a commit that failed (the database can still have committed it)
     void afterRollback(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> events);
 }
 ```
@@ -229,7 +229,7 @@ public interface PersistedEventsCommitLifecycleCallback {
 |--------|------|-------------------|----------|
 | `beforeCommit()` | Before commit | Triggers rollback | Validation, in-tx projections |
 | `afterCommit()` | After commit | Logged only | External notifications, async processing |
-| `afterRollback()` | After rollback | Logged only | Cleanup, logging |
+| `afterRollback()` | After rollback, and after a commit that failed (the database can still have committed it) | Logged only | Cleanup, logging |
 
 ### Implementation Example
 ```java

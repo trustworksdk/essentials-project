@@ -36,6 +36,17 @@ public interface UnitOfWorkLifecycleCallback<RESOURCE_TYPE> {
 
     void beforeRollback(UnitOfWork unitOfWork, List<RESOURCE_TYPE> associatedResources, Throwable causeOfTheRollback);
 
+    /**
+     * Called after the {@link UnitOfWork} was rolled back, and also when its commit failed: the JDBI commit threw, or
+     * Spring completed the transaction with an unknown status. After a failed commit the database can still have
+     * committed the transaction, for example when the connection was lost before its answer arrived, so give back what
+     * is held for the {@link UnitOfWork} here, but don't take the call as proof that nothing was written.
+     *
+     * @param unitOfWork          the completed {@link UnitOfWork}
+     * @param associatedResources the resources registered with this callback
+     * @param causeOfTheRollback  the cause of the rollback, or null when it isn't known, as when a commit failed in a
+     *                            Spring transaction
+     */
     void afterRollback(UnitOfWork unitOfWork, List<RESOURCE_TYPE> associatedResources, Throwable causeOfTheRollback);
 
     /**

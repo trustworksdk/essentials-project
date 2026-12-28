@@ -269,7 +269,7 @@ For full documentation, see [postgresql-event-store: PersistedEventsCommitLifecy
 |--------|-------------|----------|
 | `beforeCommit(EventStoreUnitOfWork, List<PersistedEvent>)` | Before transaction commits | Validation, in-transaction projections, throwing to abort |
 | `afterCommit(EventStoreUnitOfWork, List<PersistedEvent>)` | After transaction commits | Notifications, async processing, external system integration |
-| `afterRollback(EventStoreUnitOfWork, List<PersistedEvent>)` | After transaction rollback | Cleanup, logging, compensating actions |
+| `afterRollback(EventStoreUnitOfWork, List<PersistedEvent>)` | After transaction rollback, and after a commit that failed (the database can still have committed it) | Cleanup, logging, compensating actions |
 
 ### Framework Usage
 
@@ -315,7 +315,7 @@ public class EventNotificationCallback implements PersistedEventsCommitLifecycle
 
     @Override
     public void afterRollback(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> events) {
-        // Called AFTER rollback
+        // Called AFTER rollback, and after a commit that failed
         log.warn("Rolled back {} events", events.size());
     }
 }

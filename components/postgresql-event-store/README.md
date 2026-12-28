@@ -1000,7 +1000,7 @@ Register callbacks via `EventStoreUnitOfWorkFactory.registerPersistedEventsCommi
 |--------|-------------|----------|
 | `beforeCommit(EventStoreUnitOfWork, List<PersistedEvent>)` | Before transaction commits | Validation, in-transaction projections, sync event bus publishing |
 | `afterCommit(EventStoreUnitOfWork, List<PersistedEvent>)` | After transaction commits | Notifications, async processing, external system integration |
-| `afterRollback(EventStoreUnitOfWork, List<PersistedEvent>)` | After transaction rollback | Cleanup, logging, compensating actions |
+| `afterRollback(EventStoreUnitOfWork, List<PersistedEvent>)` | After transaction rollback, and after a commit that failed (the database can still have committed it) | Cleanup, logging, compensating actions |
 
 #### Framework Usage
 
@@ -1044,7 +1044,7 @@ unitOfWorkFactory.registerPersistedEventsCommitLifeCycleCallback(new PersistedEv
 
     @Override
     public void afterRollback(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> events) {
-        // Called AFTER rollback
+        // Called AFTER rollback, and after a commit that failed
         log.warn("Rolled back {} events", events.size());
     }
 });

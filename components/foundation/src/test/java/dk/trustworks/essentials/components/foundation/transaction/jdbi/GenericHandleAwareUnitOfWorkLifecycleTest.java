@@ -22,12 +22,12 @@ import dk.trustworks.essentials.shared.Exceptions;
 import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.Test;
 
-import java.sql.Connection;
+import java.sql.*;
 import java.util.*;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.*;
 
 /**
  * The after-commit and after-rollback callbacks run, and are given the resources registered for them.
@@ -39,7 +39,7 @@ import static org.mockito.Mockito.mock;
  */
 class GenericHandleAwareUnitOfWorkLifecycleTest {
     private final GenericHandleAwareUnitOfWorkFactory<GenericHandleAwareUnitOfWork> unitOfWorkFactory =
-            new GenericHandleAwareUnitOfWorkFactory<>(Jdbi.create(() -> mock(Connection.class))) {
+            new GenericHandleAwareUnitOfWorkFactory<>(Jdbi.create(this::connection)) {
                 @Override
                 protected GenericHandleAwareUnitOfWork createNewUnitOfWorkInstance(GenericHandleAwareUnitOfWorkFactory<GenericHandleAwareUnitOfWork> unitOfWorkFactory) {
                     return new GenericHandleAwareUnitOfWork(unitOfWorkFactory) {
@@ -60,6 +60,59 @@ class GenericHandleAwareUnitOfWorkLifecycleTest {
      * The subclass hooks - {@code EventStoreManagedUnitOfWork} publishes the committed events from {@code afterCommitting()}
      */
     private final List<String> hooksCalled = new ArrayList<>();
+
+    /**
+     * What {@link Connection#commit()} throws; null for a commit that succeeds
+     */
+    private SQLException commitFailure;
+
+    private Connection connection() throws SQLException {
+        var connection = mock(Connection.class);
+        if (commitFailure != null) {
+            doThrow(commitFailure).when(connection).commit();
+        }
+        return connection;
+    }
+
+    /**
+     * The failed commit used to clear the registered resources, so no afterRollback callback ever ran for them
+     */
+    @Test
+    void a_failed_commit_calls_after_rollback_once_with_the_registered_resources() {
+        commitFailure = new SQLException("connection lost");
+        var causes = new ArrayList<Throwable>();
+        var callback = new RecordingCallback() {
+            @Override
+            public void afterRollback(UnitOfWork unitOfWork, List<String> associatedResources, Throwable causeOfTheRollback) {
+                super.afterRollback(unitOfWork, associatedResources, causeOfTheRollback);
+                causes.add(causeOfTheRollback);
+            }
+        };
+
+        assertThatThrownBy(() -> unitOfWorkFactory.usingUnitOfWork(unitOfWork -> unitOfWork.registerLifecycleCallbackForResource("resource", callback)))
+                .isInstanceOf(UnitOfWorkException.class)
+                .hasRootCause(commitFailure);
+
+        assertThat(callback.calls).containsExactly("beforeCommit [resource]", "afterRollback [resource]");
+        assertThat(causes).singleElement().satisfies(cause -> assertThat(cause).hasRootCause(commitFailure));
+        assertThat(hooksCalled).containsExactly("afterRollback");
+        assertThat(unitOfWorkFactory.getCurrentUnitOfWork()).isEmpty();
+    }
+
+    @Test
+    void a_rollback_after_a_failed_commit_does_nothing_more() {
+        commitFailure = new SQLException("connection lost");
+        var callback = new RecordingCallback();
+        var unitOfWork = unitOfWorkFactory.getOrCreateNewUnitOfWork();
+        unitOfWork.registerLifecycleCallbackForResource("resource", callback);
+        assertThatThrownBy(unitOfWork::commit).isInstanceOf(UnitOfWorkException.class);
+
+        assertThatCode(unitOfWork::rollback).doesNotThrowAnyException();
+
+        assertThat(unitOfWork.status()).isEqualTo(UnitOfWorkStatus.RolledBack);
+        assertThat(callback.calls).containsExactly("beforeCommit [resource]", "afterRollback [resource]");
+        assertThat(hooksCalled).containsExactly("afterRollback");
+    }
 
     @Test
     void after_commit_is_called_with_the_registered_resources() {
