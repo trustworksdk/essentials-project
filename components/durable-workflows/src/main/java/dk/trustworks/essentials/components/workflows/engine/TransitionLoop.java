@@ -532,7 +532,7 @@ public final class TransitionLoop {
         try {
             result = convert.get().apply(value);
         } catch (RuntimeException e) {
-            throw new WorkflowUpgradeRefusedException(where + "converting " + what + " (" + from + ") failed: " + e, false);
+            throw conversionFailed(where + "converting " + what + " (" + from + ") failed", e);
         }
         if (result == null) {
             throw new WorkflowUpgradeRefusedException(where + "converting " + what + " (" + from + ") returned null", false);
@@ -553,6 +553,15 @@ public final class TransitionLoop {
                                                                                                 ", which no registered activity handles", false));
         }
         converted.add(new ConvertedPayload(order, field, result, activityType));
+    }
+
+    /**
+     * The refusal names only the class of {@code e} and does not have it as its cause: every reader of an upgrade check
+     * sees the refusal, and the message of {@code e} may hold payload values (G124). {@code e} is logged at DEBUG
+     */
+    private static WorkflowUpgradeRefusedException conversionFailed(String message, RuntimeException e) {
+        log.debug("{}", message, e);
+        return new WorkflowUpgradeRefusedException(message + ": " + e.getClass().getName(), false);
     }
 
     /**

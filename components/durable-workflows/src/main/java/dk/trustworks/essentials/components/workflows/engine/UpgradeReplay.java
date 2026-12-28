@@ -78,7 +78,10 @@ public final class UpgradeReplay {
             try {
                 result = loop.transition(definition, id, fact.fact(), fact.at(), store.load(name, id), FactDetails.of(fact));
             } catch (RuntimeException e) {
-                return refused(version + " failed while replaying " + describe(fact) + ": " + e);
+                // every reader sees the reason, and the exception's message may hold payload values (G124)
+                var failed = version + " failed while replaying " + describe(fact);
+                log.debug("Workflow {}/{}: {}", name, id, failed, e);
+                return refused(failed + ": " + e.getClass().getName());
             }
             var mismatch = mismatch(mapped, i, result, equality, version, i == divergingFact || i == announcedFact);
             if (mismatch != null) {

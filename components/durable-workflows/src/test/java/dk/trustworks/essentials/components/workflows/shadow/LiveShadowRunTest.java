@@ -16,12 +16,16 @@
 
 package dk.trustworks.essentials.components.workflows.shadow;
 
+import ch.qos.logback.classic.*;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.examples.trading.OrderLifecycle;
 import dk.trustworks.essentials.components.workflows.upgrade.StepIdMap;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
 import java.time.*;
@@ -208,6 +212,32 @@ class LiveShadowRunTest {
                            "but the history has a different one: completion with a result of type java.lang.String");
         assertThat(divergence(new Replaying("a", () -> "secret-" + calls.incrementAndGet(), "secret-result"), history))
                 .contains("the start").contains("not deterministic").doesNotContain("secret");
+    }
+
+    @Test
+    void a_divergence_reason_names_only_the_class_of_an_application_exception_and_the_exception_is_logged_at_debug() {
+        var recording = new Replaying("a", () -> "request", "result");
+        var loop = TransitionLoop.inMemory();
+        loop.start(recording, ID, "in", T0);
+        var history = loop.store().load(recording.type().name(), ID);
+        var throwing = new Replaying("a", () -> {
+            throw new IllegalStateException("card 4111 declined");
+        }, "result");
+        var logged = new ListAppender<ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger(DefaultShadowRun.class);
+        var level = logger.getLevel();
+        logged.start();
+        logger.addAppender(logged);
+        logger.setLevel(Level.DEBUG);
+        try {
+            assertThat(divergence(throwing, history)).isEqualTo("version 1 failed while replaying the start: java.lang.IllegalStateException");
+        } finally {
+            logger.setLevel(level);
+            logger.detachAppender(logged);
+        }
+        assertThat(logged.list).filteredOn(e -> e.getLevel() == Level.DEBUG)
+                               .singleElement()
+                               .satisfies(e -> assertThat(e.getThrowableProxy().getMessage()).isEqualTo("card 4111 declined"));
     }
 
     private static String divergence(WorkflowDefinition<?, ?> definition, List<HistoryEvent> history) {

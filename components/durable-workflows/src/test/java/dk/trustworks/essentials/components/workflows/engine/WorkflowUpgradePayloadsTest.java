@@ -16,11 +16,15 @@
 
 package dk.trustworks.essentials.components.workflows.engine;
 
+import ch.qos.logback.classic.*;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.shadow.*;
 import dk.trustworks.essentials.components.workflows.upgrade.*;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
 import java.util.*;
@@ -335,13 +339,58 @@ class WorkflowUpgradePayloadsTest {
 
         assertThatThrownBy(() -> loop.upgrade(VERSION_2, upgrade(VERSION_1, VERSION_2, throwing), ID, T0.plusSeconds(2), before))
                 .isInstanceOf(WorkflowUpgradeRefusedException.class)
-                .hasMessageContaining("converting the result of step 'reserve' (" + ReservedV1.class.getName() + ") failed")
-                .hasMessageContaining("no warehouse table")
+                .hasMessageEndingWith("converting the result of step 'reserve' (" + ReservedV1.class.getName() + ") failed: java.lang.IllegalStateException")
                 .satisfies(e -> assertThat(((WorkflowUpgradeRefusedException) e).retryLater()).isFalse());
         assertThatThrownBy(() -> loop.upgrade(VERSION_2, upgrade(VERSION_1, VERSION_2, returningNull), ID, T0.plusSeconds(2), before))
                 .isInstanceOf(WorkflowUpgradeRefusedException.class)
                 .hasMessageContaining("converting the request of step 'reserve' (" + ReserveV1.class.getName() + ") returned null");
         assertThat(history()).isEqualTo(before);
+    }
+
+    @Test
+    void a_refusal_names_only_the_class_of_an_application_exception_and_the_exception_is_logged_at_debug() {
+        reserved();
+        var before = history();
+        var declined = new IllegalStateException("card 4111 declined");
+        var throwingConversion = PayloadConversion.builder().result(ReservedV1.class, v1 -> {
+            throw declined;
+        }).build();
+        var throwingVersion = new V2(2) {
+            @Override
+            public List<Effect> decide(State state, Fact fact, Instant at) {
+                throw declined;
+            }
+        };
+
+        var conversionLog = debugLogOf(TransitionLoop.class, () -> assertThatThrownBy(
+                () -> loop.upgrade(VERSION_2, upgrade(VERSION_1, VERSION_2, throwingConversion), ID, T0.plusSeconds(2), before))
+                .isInstanceOf(WorkflowUpgradeRefusedException.class)
+                .hasMessageEndingWith(") failed: java.lang.IllegalStateException"));
+        var replayLog = debugLogOf(UpgradeReplay.class, () -> assertThatThrownBy(
+                () -> loop.upgrade(throwingVersion, upgrade(VERSION_1, throwingVersion, CONVERSION), ID, T0.plusSeconds(2), before))
+                .isInstanceOf(WorkflowUpgradeRefusedException.class)
+                .hasMessageEndingWith("version 2 failed while replaying the start: java.lang.IllegalStateException"));
+
+        assertThat(conversionLog).singleElement().satisfies(e -> assertThat(e.getThrowableProxy().getMessage()).isEqualTo("card 4111 declined"));
+        assertThat(replayLog).singleElement().satisfies(e -> assertThat(e.getThrowableProxy().getMessage()).isEqualTo("card 4111 declined"));
+        assertThat(history()).isEqualTo(before);
+    }
+
+    /** What {@code action} makes {@code type} log at DEBUG */
+    private static List<ILoggingEvent> debugLogOf(Class<?> type, Runnable action) {
+        var logged = new ListAppender<ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger(type);
+        var level = logger.getLevel();
+        logged.start();
+        logger.addAppender(logged);
+        logger.setLevel(Level.DEBUG);
+        try {
+            action.run();
+        } finally {
+            logger.setLevel(level);
+            logger.detachAppender(logged);
+        }
+        return logged.list.stream().filter(e -> e.getLevel() == Level.DEBUG).toList();
     }
 
     @Test

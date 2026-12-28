@@ -313,7 +313,10 @@ final class DefaultShadowRun implements ShadowRun {
                     divergence = version + " is not deterministic: replaying " + UpgradeReplay.describe(fact) + " twice, decide returned different effects";
                     return;
                 } catch (RuntimeException e) {
-                    divergence = version + " failed while replaying " + UpgradeReplay.describe(fact) + ": " + e;
+                    // every reader sees the reason, and the exception's message may hold payload values (G124)
+                    var failed = version + " failed while replaying " + UpgradeReplay.describe(fact);
+                    log.debug("Shadow run of workflow {}: {}", id, failed, e);
+                    divergence = failed + ": " + e.getClass().getName();
                     return;
                 }
                 replayed++;

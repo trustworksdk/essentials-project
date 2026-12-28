@@ -159,6 +159,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   starts with a package-qualified class name ending in `Exception` or `Error`).
   `essentials_admin` has all three. Reasons and timeline summaries go to every reader: name steps and payload types in
   them, never concatenate a `Fact`, an `Effect` or a payload. Same for engine exception messages (they end up in logs and a
-  queue message's delivery error): values go to DEBUG log. Exception: an ignored fact's summary shows the fact to a
+  queue message's delivery error): values go to DEBUG log. Replay or payload conversion that throws: only the thrown
+  exception's class name in the reason, the exception itself to DEBUG log (live shadow's `NonDeterministicWorkflowException`
+  instead: fixed "is not deterministic" reason, its message to DEBUG log). Exception: an ignored fact's summary shows the fact to a
   payload reader and `redacted(Fact)` to others. A shadow stub may name `exceptionType` (G125): `shadow.StubFailure` writes it into
   `Failure.exceptionType` without loading a class.
