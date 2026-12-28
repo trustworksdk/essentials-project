@@ -30,7 +30,8 @@ import static dk.trustworks.essentials.components.foundation.postgresql.Postgres
  * <ul>
  *     <li>{@value #INSTANCE_HEADS_TABLE} (decision G3): one row per instance, primary key ({@code type_name},
  *     {@code workflow_id}), saying which generation of the instance is current. Inserted by {@code start} in the
- *     start's transaction, and locked ({@code FOR UPDATE}) by every transition of the instance.</li>
+ *     start's transaction, and locked ({@code FOR UPDATE}) by every transition of the instance. Never deleted, not even
+ *     by {@code DurableWorkflows.purgeStopped} (decision G154): the history it points to stays too.</li>
  *     <li>{@value #ACTIVITY_LEASES_TABLE} (decision G34): one row per claimed step of an external or asynchronous
  *     activity, primary key ({@code type_name}, {@code workflow_id}, {@code generation}, {@code step_id}), holding the
  *     current attempt, its worker, its lease ({@code NULL} once fenced) and the step's latest checkpoint, which
@@ -38,8 +39,12 @@ import static dk.trustworks.essentials.components.foundation.postgresql.Postgres
  *     when the step closes, so its attempt's deadline is acknowledged without a transition; deleted when the instance
  *     stops.</li>
  *     <li>{@value #INSTANCES_TABLE}: the instances view, one row per instance, primary key ({@code type_name},
- *     {@code workflow_id}), written only by {@link WorkflowInstancesView}. Indexed for listing by type, version and
- *     status and by status alone; {@code business_key} is deliberately not indexed (decision P2).</li>
+ *     {@code workflow_id}), written only by {@link WorkflowInstancesView}; {@code DurableWorkflows.purgeStopped} deletes
+ *     rows of stopped instances. Indexed for listing by type, version and status and by status alone;
+ *     {@code business_key} is deliberately not indexed (decision P2).</li>
+ *     <li>{@value #SNAPSHOTS_TABLE}: the latest history snapshot of each instance generation, primary key
+ *     ({@code type_name}, {@code workflow_id}, {@code generation}). Deleted when the generation continues as new, or by
+ *     {@code DurableWorkflows.purgeStopped}.</li>
  * </ul>
  * Every statement is safe against an existing object.
  */

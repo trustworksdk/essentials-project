@@ -776,6 +776,47 @@ bounded:
   subscription renewal, a polling process). Signals the ended generation received but did not consume are carried over
   to the fresh one (G99).
 
+### Retention of stopped instances
+
+A stopped instance's lease rows are deleted when it stops. Its other rows stay until the application calls
+`DurableWorkflows.purgeStopped(type, stoppedFor, maxInstances)`; the engine never purges on its own and has no default
+schedule (G154). The caller chooses the workflow type, how old the instance's last history entry must be at least, and
+the most instances to purge in the call, and gets back how many were purged, oldest first. A nightly job could call it
+in batches:
+
+```java
+workflows.purgeStopped(WorkflowName.of("OrderFulfilment"), Duration.ofDays(90), 1_000);
+```
+
+| Rows | A purge |
+|---|---|
+| `wf_instances` (the view: admin list, counts, the instances gauge) | deletes the instance's row |
+| `wf_snapshots` | deletes the instance's rows |
+| `wf_activity_leases` | nothing to do: deleted when the instance stopped |
+| `wf_instance_heads` | keeps the row: it records that the id is taken |
+| History in the event log, every generation | keeps it: the event log has no operation that deletes a stream |
+| Messages on `wf:<name>`, dead letters included | keeps them |
+
+So the purge bounds the tables the admin list and the counts read, and the snapshots. The history and the small head
+rows still grow with every instance started. Do not delete either by hand: a head row without its history, or a history
+without its head row, breaks a later `start` of that id.
+
+- **What qualifies.** `COMPLETED`, `FAILED` and `TERMINATED` instances. A `DIVERGED` one never does, because it can
+  still be resumed or upgraded.
+- **Concurrency.** One statement selects, locks and deletes. An instance in a transition is skipped, not waited for.
+  An instance whose view row is a generation behind its head row has continued as new, and is left alone.
+- **After a purge.** `status`, `history` and `shadow` answer as before, from the history. Starting the id again with an
+  equal input starts nothing and returns its type; a different input is refused.
+- **What brings a row back.** A rebuild of the instances view restores the `wf_instances` row of every purged instance.
+  A late activity outcome that is recorded as ignored restores that instance's `wf_instances` row, whether it comes from
+  `completeActivity` or `failActivity`, or from an external activity attempt that was still running when the instance
+  stopped. Where the engine takes snapshots, it can also write a new `wf_snapshots` row. A later purge deletes both once
+  the instance qualifies again. The exception is a late `completeActivity` or `failActivity` for a generation that had
+  continued as new: the restored `wf_instances` row names that older generation, so a later purge does not delete it
+  until a rebuild of the view, or a late outcome of the current generation, has replaced it with the current
+  generation's row.
+- **Limits.** Candidates come from the instances view, so nothing is found where no engine runs it.
+
 ## Shadow run (dry-run)
 
 ```java
@@ -1190,6 +1231,14 @@ From review feedback: a visual representation of a workflow, ideally read as JSO
 | G151 | Can a definition be read as JSON and drawn? | No. A definition is code: a Decider's `decide`, or the step DSL's plain Java that is replayed on every transition (D5), so its graph exists only as it runs. What is drawn is an instance's own path, from its history: the admin page's *Flow* card shows one column per transition, headed by the fact that triggered it, with what it decided below (steps with their state and attempts, timers, the end), and a column for an upgrade, divergence, resume, termination or engine failure. It needs no API change: it uses the timeline and steps `getInstance` returns, drawn with HTML and the console's CSS tokens, no library. It draws the latest 60 transitions; the timeline keeps every one. Rejected for now: a hand-written outline on the definition (nothing keeps it in step with the code) and a declarative builder (reverses D5). Next: the observed flow per version (*Later*) |
 | G152 | Testing a new version before upgrading | Two read-only previews, both through the engine's own upgrade transition on an in-memory copy of the history (`shadow.UpgradePreview`, shared with `ShadowRun.upgrade`), so a preview never disagrees with the upgrade it predicts. `DurableWorkflows.shadowUpgrade(type, id, toVersion)` is `shadow(type, id, toVersion)` with the upgrade registered from the instance's version applied first; the admin shadow of a live instance under another version uses it whenever such an upgrade is registered and reports `upgradeFromVersion`. Before, it replayed without the upgrade, so a step the upgrade renames showed as `DIVERGED` although the upgrade would succeed. `checkUpgradeAll(from, toVersion)` is the dry run of `upgradeAll`: every instance the view lists as running is reported as would upgrade, would be refused (with the refusal's reason) or retry later (an attempt is running), and nothing is written; admin `GET /workflows/types/{type}/versions/{version}/upgrade-check?toVersion=`, reader role, and a *Check upgrade* button. It cannot see what changes after the read, so a clean check does not guarantee a clean upgrade. The registered upgrades themselves are shown read-only (`getUpgrades`, admin `GET /workflows/upgrades?type=`, reader role): per upgrade its class, step renames and drops, and one line per payload conversion rule (`PayloadConversion.describe()`), in the console's *Upgrades to* column and in the Check upgrade / Upgrade all dialogs, so what those apply is visible without reading the code. Not covered: a version that is not deployed yet against every instance at once (the *Replay check* below) |
 | G153 | How a message of a missing version waits (allow-missing-versions) | The queue handler acknowledges the delivery and, in the same unit of work, queues an identical copy (same payload and metadata, `historyOrder` included) delayed by `RedeliveryPolicy.calculateNextRedeliveryDelay(n)`, which the policy caps at its maximum delay; `n` travels in the metadata key `versionMissingWaits`. The transition has already rolled back to its savepoint, so nothing else is written, and the transition counts as ignored, not failed. Before, the transition threw an `IllegalStateException`, so every hand-back was a failed delivery: once the policy's redeliveries were used up the message was dead-lettered and the instance stalled for good, which a rolling deploy with a version 1-only node reached in seconds (seen in `ReconciliationUpgradeGateIT` on CI). Rejected: `QueuedMessage.markForRedeliveryIn` (on `PostgresqlDurableQueues` it still adds to `redelivery_attempts`, so a later real failure after the version arrives would dead-letter on its first try, and the shard-owned adapter cannot report the attempt count for a backoff) and a separate unbounded policy per queue (the queue has one consumer policy for all its messages). A duplicate copy, if an acknowledgement is lost after the commit, is harmless: every message checks the history and its generation. Only this wait changed: an activity type that is not registered stays an engine-level failure left to the redelivery policy (G5) |
+
+## Settled for retention (2026-12-28)
+
+From the code review: a stopped instance's rows had no retention story.
+
+| # | Question | Settled |
+|---|---|---|
+| G154 | How the rows of stopped instances are removed | By an explicit call only: `DurableWorkflows.purgeStopped(type, stoppedFor, maxInstances)` deletes the `wf_instances` and `wf_snapshots` rows of `COMPLETED`, `FAILED` and `TERMINATED` instances, within the age and the number the caller gives (*Retention of stopped instances*). The head row and the history stay: the event log has no stream delete, and without the head row a `start` would append to the old history. It is not an admin operation: `DurableWorkflowsApi`, the REST controller and the console do not offer it |
 
 ## Later
 

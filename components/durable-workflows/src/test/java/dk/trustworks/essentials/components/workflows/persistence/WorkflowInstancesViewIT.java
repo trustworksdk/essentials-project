@@ -356,6 +356,97 @@ class WorkflowInstancesViewIT extends AbstractWorkflowIT {
         assertThat(attempts.stream().mapToDouble(io.micrometer.core.instrument.Counter::count).sum()).isGreaterThan(0);
     }
 
+    /** Starts an instance that completes and waits for its row; {@code stoppedDaysAgo} then backdates the row */
+    private WorkflowId completedInstance(String name, int stoppedDaysAgo) {
+        var id = WorkflowId.of(name);
+        engine.start(TestFlow.class, id, TestFlow.Input.steps(name));
+        awaitRow(id, COMPLETED);
+        jdbi.useHandle(h -> h.execute("UPDATE wf_instances SET updated_at = updated_at - make_interval(days => ?) WHERE workflow_id = ?", stoppedDaysAgo, name));
+        return id;
+    }
+
+    private void insertSnapshotRow(WorkflowId id) {
+        jdbi.useHandle(h -> h.execute("INSERT INTO wf_snapshots (type_name, workflow_id, generation, format, history_size, view, state)" +
+                                      " VALUES ('TestFlow', ?, 0, 1, 1, '{}', '{}')", id.toString()));
+    }
+
+    private List<String> idsIn(String table) {
+        return jdbi.withHandle(h -> h.createQuery("SELECT workflow_id FROM " + table + " ORDER BY workflow_id").mapTo(String.class).list());
+    }
+
+    @Test
+    void a_purge_deletes_the_rows_of_the_oldest_stopped_instances_up_to_the_callers_age_and_limit() {
+        var oldest = completedInstance("purge-10-days", 10);
+        var older = completedInstance("purge-5-days", 5);
+        var old = completedInstance("purge-3-days", 3);
+        var recent = completedInstance("purge-recent", 0);
+        var diverged = completedInstance("purge-diverged", 10);
+        var waiting = WorkflowId.of("purge-waiting");
+        engine.start(TestFlow.class, waiting, new TestFlow.Input(waiting.toString(), 0, 3, false, true, null));
+        awaitRow(waiting, WAITING_SIGNAL);
+        jdbi.useHandle(h -> {
+            h.execute("UPDATE wf_instances SET status = 'DIVERGED' WHERE workflow_id = 'purge-diverged'");
+            h.execute("UPDATE wf_instances SET updated_at = updated_at - interval '10 days' WHERE workflow_id = 'purge-waiting'");
+        });
+        List.of(oldest, recent, waiting).forEach(this::insertSnapshotRow);
+
+        assertThat(engine.purgeStopped(WorkflowName.of("Other"), Duration.ZERO, 10)).isZero();
+        assertThat(engine.purgeStopped(NAME, Duration.ofDays(2), 2)).isEqualTo(2);
+        assertThat(idsIn("wf_instances")).containsExactlyInAnyOrder(old.toString(), recent.toString(), diverged.toString(), waiting.toString());
+        assertThat(engine.purgeStopped(NAME, Duration.ofDays(2), 2)).isEqualTo(1);
+        assertThat(engine.purgeStopped(NAME, Duration.ofDays(2), 2)).isZero();
+
+        assertThat(idsIn("wf_instances")).containsExactlyInAnyOrder(recent.toString(), diverged.toString(), waiting.toString());
+        assertThat(idsIn("wf_snapshots")).containsExactlyInAnyOrder(recent.toString(), waiting.toString());
+        assertThat(idsIn("wf_instance_heads")).contains(oldest.toString(), older.toString(), old.toString());
+    }
+
+    @Test
+    void a_purged_instance_keeps_its_history_and_its_id_and_a_rebuild_restores_its_row() {
+        var id = completedInstance("purge-reused", 0);
+        var history = history(NAME, id);
+
+        assertThat(engine.purgeStopped(NAME, Duration.ZERO, 1)).isEqualTo(1);
+
+        assertThat(engine.queries().find(NAME, id)).isEmpty();
+        assertThat(engine.status(NAME, id).orElseThrow().status()).isEqualTo(COMPLETED);
+        assertThat(engine.start(TestFlow.class, id, TestFlow.Input.steps(id.toString()))).isEqualTo(new TestFlow().type());
+        assertThatThrownBy(() -> engine.start(TestFlow.class, id, TestFlow.Input.steps("another"))).hasMessageContaining("different input");
+        assertThatThrownBy(() -> engine.signal(NAME, id, new TestFlow.Go("late"))).hasMessageContaining("is COMPLETED");
+        assertThat(history(NAME, id)).isEqualTo(history);
+
+        engine.instancesView().orElseThrow().rebuild();
+        awaitRow(id, COMPLETED);
+    }
+
+    @Test
+    void a_purge_skips_an_instance_in_a_transition_and_one_that_continued_as_new_and_rolls_back_with_its_caller() {
+        var id = completedInstance("purge-guarded", 0);
+
+        // a transition of the instance holds its head row; the purge runs on a connection of its own and does not wait
+        jdbi.useTransaction(transition -> {
+            transition.execute("SELECT 1 FROM wf_instance_heads WHERE workflow_id = 'purge-guarded' FOR UPDATE");
+            assertThat(engine.purgeStopped(NAME, Duration.ZERO, 10)).isZero();
+        });
+        // the head row is a generation ahead of the view, as right after a continue
+        jdbi.useHandle(h -> h.execute("UPDATE wf_instance_heads SET generation = 1 WHERE workflow_id = 'purge-guarded'"));
+        assertThat(engine.purgeStopped(NAME, Duration.ZERO, 10)).isZero();
+        jdbi.useHandle(h -> h.execute("UPDATE wf_instance_heads SET generation = 0 WHERE workflow_id = 'purge-guarded'"));
+        unitOfWorkFactory.usingUnitOfWork(uow -> {
+            assertThat(engine.purgeStopped(NAME, Duration.ZERO, 10)).isEqualTo(1);
+            uow.markAsRollbackOnly();
+        });
+
+        assertThat(engine.queries().find(NAME, id)).isPresent();
+        assertThat(engine.purgeStopped(NAME, Duration.ZERO, 10)).isEqualTo(1);
+    }
+
+    @Test
+    void a_purge_refuses_a_negative_age_and_a_limit_below_one() {
+        assertThatThrownBy(() -> engine.purgeStopped(NAME, Duration.ofSeconds(-1), 1)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("stoppedFor");
+        assertThatThrownBy(() -> engine.purgeStopped(NAME, Duration.ZERO, 0)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("maxInstances");
+    }
+
     @Test
     void a_disabled_view_is_not_started_and_writes_nothing() {
         engine.stop();

@@ -137,7 +137,8 @@ public final class WorkflowInstancesView implements Lifecycle {
     /**
      * Rebuilds the view from the start of every workflow type's history: per type, stops the projection, deletes the
      * type's rows and resets its resume point in one transaction, and starts it again if it ran. Call it outside a unit
-     * of work.
+     * of work. It also brings back the rows {@link DurableWorkflows#purgeStopped} deleted, because the purge keeps the
+     * history they are built from.
      *
      * @return true when at least one type had progress to reset
      */

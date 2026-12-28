@@ -67,6 +67,7 @@ remove it, instead of keeping it because nobody can tell.*
    - [2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-a-typed-decider-eventsourced-aggregates-spring-boot-starter-postgresql-event-store)
    - [2.20 Order the synchronous subscribers of an event bus (`reactive`)](#220-order-the-synchronous-subscribers-of-an-event-bus-reactive)
    - [2.21 Savepoints on the unit of work (`foundation`, `postgresql-event-store`, `spring-postgresql-event-store`)](#221-savepoints-on-the-unit-of-work-foundation-postgresql-event-store-spring-postgresql-event-store)
+   - [2.22 Durable workflows: purge stopped instances (`durable-workflows`, unreleased)](#222-durable-workflows-purge-stopped-instances-durable-workflows-unreleased)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -863,6 +864,18 @@ optimistic append published the events of the lost try as well.
 
 **What changes for you:** nothing unless you take savepoints yourself. If you call `handle.savepoint(...)` around code
 that appends events or uses a repository, switch to the unit of work's methods.
+
+### 2.22 Durable workflows: purge stopped instances (`durable-workflows`, unreleased)
+
+`DurableWorkflows.purgeStopped(type, stoppedFor, maxInstances)` deletes the instances-view and snapshot rows of
+completed, failed and terminated instances of one workflow type whose last history entry is at least `stoppedFor` old,
+at most `maxInstances` per call, and returns how many it purged. Before, those rows stayed for good. Nothing is purged
+unless you call it. The history in the event log and the instance's head row stay, so a purged id cannot be started
+again as a new instance. A diverged instance is never purged. Details: `docs/design/durable-workflows.md`,
+*Retention of stopped instances*.
+
+*Preparing a release: leave this entry out of the published notes until the durable workflows modules ship (decision P4
+in `docs/plans/durable-workflows-implementation-plan.md`).*
 
 ---
 

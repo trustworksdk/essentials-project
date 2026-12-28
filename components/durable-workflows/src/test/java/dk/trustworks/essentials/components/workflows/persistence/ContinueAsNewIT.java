@@ -294,4 +294,33 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
         assertThat(((HistoryEvent.WorkflowCompleted) history(ASYNC_NAME, id, 1).getLast()).result()).isEqualTo("polled generation 1");
         assertThat(deadLetters(ASYNC_NAME)).isZero();
     }
+
+    /** G154: what a late answer does to an instance whose rows were purged */
+    @Test
+    void a_late_async_completion_brings_a_purged_row_back_and_only_the_current_generations_is_purged_again() throws Exception {
+        TOKENS.clear();
+        startWorkflows(registry());
+        var id = WorkflowId.of("async-purged-" + UUID.randomUUID());
+        workflows.start(AsyncPollFlow.class, id, new Round(0, 1, false));
+        var token0 = TOKENS.poll(30, TimeUnit.SECONDS);
+        workflows.completeActivity(token0, "generation 0");
+        var token1 = TOKENS.poll(30, TimeUnit.SECONDS);
+        workflows.completeActivity(token1, "generation 1");
+        awaitCompletedRow(id, 1);
+        assertThat(workflows.purgeStopped(ASYNC_NAME, Duration.ZERO, 10)).isEqualTo(1);
+
+        workflows.completeActivity(token1, "late");
+        awaitCompletedRow(id, 1);
+        assertThat(workflows.purgeStopped(ASYNC_NAME, Duration.ZERO, 10)).isEqualTo(1);
+
+        workflows.completeActivity(token0, "later still");
+        awaitCompletedRow(id, 0);
+        assertThat(workflows.purgeStopped(ASYNC_NAME, Duration.ZERO, 10)).isZero();
+    }
+
+    private void awaitCompletedRow(WorkflowId id, int generation) {
+        await().atMost(Duration.ofSeconds(20))
+               .until(() -> workflows.queries().find(ASYNC_NAME, id)
+                                     .filter(row -> row.generation() == generation && row.status() == WorkflowInstanceStatus.COMPLETED).isPresent());
+    }
 }

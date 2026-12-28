@@ -42,7 +42,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
-import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+import static dk.trustworks.essentials.shared.FailFast.*;
 
 /**
  * The persistent {@link DurableWorkflows}: history on the event log ({@link EventLogHistoryStore}), work through one
@@ -545,6 +545,20 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         requireNonNull(id, "No id provided");
         return inUnitOfWork(() -> readGeneration(type, id, false).map(generation -> historyStore.generation(generation).load(type, id))
                                                                   .orElse(List.of()));
+    }
+
+    @Override
+    public int purgeStopped(WorkflowName type, Duration stoppedFor, int maxInstances) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(stoppedFor, "No stoppedFor provided");
+        requireTrue(!stoppedFor.isNegative(), "stoppedFor must not be negative");
+        requireTrue(maxInstances >= 1, "maxInstances must be 1 or higher");
+        var stoppedBefore = clock.instant().minus(stoppedFor);
+        return inUnitOfWork(() -> {
+            var purged = StoppedInstancePurge.purge(unitOfWorkFactory.getRequiredUnitOfWork().handle(), type, stoppedBefore, maxInstances);
+            log.debug("Purged {} stopped instance(s) of {} with no history entry after {} (at most {})", purged, type, stoppedBefore, maxInstances);
+            return purged;
+        });
     }
 
     /**

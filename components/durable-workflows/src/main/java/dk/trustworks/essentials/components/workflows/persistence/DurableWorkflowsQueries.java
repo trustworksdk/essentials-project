@@ -94,7 +94,8 @@ public final class DurableWorkflowsQueries {
     }
 
     /**
-     * @return the instance's row in the view; empty when the view has no row for it (yet)
+     * @return the instance's row in the view; empty when the view has no row for it (yet), or no longer
+     * because {@link DurableWorkflows#purgeStopped} deleted it
      */
     public Optional<WorkflowStatus> find(WorkflowName type, WorkflowId id) {
         requireNonNull(type, "No type provided");

@@ -80,6 +80,11 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `lock`, `fence`) skips closed rows, so they act as absent; keep it so for any new one. Tests:
   `ExternalActivityEngineTest`, `ExternalActivityIT` (`a_finished_attempts_deadline_finds_its_row_closed...`,
   `a_current_attempt_whose_lease_row_is_missing_still_times_out`).
+- Retention (G154): `DurableWorkflows.purgeStopped(type, stoppedFor, maxInstances)`, SQL only in
+  `persistence.StoppedInstancePurge`. Deletes `wf_instances` + `wf_snapshots` rows; never the `wf_instance_heads` row
+  (history stays, so `start` without a head row would append to it). Never add `DIVERGED` to its statuses (resumable),
+  never drop its generation match (a continued generation shows as `COMPLETED`). Not on the admin SPI. Tests:
+  `WorkflowInstancesViewIT` (`a_purge_...`, `a_purged_...`), `ContinueAsNewIT` (late async result).
 - `Builder.setParallelConsumers(WorkflowName, int)` overrides the handler count of one type's `wf:<name>` queue;
   `start()` refuses an override for an unregistered type (`EventLogDurableWorkflowsIT`).
 - External activities run with no unit of work: a heartbeat and the completion each take a connection only for their own

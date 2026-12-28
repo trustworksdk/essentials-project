@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.workflows.activity.ActivityToken;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import dk.trustworks.essentials.components.workflows.shadow.ShadowRun;
 
+import java.time.Duration;
 import java.util.*;
 
 /**
@@ -147,6 +148,56 @@ public interface DurableWorkflows {
      * @return the history; empty when the instance does not exist
      */
     List<HistoryEvent> history(WorkflowName type, WorkflowId id);
+
+    /**
+     * Permanently deletes the bookkeeping rows of up to {@code maxInstances} stopped instances of {@code type}, those
+     * with the oldest last history entry first (decision G154). The engine never purges on its own: nothing is deleted
+     * unless this is called.
+     * <p>
+     * <b>What qualifies:</b> an instance the instances view lists as {@code COMPLETED}, {@code FAILED} or
+     * {@code TERMINATED}, whose last history entry is at least {@code stoppedFor} old. That entry is the one that stopped
+     * it, or a later fact recorded as ignored. A {@code DIVERGED} instance is never purged, because it can still be
+     * resumed or upgraded. The check and the delete are one statement that locks the instance: one that is in a
+     * transition at that moment is skipped, and one that has continued as new is not taken for stopped.
+     * <p>
+     * <b>What is deleted:</b> the instance's {@code wf_instances} row, so lists, counts, the admin console's instance
+     * list and the instances gauge no longer include it, and its {@code wf_snapshots} rows.
+     * <p>
+     * <b>What stays:</b>
+     * <ul>
+     *     <li>the history of every generation: the event log has no operation that deletes a stream</li>
+     *     <li>the {@code wf_instance_heads} row, which records that the id is taken</li>
+     *     <li>messages of the instance on the {@code wf:<name>} queue, dead letters included</li>
+     * </ul>
+     * Its {@code wf_activity_leases} rows were deleted when it stopped. {@link #status(WorkflowName, WorkflowId)},
+     * {@link #history} and {@link #shadow(WorkflowName, WorkflowId)} read the history, so they answer as before.
+     * Starting a purged id again starts nothing: as before the purge, an equal input returns the instance's type and a
+     * different one is refused.
+     * <p>
+     * <b>What brings a row back:</b>
+     * <ul>
+     *     <li>rebuilding the instances view restores the {@code wf_instances} row of every purged instance</li>
+     *     <li>a late activity outcome that is recorded as ignored restores that instance's {@code wf_instances} row,
+     *     whether it comes from {@link #completeActivity} or {@link #failActivity}, or from an external activity attempt
+     *     that was still running when the instance stopped. Where the engine takes snapshots, it can also write a new
+     *     {@code wf_snapshots} row. A later call purges both once the instance qualifies again</li>
+     *     <li>the exception is a late {@link #completeActivity} or {@link #failActivity} for a generation that had
+     *     continued as new: the restored {@code wf_instances} row names that older generation, so a later call does not
+     *     purge it until a rebuild of the view, or a late outcome of the current generation, has replaced it with the
+     *     current generation's row</li>
+     * </ul>
+     * The candidates are read from the instances view, which follows the history asynchronously; where no engine runs the
+     * view, nothing is found. The call joins the caller's unit of work, or a new one, and holds its locks until that
+     * ends, so purge a large backlog in several calls of moderate size.
+     *
+     * @param type         the workflow type to purge; it need not be registered
+     * @param stoppedFor   how old an instance's last history entry must be at least; {@link Duration#ZERO} for any age
+     * @param maxInstances the most instances to purge in this call, 1 or more
+     * @return the number of instances purged. Fewer than {@code maxInstances} can also mean that some were skipped
+     * because they were locked
+     * @throws IllegalArgumentException when {@code stoppedFor} is negative or {@code maxInstances} is below 1
+     */
+    int purgeStopped(WorkflowName type, Duration stoppedFor, int maxInstances);
 
     /**
      * Delivers the result of an {@code AsyncActivity} attempt, named by the token its {@code ActivityContext.token()}
