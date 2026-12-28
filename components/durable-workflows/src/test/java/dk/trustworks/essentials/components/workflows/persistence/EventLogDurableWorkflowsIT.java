@@ -99,9 +99,13 @@ class EventLogDurableWorkflowsIT extends AbstractWorkflowIT {
         assertThat(workflows.start(TestFlow.class, id, new TestFlow.Input(id.toString(), 0, 3, false, true, null))).isEqualTo(new TestFlow().type());
         assertThat(history(NAME, id)).hasSize(1);
 
-        assertThatThrownBy(() -> workflows.start(TestFlow.class, id, new TestFlow.Input(id.toString(), 1, 3, false, true, null)))
+        var other = new TestFlow.Input(id.toString(), 1, 3, false, true, null);
+        assertThatThrownBy(() -> workflows.start(TestFlow.class, id, other))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("already started with a different input");
+                .hasMessageContaining("already started with a different input")
+                .hasMessageContaining(TestFlow.Input.class.getName())
+                .hasMessageNotContaining(input.toString())
+                .hasMessageNotContaining(other.toString());
         assertThat(history(NAME, id)).hasSize(1);
     }
 

@@ -384,9 +384,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 }
                 var equality = RequestEquality.json(WorkflowJson.mapper());
                 if (!equality.equal(started.input(), input) && !(tx.generation > 0 && equality.equal(originalInput(type.name(), id), input))) {
-                    throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with a different input" +
-                                                    (tx.generation > 0 ? " (neither its current generation " + tx.generation + "'s input nor its original one)" : "") +
-                                                    ": " + started.input() + ", not " + input);
+                    log.debug("Refusing to start {}/{}: generation {} is started with input {}, not {}", type.name(), id, tx.generation, started.input(), input);
+                    throw new IllegalStateException(differentInput(type.name(), id, tx.generation, started.input(), input));
                 }
                 if (options.businessKey() != null && !options.businessKey().equals(started.businessKey())) {
                     throw new IllegalStateException("Workflow " + type.name() + "/" + id + " is already started with business key " +
@@ -399,6 +398,22 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             tx.appended(result);
             return type;
         }));
+    }
+
+    /**
+     * Why a {@code start} with another input is refused. The message can reach logs, a queue message's delivery error
+     * and the caller's own clients, so it names the two input types and never a value.
+     *
+     * @param recorded the input {@code generation}, the current one, was started with
+     */
+    static String differentInput(WorkflowName type, WorkflowId id, int generation, Object recorded, Object given) {
+        var recordedType = UpgradeReplay.typeName(recorded);
+        var givenType = UpgradeReplay.typeName(given);
+        return "Workflow " + type + "/" + id + " is already started with a different input" +
+               (generation > 0 ? " (neither its current generation " + generation + "'s input nor its original one): the current generation's input" : ": the recorded input") +
+               (recordedType.equals(givenType)
+                ? " and the given one are both of type " + recordedType + ", but their values differ"
+                : " is of type " + recordedType + ", the given one of type " + givenType);
     }
 
     /**

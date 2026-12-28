@@ -204,7 +204,10 @@ public final class UpgradeReplay {
         return "which the history does not have";
     }
 
-    private static String typeName(Object payload) {
+    /**
+     * @return how a reason or an exception message names {@code payload}: its class name, or "null"
+     */
+    public static String typeName(Object payload) {
         return payload == null ? "null" : payload.getClass().getName();
     }
 

@@ -28,6 +28,22 @@ import static org.assertj.core.api.Assertions.*;
 
 class EventLogDurableWorkflowsTest {
     @Test
+    void a_start_refused_for_another_input_names_the_input_types_and_no_values() {
+        var type = WorkflowName.of("Order");
+        var id = WorkflowId.of("o-1");
+
+        assertThat(EventLogDurableWorkflows.differentInput(type, id, 0, "secret-1", "secret-2"))
+                .isEqualTo("Workflow Order/o-1 is already started with a different input: " +
+                           "the recorded input and the given one are both of type java.lang.String, but their values differ");
+        assertThat(EventLogDurableWorkflows.differentInput(type, id, 0, "secret-1", 42))
+                .isEqualTo("Workflow Order/o-1 is already started with a different input: " +
+                           "the recorded input is of type java.lang.String, the given one of type java.lang.Integer");
+        assertThat(EventLogDurableWorkflows.differentInput(type, id, 2, "secret-1", "secret-2"))
+                .isEqualTo("Workflow Order/o-1 is already started with a different input (neither its current generation 2's input nor its original one): " +
+                           "the current generation's input and the given one are both of type java.lang.String, but their values differ");
+    }
+
+    @Test
     void backoff_grows_by_the_multiplier_up_to_the_max_delay() {
         var retry = new RetrySchedule(Duration.ofSeconds(1), 2.0, Duration.ofSeconds(5), 10, Set.of());
         assertThat(EventLogDurableWorkflows.backoff(retry, 1)).isEqualTo(Duration.ofSeconds(1));

@@ -308,7 +308,7 @@ final class DefaultShadowRun implements ShadowRun {
                 try {
                     result = apply(fact.fact(), FactDetails.of(fact));
                 } catch (NonDeterministicWorkflowException e) {
-                    // its message holds the fact and both effect lists with their payloads, which not every reader of the reason may see
+                    // the reason stays short; the message says where the two runs differ, and TransitionLoop logs their payloads at DEBUG
                     log.debug("Shadow run of workflow {}/{} diverges: {}", definition.type(), id, e.getMessage());
                     divergence = version + " is not deterministic: replaying " + UpgradeReplay.describe(fact) + " twice, decide returned different effects";
                     return;

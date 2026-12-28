@@ -16,6 +16,9 @@
 
 package dk.trustworks.essentials.components.workflows.engine;
 
+import ch.qos.logback.classic.*;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.Fact.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.ActivityScheduled;
@@ -24,6 +27,7 @@ import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.TimerCa
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.WorkflowDiverged;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.WorkflowStarted;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.time.*;
 import java.util.*;
@@ -659,9 +663,55 @@ class TransitionLoopTest {
         assertThatThrownBy(() -> verifying.start(definition, ID, "in", T0))
                 .isInstanceOf(NonDeterministicWorkflowException.class)
                 .hasMessageContaining("Scripted")
-                .hasMessageContaining("call-1")
-                .hasMessageContaining("call-2");
+                .hasMessageContaining(ID.toString())
+                .hasMessageContaining("fact (the start)")
+                .hasMessageContaining("at effect 1: ScheduleActivity of step 'a' in both, with another type or value")
+                .hasMessageNotContaining("call-");
         assertThat(verifying.store().load(definition.type().name(), ID)).isEmpty();
+    }
+
+    @Test
+    void the_double_runs_message_names_the_signal_type_and_the_first_differing_effect_and_only_the_debug_log_holds_the_values() {
+        var verifying = TransitionLoop.inMemory();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var definition = new Scripted((s, f) -> f instanceof Started
+                                                ? List.of()
+                                                : List.of(startTimer("t", Duration.ofHours(1)),
+                                                          schedule(calls.getAndIncrement() == 0 ? "a" : "b", new Req("secret-request"))));
+        verifying.start(definition, ID, "in", T0);
+        var logged = new ListAppender<ILoggingEvent>();
+        var logger = (Logger) LoggerFactory.getLogger(TransitionLoop.class);
+        var level = logger.getLevel();
+        logged.start();
+        logger.addAppender(logged);
+        logger.setLevel(Level.DEBUG);
+        try {
+            assertThatThrownBy(() -> verifying.transition(definition, ID, new SignalReceived(new Req("secret-signal")), T0))
+                    .isInstanceOf(NonDeterministicWorkflowException.class)
+                    .hasMessageContaining("fact (signal Req)")
+                    .hasMessageContaining("at effect 2: ScheduleActivity of step 'a' in the first, ScheduleActivity of step 'b' in the second")
+                    .hasMessageContaining("First run: [StartTimer of timer 't', ScheduleActivity of step 'a']")
+                    .hasMessageContaining("second run: [StartTimer of timer 't', ScheduleActivity of step 'b']")
+                    .hasMessageNotContaining("secret");
+        } finally {
+            logger.setLevel(level);
+            logger.detachAppender(logged);
+        }
+        assertThat(logged.list).filteredOn(e -> e.getLevel() == Level.DEBUG).extracting(ILoggingEvent::getFormattedMessage)
+                               .anyMatch(m -> m.contains("secret-signal") && m.contains("secret-request"));
+    }
+
+    @Test
+    void the_double_runs_message_names_an_effect_only_one_run_returned() {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var definition = new Scripted((s, f) -> calls.getAndIncrement() % 2 == 0
+                                                ? List.of(startTimer("t", Duration.ofHours(1)))
+                                                : List.of(startTimer("t", Duration.ofHours(1)), schedule("a", new Req("secret"))));
+
+        assertThatThrownBy(() -> TransitionLoop.inMemory().start(definition, ID, "in", T0))
+                .isInstanceOf(NonDeterministicWorkflowException.class)
+                .hasMessageContaining("at effect 2: none in the first, ScheduleActivity of step 'a' in the second")
+                .hasMessageNotContaining("secret");
     }
 
     @Test

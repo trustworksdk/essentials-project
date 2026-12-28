@@ -674,19 +674,39 @@ public final class TransitionLoop {
         state = definition.evolve(state, fact, at);
         var second = requireNonNull(definition.decide(state, fact, at),
                                     "Definition " + definition.getClass().getName() + " returned null from decide");
-        if (!sameEffects(first, second)) {
+        var difference = firstDifference(first, second);
+        if (difference >= 0) {
+            // the message reaches logs, a queue message's delivery error and callers, so it holds no payload value
+            log.debug("Workflow {}/{} is not deterministic: for fact {} the first run of decide returned {} and the second {}", definition.type(), id, fact,
+                      first, second);
             throw new NonDeterministicWorkflowException("Workflow " + definition.type() + "/" + id + " is not deterministic: decide returned " +
-                                                        "different effects for the same history and fact " + fact + ". First run: " + first +
-                                                        ", second run: " + second + ". Look for a clock, random number, service call or " +
+                                                        "different effects for the same history and fact (" +
+                                                        UpgradeReplay.describe(HistoryEvent.of(fact, definition.type(), at)) + "). The two runs first differ " +
+                                                        describeDifference(first, second, difference) + ". First run: " + describe(first) +
+                                                        ", second run: " + describe(second) + ". Look for a clock, random number, service call or " +
                                                         "hash-ordered collection between steps");
         }
     }
 
-    private boolean sameEffects(List<Effect> first, List<Effect> second) {
-        if (first.size() != second.size()) {
-            return false;
-        }
-        for (int i = 0; i < first.size(); i++) {
+    /** Where two runs differ, e.g. "at effect 2: none in the first, Complete in the second"; counted from 1 */
+    private static String describeDifference(List<Effect> first, List<Effect> second, int index) {
+        var inFirst = index < first.size() ? describe(first.get(index)) : "none";
+        var inSecond = index < second.size() ? describe(second.get(index)) : "none";
+        return "at effect " + (index + 1) + ": " + (inFirst.equals(inSecond)
+                                                    ? inFirst + " in both, with another type or value"
+                                                    : inFirst + " in the first, " + inSecond + " in the second");
+    }
+
+    private static List<String> describe(List<Effect> effects) {
+        return effects.stream().map(TransitionLoop::describe).toList();
+    }
+
+    /**
+     * @return the index of the first effect the two lists do not share, or -1 when they are equal
+     */
+    private int firstDifference(List<Effect> first, List<Effect> second) {
+        var shared = Math.min(first.size(), second.size());
+        for (int i = 0; i < shared; i++) {
             var a = first.get(i);
             var b = second.get(i);
             boolean same = switch (a) {
@@ -694,13 +714,13 @@ public final class TransitionLoop {
                         Objects.equals(x.step(), y.step()) && requestEquality.equal(x.request(), y.request()) && Objects.equals(x.options(), y.options());
                 case Effect.Complete x when b instanceof Effect.Complete y -> requestEquality.equal(x.result(), y.result());
                 case Effect.ContinueAsNew x when b instanceof Effect.ContinueAsNew y -> requestEquality.equal(x.input(), y.input());
-                default -> Objects.equals(a, b);
+                case null, default -> Objects.equals(a, b);
             };
             if (!same) {
-                return false;
+                return i;
             }
         }
-        return true;
+        return first.size() == second.size() ? -1 : shared;
     }
 
     private static String ignoreReason(HistoryView view, Fact fact, FactDetails details) {
@@ -806,8 +826,14 @@ public final class TransitionLoop {
         return new Plan(events, recorded, dropped, null);
     }
 
-    /** How a divergence reason names {@code effect}: its kind and its step or timer, never a payload value */
+    /**
+     * How a divergence reason and the double run's exception name {@code effect}: its kind and its step or timer, never
+     * a payload value
+     */
     private static String describe(Effect effect) {
+        if (effect == null) {
+            return "a null effect";
+        }
         var kind = effect.getClass().getSimpleName();
         return switch (effect) {
             case Effect.ScheduleActivity e -> kind + " of step '" + e.step() + "'";
