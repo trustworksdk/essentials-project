@@ -62,7 +62,8 @@ docker compose -f src/main/resources/compose.yml down -v
    contexts, so the confirmation page is a single query with no joins and no fan-out of service calls.
 8. **The dual write, answered** — `shipping/external_systems/order_management/outgoing/`. Shipping an order writes
    only to the event store, in one local transaction. A subscription then publishes an external event to Kafka, at
-   least once, with a resume point so a broker outage does not lose it.
+   least once: the event leaves the publisher's inbox only when the broker has accepted it, so a broker outage does not
+   lose it.
 
 ## The flow, as the demo runs it
 
@@ -122,12 +123,14 @@ as an event-model board, the workflow as one flow diagram, with the code and the
 - **Replay.** Rebuild a projection from the admin console and watch the read model rebuild itself from
   the events. Nothing is lost, because the events were the record and the table was only a cache of them.
 - **The broker down.** Stop the Kafka container and ship an order. The order ships anyway — the write only needed
-  the database — and the external event is delivered when the broker returns.
+  the database — and the publisher keeps retrying the external event, for about three and a half minutes. Start the
+  broker within that time and the event is delivered. After a longer outage it is a dead letter in the queue
+  `Inbox:OrderShippedKafkaPublisher`: nothing is lost, but someone has to resurrect it from the admin console.
 
 ## Tests
 
 ```bash
-mvn test -pl :essentials-webshop-demo      # 30 decider tests + 9 workflow shadow runs, no Docker, a few seconds
+mvn test -pl :essentials-webshop-demo      # the unit tests: deciders, workflow shadow runs, Kafka publisher and more; no Docker, a few seconds
 mvn verify -pl :essentials-webshop-demo    # + the integration tests over the whole flow, on both versions (Docker)
 ```
 

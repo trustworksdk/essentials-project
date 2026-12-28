@@ -241,6 +241,9 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   so `WorkItemNotReadyException`/`CaptureNotYetRequestedException` retries, `UnitOfWorkMode.NONE`, `OrderedMessage`
   and the `IllegalArgumentException` permanent-error rule all behave as before. `withUnitOfWork` comes from the
   injected `EventStoreUnitOfWorkFactory` (Kotlin needs `{ _ -> }` to pick the function overload).
+- **`OrderShippedKafkaPublisher` waits for send result** — inbox deletes message when handler returns, so ignored
+  `KafkaTemplate.send` future = lost event. Keep `DELIVERY_TIMEOUT` < `SEND_RESULT_TIMEOUT`, and `MAX_BLOCK` +
+  `SEND_RESULT_TIMEOUT` < `message-handling-timeout` (30s); `OrderShippedKafkaPublisherTest` checks both.
 - **Deciders** are unchanged: `DeciderAndAggregateTypeConfigurator` takes `ConfigurableEventStore<*>`, which
   `EventLogEventStore` is.
 - **Event-log view handlers have no permanent-error list**: a failing view event is retried, then parked, then

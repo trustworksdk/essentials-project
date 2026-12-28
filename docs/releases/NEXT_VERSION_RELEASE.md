@@ -1024,6 +1024,14 @@ Not published; listed because they are the reference for how to use the framewor
   change (seen as an order's payment status staying `NOT_REQUIRED` after its hold was placed). With the version
   check the stale write fails and its page is retried. A view of your own with the same shape needs the same - see
   `LLM-traps.md` `ESS-152`.
+  Its Kafka publisher, `OrderShippedKafkaPublisher`, waits for the broker to accept each record before its handler
+  returns. An earlier version ignored the future `KafkaTemplate.send` returns, so the inbox deleted its message while
+  the record was only in the producer's memory, and an outage longer than the producer's delivery timeout, or a stop of
+  the application, could lose it. A failed send now goes through the inbox's redelivery policy, for about three and a
+  half minutes of outage, and is then kept as a dead letter. The handler is `UnitOfWorkMode.NONE`, so it holds no
+  database connection while it waits, and the producer's `max.block.ms` and `delivery.timeout.ms` are 10 seconds, so an
+  attempt ends before the queue's 30-second `message-handling-timeout`. A handler of your own that calls
+  `KafkaTemplate.send` needs the same wait.
 - **The trading demo's `run-instance.sh` and `run-faults.sh` start on macOS again.** macOS ships bash 3.2, which treats
   an empty array as unbound under `set -u`: `run-instance.sh` stopped with `COMPOSE_FLAGS[@]: unbound variable` whenever
   neither `simulators` nor `observability` was among its profiles, and `run-faults.sh` would stop the same way with a
