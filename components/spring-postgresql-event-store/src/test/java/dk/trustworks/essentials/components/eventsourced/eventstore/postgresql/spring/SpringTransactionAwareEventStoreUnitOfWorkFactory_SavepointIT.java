@@ -151,6 +151,26 @@ class SpringTransactionAwareEventStoreUnitOfWorkFactory_SavepointIT {
         assertThat(streamExists(orderId)).isTrue();
     }
 
+    @Test
+    void a_unit_of_work_whose_nested_call_failed_commits_after_a_rollback_to_the_savepoint_before_the_call() {
+        var before     = OrderId.random();
+        var rolledBack = OrderId.random();
+
+        unitOfWorkFactory.usingUnitOfWork(uow -> {
+            eventStore.appendToStream(ORDERS, before, List.of(new OrderPlaced(before)));
+            uow.savepoint("attempt");
+            assertThatThrownBy(() -> unitOfWorkFactory.usingUnitOfWork(nested -> {
+                eventStore.appendToStream(ORDERS, rolledBack, List.of(new OrderPlaced(rolledBack)));
+                throw new IllegalStateException("the nested call failed");
+            })).isInstanceOf(UnitOfWorkException.class);
+            uow.rollbackToSavepoint("attempt");
+        });
+
+        assertThat(recordingCallback.afterCommitEvents).extracting(persistedEvent -> persistedEvent.aggregateId()).containsExactly(before);
+        assertThat(streamExists(before)).as("the unit of work committed").isTrue();
+        assertThat(streamExists(rolledBack)).isFalse();
+    }
+
     private boolean streamExists(OrderId orderId) {
         // The event stream is read lazily, so its presence is resolved inside the UnitOfWork
         return unitOfWorkFactory.withUnitOfWork(uow -> eventStore.fetchStream(ORDERS, orderId).isPresent());

@@ -334,6 +334,11 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
         public void rollbackToSavepoint(String name) {
             handle().rollbackToSavepoint(name);
             LifecycleCallbackResources.unregister(unitOfWorkLifecycleCallbackResources, resourcesRegisteredSinceSavepoint.rollbackTo(name));
+            if (status == UnitOfWorkStatus.MarkedForRollbackOnly && resourcesRegisteredSinceSavepoint.takeBackRollbackOnlyMark()) {
+                log.debug("Managed UnitOfWork is no longer marked for Rollback Only: it was marked after savepoint '{}', which it was rolled back to: {}", name, info());
+                status = UnitOfWorkStatus.Started;
+                causeOfRollback = null;
+            }
         }
 
         @Override
@@ -394,6 +399,7 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
                 }
 
                 status = UnitOfWorkStatus.MarkedForRollbackOnly;
+                resourcesRegisteredSinceSavepoint.markedRollbackOnly();
                 causeOfRollback = cause;
             } else if (status == UnitOfWorkStatus.MarkedForRollbackOnly) {
                 log.debug(msg("Cannot Mark current Managed UnitOfWork for Rollback Only as it has already been marked as such: {}", info()), cause);

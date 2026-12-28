@@ -115,8 +115,9 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   (`ShadowRun.of`) keeps `typeNameAndEquals()`.
 - Every persistent transition runs in a savepoint and locks its `wf_instance_heads` row first (G25). The transition's and the
   activity's savepoints are taken on the unit of work (`unitOfWork.savepoint(...)`), never on the JDBI handle: only
-  then does a rollback also drop the events appended and the aggregates registered since
-  (`TransactionalActivityRollbackIT`). A savepoint is forgotten once rolled back to: never `releaseSavepoint` after
+  then does a rollback also drop the events appended, the aggregates registered and a rollback-only mark set since
+  (`TransactionalActivityRollbackIT`). A queued transition still marked at its end throws (`requireCanCommit`): committing
+  a marked unit of work rolls back silently, and the queue then deletes the message. A savepoint is forgotten once rolled back to: never `releaseSavepoint` after
   `rollbackToSavepoint`. Queue messages are plain `Message`s,
   not `OrderedMessage`s (G26). The crash-point seams are `persistence.TransitionSeams` (package-private).
 - ITs (`*IT`, Docker): `TransitionCrashPointIT` is the phase-3 gate, `ExternalActivityIT` (on `ExternalFlow`) phase 4's;

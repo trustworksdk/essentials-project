@@ -35,6 +35,11 @@ public final class SavepointJournal<T> {
     }
 
     private final Deque<Savepoint<T>> open = new ArrayDeque<>();
+    /**
+     * How many of the savepoints open now were already open at the last {@link #markedRollbackOnly()}: a rollback to one of
+     * those takes the mark back. 0 when there is no mark, or none that a rollback to an open savepoint can take back
+     */
+    private int savepointsOpenAtMark;
 
     /**
      * A savepoint was taken
@@ -73,6 +78,7 @@ public final class SavepointJournal<T> {
      */
     public void release(String name) {
         close(name);
+        savepointsOpenAtMark = Math.min(savepointsOpenAtMark, open.size());
     }
 
     /**
@@ -80,6 +86,7 @@ public final class SavepointJournal<T> {
      */
     public void clear() {
         open.clear();
+        savepointsOpenAtMark = 0;
     }
 
     /**
@@ -87,6 +94,27 @@ public final class SavepointJournal<T> {
      */
     public boolean hasOpenSavepoints() {
         return !open.isEmpty();
+    }
+
+    /**
+     * The unit of work was marked rollback-only: remember which of the open savepoints were taken before the mark
+     */
+    public void markedRollbackOnly() {
+        savepointsOpenAtMark = open.size();
+    }
+
+    /**
+     * Call after {@link #rollbackTo(String)}, to learn if the rollback-only mark goes with the work rolled back
+     *
+     * @return true if a savepoint taken before the {@link #markedRollbackOnly() mark} was rolled back to. The mark is then
+     * forgotten, so the next call returns false
+     */
+    public boolean takeBackRollbackOnlyMark() {
+        if (savepointsOpenAtMark <= open.size()) {
+            return false;
+        }
+        savepointsOpenAtMark = 0;
+        return true;
     }
 
     private Optional<Savepoint<T>> close(String name) {

@@ -23,7 +23,7 @@ import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.activity.*;
 import dk.trustworks.essentials.components.workflows.dsl.*;
-import dk.trustworks.essentials.components.workflows.engine.ConcurrentHistoryAppendException;
+import dk.trustworks.essentials.components.workflows.engine.*;
 import org.junit.jupiter.api.*;
 
 import java.time.Duration;
@@ -42,6 +42,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TransactionalActivityRollbackIT extends AbstractWorkflowIT {
     static final WorkflowName  NAME   = WorkflowName.of("AppendingFlow");
     static final AggregateType LEDGER = AggregateType.of("Ledger");
+    static final WorkflowName  NESTED = WorkflowName.of("NestedFlow");
 
     static volatile EventStore EVENT_STORE;
     static final AtomicInteger EXECUTIONS = new AtomicInteger();
@@ -121,6 +122,51 @@ class TransactionalActivityRollbackIT extends AbstractWorkflowIT {
         }
     }
 
+    /** How the first execution of {@link NestedActivity} ends once its nested unit of work has failed */
+    public enum AfterNestedFailure {THROW, SWALLOW}
+
+    public record Nested(AfterNestedFailure afterNestedFailure) {
+    }
+
+    /** One step, tried twice */
+    public static final class NestedFlow extends StepWorkflow<Nested, String> {
+        @Override
+        public WorkflowType type() {
+            return WorkflowType.of(NESTED.toString(), 1);
+        }
+
+        @Override
+        protected String run(Nested input, StepContext ctx) {
+            var twice = new RetrySchedule(Duration.ofMillis(10), 1.0, Duration.ofMillis(10), 2, Set.of());
+            return ctx.step("nested", input, String.class, ActivityOptions.defaults().withRetry(twice));
+        }
+    }
+
+    /**
+     * Its first execution writes, then fails in a nested {@code usingUnitOfWork}, as a command sent through the command
+     * bus does: that marks the queue handler's unit of work, which it joined, rollback-only
+     */
+    @WorkflowActivity(value = "Nested.Run", transactional = true)
+    public static final class NestedActivity implements Activity<Nested, String> {
+        @Override
+        public String execute(Nested request, ActivityContext ctx) {
+            var execution = EXECUTIONS.incrementAndGet();
+            writeEffect(ctx, "execution " + execution);
+            if (execution == 1) {
+                try {
+                    CURRENT_FACTORY.usingUnitOfWork(() -> {
+                        throw new IllegalArgumentException("the nested call failed");
+                    });
+                } catch (UnitOfWorkException e) {
+                    if (request.afterNestedFailure() == AfterNestedFailure.THROW) {
+                        throw e;
+                    }
+                }
+            }
+            return "done";
+        }
+    }
+
     /** The ledger events the bus published, per commit stage */
     private final List<String> published = new CopyOnWriteArrayList<>();
 
@@ -136,7 +182,14 @@ class TransactionalActivityRollbackIT extends AbstractWorkflowIT {
                                 .forEach(e -> published.add(persisted.commitStage + " " + e.aggregateId()));
             }
         });
-        startWorkflows(new WorkflowRegistry().register(new AppendingFlow()).registerActivity(new BookActivity()));
+        startWorkflows(new WorkflowRegistry().register(new AppendingFlow()).registerActivity(new BookActivity())
+                                             .register(new NestedFlow()).registerActivity(new NestedActivity()));
+    }
+
+    private WorkflowId startNested(AfterNestedFailure afterNestedFailure) {
+        var id = WorkflowId.of("nested-" + UUID.randomUUID());
+        workflows.start(NestedFlow.class, id, new Nested(afterNestedFailure));
+        return id;
     }
 
     private WorkflowId start(Write write, boolean fail) {
@@ -177,6 +230,29 @@ class TransactionalActivityRollbackIT extends AbstractWorkflowIT {
 
         assertThat(ledgerStreamExists(id)).as("the failed activity's change appended at commit").isFalse();
         assertThat(published).as("events of a failed activity published by the event bus").isEmpty();
+    }
+
+    @Test
+    void an_activity_that_fails_through_a_nested_unit_of_work_records_a_failed_attempt_and_is_retried() {
+        var id = startNested(AfterNestedFailure.THROW);
+
+        awaitStatus(NESTED, id, WorkflowInstanceStatus.COMPLETED);
+
+        assertThat(EXECUTIONS).hasValue(2);
+        assertThat(history(NESTED, id)).as("the failed attempt committed").filteredOn(HistoryEvent.ActivityAttemptFailed.class::isInstance).hasSize(1);
+        assertThat(effects(id)).as("the failed attempt's write rolled back, the retry's committed").containsExactly("nested");
+    }
+
+    @Test
+    void a_message_whose_activity_swallowed_a_nested_failure_is_redelivered_instead_of_lost() {
+        var id = startNested(AfterNestedFailure.SWALLOW);
+
+        awaitStatus(NESTED, id, WorkflowInstanceStatus.COMPLETED);
+
+        assertThat(EXECUTIONS).hasValue(2);
+        assertThat(history(NESTED, id)).as("the attempt was rolled back whole, not failed").noneMatch(HistoryEvent.ActivityAttemptFailed.class::isInstance);
+        assertThat(effects(id)).as("the lost delivery's write rolled back, the redelivery's committed").containsExactly("nested");
+        assertThat(deadLetters(NESTED)).isZero();
     }
 
     @Test

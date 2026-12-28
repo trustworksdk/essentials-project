@@ -110,6 +110,9 @@ public interface HandleAwareUnitOfWork extends UnitOfWork {
     // rollbackToSavepoint rolls the database back AND unregisters the resources registered since the savepoint (their
     // lifecycle callbacks never run, so a repository appends nothing for them) AND, on an EventStoreUnitOfWork, drops
     // the events persisted since it, so they are published at neither BeforeCommit nor AfterCommit.
+    // A markAsRollbackOnly made since the savepoint (a nested usingUnitOfWork/withUnitOfWork that throws makes one) is
+    // taken back too: status() is Started again. A mark made before the savepoint stays, and so does a rollback-only
+    // flag a failing inner @Transactional method set on the Spring transaction itself.
     // A Handle savepoint only rolls the database back: the commit would still persist and publish them.
     // Not restored: a resource registered BEFORE the savepoint and changed after it (an aggregate loaded earlier keeps
     // its applied events). The savepoint is gone after a rollback to it - don't release it. Savepoints nest.

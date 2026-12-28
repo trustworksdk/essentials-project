@@ -859,7 +859,10 @@ were added.
 holds the aggregates a repository registered and the events appended after the savepoint, so the commit persisted the
 aggregates' changes and published the events, although their rows were gone. `rollbackToSavepoint` on the unit of work
 also takes those back: resources registered since the savepoint are unregistered (none of their lifecycle callbacks
-run), and events persisted since are published at neither `BeforeCommit` nor `AfterCommit`. Savepoints nest. All four
+run), and events persisted since are published at neither `BeforeCommit` nor `AfterCommit`. A `markAsRollbackOnly` made
+since the savepoint, as a nested `usingUnitOfWork` or `withUnitOfWork` that throws makes, is taken back too, so the unit
+of work can still commit; a mark made before the savepoint stays, and so does the rollback-only flag a failing inner
+`@Transactional` method sets on the Spring transaction itself. Savepoints nest. All four
 Essentials implementations support them (`GenericHandleAwareUnitOfWork`, `EventStoreManagedUnitOfWork` and the two
 Spring ones); on another implementation the default methods throw `UnsupportedOperationException`.
 
@@ -869,7 +872,12 @@ keeps the events applied to it, and they are persisted at commit.
 The durable workflow engine (unreleased) now takes its transition and activity savepoints this way. Before, a
 transactional activity that appended an event or changed an aggregate and then threw had the event published, or the
 aggregate's change persisted, by the transition that recorded the failure, and a transition retried after a lost
-optimistic append published the events of the lost try as well.
+optimistic append published the events of the lost try as well. A transactional activity that failed through a nested
+unit of work, for example a command sent through the command bus, left the shared unit of work marked rollback-only: the
+transition was rolled back, its queue message was deleted, and the step stayed open with no error and no retry. It now
+records the failed attempt and follows the step's retry schedule. When an activity catches such a failure and returns,
+the transition still cannot commit; the delivery now fails with an `IllegalStateException` saying so, and the queue's
+redelivery policy redelivers the message instead of the queue deleting it.
 
 **What changes for you:** nothing unless you take savepoints yourself. If you call `handle.savepoint(...)` around code
 that appends events or uses a repository, switch to the unit of work's methods.
@@ -910,6 +918,8 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-18** — the foundation reference says that a rollback to a savepoint also takes back a rollback-only mark made
+  since it (§2.21).
 - **0.61.1-17** — the event-log reference names the grant that shows the event-log migration every session's
   transactions, `pg_read_all_stats` (§2.7).
 - **0.61.1-16** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5);

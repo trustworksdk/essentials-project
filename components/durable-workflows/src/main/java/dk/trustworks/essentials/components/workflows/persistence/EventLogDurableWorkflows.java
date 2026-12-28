@@ -868,8 +868,31 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             } catch (VersionMissingException e) {
                 waitForVersion(name, message, e);
             }
+            requireCanCommit(name, payload);
             return null;
         });
+    }
+
+    /**
+     * The commit of a unit of work marked rollback-only rolls back without throwing, and the queue would then delete the
+     * message of a transition that left nothing behind. So the delivery fails instead, and the queue's
+     * {@link RedeliveryPolicy} redelivers the message. A transactional activity that throws does not end here, as the
+     * rollback to its savepoint takes its mark back; one that catches the failure of a nested unit of work and returns does.
+     */
+    private void requireCanCommit(WorkflowName name, Object payload) {
+        var unitOfWork = unitOfWorkFactory.getRequiredUnitOfWork();
+        if (unitOfWork.status() != UnitOfWorkStatus.MarkedForRollbackOnly) {
+            return;
+        }
+        var cause = unitOfWork.getCauseOfRollback();
+        var failure = new IllegalStateException("The unit of work handling " + payload.getClass().getSimpleName() + " of workflow type '" + name +
+                                                        "' is marked rollback-only, so the transition cannot commit" +
+                                                        (cause == null ? "" : "; it was marked because of: " + cause));
+        if (cause != null) {
+            // Not the cause: the queue looks through the cause chain, and would dead-letter an IllegalArgumentException at once
+            failure.addSuppressed(cause);
+        }
+        throw failure;
     }
 
     /**

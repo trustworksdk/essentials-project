@@ -3,6 +3,11 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-18 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-foundation.md` says that `HandleAwareUnitOfWork.rollbackToSavepoint` also takes back a
+  `markAsRollbackOnly` made since the savepoint, and which rollback-only marks stay.
+
 ## 0.61.1-17 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` names the grant the event-log migration's role needs when sessions of any

@@ -49,6 +49,10 @@ public interface HandleAwareUnitOfWork extends UnitOfWork {
      * Roll the transaction back to a savepoint taken with {@link #savepoint(String)}, and take back what this
      * {@link UnitOfWork} was handed since: resources registered since the savepoint are no longer part of the
      * {@link UnitOfWork} (none of their lifecycle callbacks run for them), and events persisted since are not published.<br>
+     * A {@link #markAsRollbackOnly(Throwable)} since the savepoint, as a nested {@code usingUnitOfWork}/{@code withUnitOfWork}
+     * that throws makes, is taken back too: the status is {@link UnitOfWorkStatus#Started} again. A mark made before the
+     * savepoint stays, and so does a rollback-only flag set on a Spring transaction itself, as a failing inner
+     * {@code @Transactional} method sets.<br>
      * The savepoint, and every savepoint taken after it, is gone afterwards: don't release it.<br>
      * A resource that was registered <b>before</b> the savepoint and changed after it is not restored - e.g. an aggregate
      * loaded before the savepoint keeps the events applied to it, and they are persisted at commit.
