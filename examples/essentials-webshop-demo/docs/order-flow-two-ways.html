@@ -516,7 +516,7 @@ private fun updateThenAct(orderId: OrderId, change: (OrderAwaitingHold) -&gt; Un
         .orElseGet { OrderAwaitingHold(id = orderId.toString()) }
     change(row)
 
-    if (row.outcome == null &amp;&amp; row.placed &amp;&amp; row.paymentMethod != null &amp;&amp; row.paymentMethod != CARD) {
+    if (row.needsNoHold(CARD)) {
         <span class="c">… an invoice order closes the work item</span>
         row.outcome = "NOT_REQUIRED"
     }
@@ -529,9 +529,14 @@ private fun updateThenAct(orderId: OrderId, change: (OrderAwaitingHold) -&gt; Un
 }</pre>
       </figure>
       <figure class="code">
-        <figcaption>…/hold_funds_on_order_placed/OrderAwaitingHold.kt, line 64</figcaption>
+        <figcaption>…/hold_funds_on_order_placed/OrderAwaitingHold.kt, lines 64-71 (KDoc trimmed)</figcaption>
 <pre>fun needsHold(cardPaymentMethod: String): Boolean =
-    placed &amp;&amp; total != null &amp;&amp; paymentMethod == cardPaymentMethod &amp;&amp; outcome == null</pre>
+    isPlacedWithoutOutcome() &amp;&amp; total != null &amp;&amp; paymentMethod == cardPaymentMethod
+
+fun needsNoHold(cardPaymentMethod: String): Boolean =
+    isPlacedWithoutOutcome() &amp;&amp; paymentMethod != null &amp;&amp; paymentMethod != cardPaymentMethod
+
+private fun isPlacedWithoutOutcome(): Boolean = placed &amp;&amp; outcome == null</pre>
       </figure>
     </div>
     <div class="col w">
@@ -717,8 +722,8 @@ fun reconcileUnansweredCaptures() {
     <thead><tr><th>Measure</th><th class="s">Event processors</th><th class="w">Durable workflow</th><th>How counted</th></tr></thead>
     <tbody>
       <tr><th>Files only in this version</th><td class="n">5</td><td class="n">5 + 1 yml</td><td>Processors: 3 classes + 2 JPA rows under <code>payment/automations/</code>. Workflow: the 5 files in <code>fulfilment/workflow/</code> and <code>application-workflow.yml</code>. <code>config/OrderFlow.kt</code> (the switch) is shared.</td></tr>
-      <tr><th>Code lines, orchestration</th><td class="n">208</td><td class="n">203</td><td>Lines in <code>src/main</code> after stripping <code>/* */</code> blocks (licence, KDoc), <code>//</code> lines, blank, <code>package</code> and <code>import</code> lines; one <code>@ProcessorOrderFlow</code> line removed per processor class, and the <code>@Suppress</code> line on <code>OrderFulfilment.run</code>. Processors: Hold 65, Capture 62, Reconciler 48, rows 17 + 16. Workflow: flow 36, activities 91, messages 24, signals 52; configuration 7 not included. The comparison doc gives 206 for the processors; the 2-line gap is in the two policies.</td></tr>
-      <tr><th>Lines with comments</th><td class="n">589</td><td class="n">505</td><td><code>wc -l</code> of the same files (workflow incl. configuration). Both are heavily commented teaching code.</td></tr>
+      <tr><th>Code lines, orchestration</th><td class="n">211</td><td class="n">203</td><td>Lines in <code>src/main</code> after stripping <code>/* */</code> blocks (licence, KDoc), <code>//</code> lines, blank, <code>package</code> and <code>import</code> lines; one <code>@ProcessorOrderFlow</code> line removed per processor class, and the <code>@Suppress</code> line on <code>OrderFulfilment.run</code>. Processors: Hold 65, Capture 62, Reconciler 48, rows 20 + 16. Workflow: flow 36, activities 91, messages 24, signals 52; configuration 7 not included.</td></tr>
+      <tr><th>Lines with comments</th><td class="n">593</td><td class="n">505</td><td><code>wc -l</code> of the same files (workflow incl. configuration). Both are heavily commented teaching code.</td></tr>
       <tr><th>Lines that state the order of steps</th><td class="n">0</td><td class="n">36</td><td>The body of <code>OrderFulfilment</code>. No processor file states the sequence.</td></tr>
       <tr><th>Event handlers</th><td class="n">9</td><td class="n">6</td><td><code>fun on(e:</code> methods: Hold policy 5, Capture policy 4; signal adapter 6 (1 start, 5 signals).</td></tr>
       <tr><th>Activities / step kinds</th><td class="n">n/a</td><td class="n">5</td><td><code>@WorkflowActivity</code> classes.</td></tr>

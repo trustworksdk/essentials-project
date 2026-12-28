@@ -124,7 +124,7 @@ class HoldFundsOnOrderPlacedPolicy(
             .orElseGet { OrderAwaitingHold(id = orderId.toString()) }
         change(row)
 
-        if (row.outcome == null && row.placed && row.paymentMethod != null && row.paymentMethod != CARD) {
+        if (row.needsNoHold(CARD)) {
             // An invoice order needs no authorization. Recording that as an outcome closes the work item
             // instead of leaving it open forever.
             row.outcome = "NOT_REQUIRED"

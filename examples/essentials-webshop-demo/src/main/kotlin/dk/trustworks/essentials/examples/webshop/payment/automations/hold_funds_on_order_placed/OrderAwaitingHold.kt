@@ -62,7 +62,13 @@ data class OrderAwaitingHold(
 ) {
     /** A card order that is placed, priced and not yet authorized is work waiting to be done. */
     fun needsHold(cardPaymentMethod: String): Boolean =
-        placed && total != null && paymentMethod == cardPaymentMethod && outcome == null
+        isPlacedWithoutOutcome() && total != null && paymentMethod == cardPaymentMethod
+
+    /** A placed order that pays by another method than card needs no hold. While the method is unknown, the row stays open. */
+    fun needsNoHold(cardPaymentMethod: String): Boolean =
+        isPlacedWithoutOutcome() && paymentMethod != null && paymentMethod != cardPaymentMethod
+
+    private fun isPlacedWithoutOutcome(): Boolean = placed && outcome == null
 }
 
 interface OrderAwaitingHoldRepository : JpaRepository<OrderAwaitingHold, String>

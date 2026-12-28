@@ -12,7 +12,7 @@ Both versions live in `examples/essentials-webshop-demo` and are switched by one
 every decider, command, event, the gateway port and every view, so both record the same events and the shop page,
 the order summary and the warehouse's list look the same either way.
 
-**Headline.** The two are the same size: about 200 lines of orchestration each. The difference is where the flow
+**Headline.** The two are about the same size: 200-odd lines of orchestration each. The difference is where the flow
 is. In the workflow version it is one 36-line method that reads top to bottom as the business flow, and the admin
 console shows each order's position in it. In the processor version the same flow is the sum of three classes, two
 state rows, a to-do view and a scheduled job, and has to be reassembled in the reader's head from the conditions
@@ -150,14 +150,14 @@ policy for the switch is not counted, nor is the one-line `@Suppress` on `OrderF
 | | Durable workflow | Event processors |
 |---|---|---|
 | Flow | `OrderFulfilment` 36 | none: the flow is the sum of the conditions below |
-| Step code | `OrderFulfilmentActivities` 91 + `OrderFulfilmentMessages` 24 = 115 | `HoldFundsOnOrderPlacedPolicy` 64 + `CaptureFundsWhenPackagedPolicy` 61 + `CaptureReconciler` 48 = 173 |
-| State | none (the history) | `OrderAwaitingHold` 17 + `OrderAwaitingCapture` 16 = 33 |
+| Step code | `OrderFulfilmentActivities` 91 + `OrderFulfilmentMessages` 24 = 115 | `HoldFundsOnOrderPlacedPolicy` 65 + `CaptureFundsWhenPackagedPolicy` 62 + `CaptureReconciler` 48 = 175 |
+| State | none (the history) | `OrderAwaitingHold` 20 + `OrderAwaitingCapture` 16 = 36 |
 | Events to signals | `OrderFulfilmentSignals` 52 | none |
-| **Orchestration total** | **203** | **206** |
+| **Orchestration total** | **203** | **211** |
 | Wiring (not orchestration) | `OrderFulfilmentConfiguration` 7, `application-workflow.yml` 6 lines of settings, two starter dependencies | none beyond the beans themselves |
 | Shared to-do view the scheduler reads | not needed (still shown on the shop page) | `captures_awaiting_outcome`, 63 lines over three files |
 
-The totals are a tie; the shape is not. In the workflow version 36 lines answer "what happens to an order?", and
+The totals are close; the shapes are not. In the workflow version 36 lines answer "what happens to an order?", and
 the rest is one adapter per step. In the processor version no part answers it; each part answers "what do I do when
 this event arrives?". The event-to-signal adapter (52 lines) is the price of driving the workflow from events the
 deciders already record: a workflow written from the start would be signalled where the commands are handled, or
