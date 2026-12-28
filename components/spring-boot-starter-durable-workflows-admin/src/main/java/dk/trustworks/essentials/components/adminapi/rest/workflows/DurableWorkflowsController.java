@@ -107,13 +107,22 @@ public class DurableWorkflowsController {
     }
 
     @PostMapping("/workflows/types/{type}/versions/{version}/upgrade")
-    public ApiUpgradeAllResult upgradeAll(@PathVariable String type, @PathVariable int version, @RequestParam int toVersion) {
-        return durableWorkflowsApi.upgradeAll(principal(), WorkflowType.of(type, version), toVersion);
+    public ApiUpgradeAllResult upgradeAll(@PathVariable String type, @PathVariable int version, @RequestParam int toVersion,
+                                          @RequestParam(required = false) String startAfter,
+                                          @RequestParam(defaultValue = "500") int limit) {
+        return durableWorkflowsApi.upgradeAll(principal(), WorkflowType.of(type, version), toVersion, startAfter(startAfter), limit);
     }
 
     @GetMapping("/workflows/types/{type}/versions/{version}/upgrade-check")
-    public ApiUpgradeCheckResult checkUpgradeAll(@PathVariable String type, @PathVariable int version, @RequestParam int toVersion) {
-        return durableWorkflowsApi.checkUpgradeAll(principal(), WorkflowType.of(type, version), toVersion);
+    public ApiUpgradeCheckResult checkUpgradeAll(@PathVariable String type, @PathVariable int version, @RequestParam int toVersion,
+                                                 @RequestParam(required = false) String startAfter,
+                                                 @RequestParam(defaultValue = "500") int limit) {
+        return durableWorkflowsApi.checkUpgradeAll(principal(), WorkflowType.of(type, version), toVersion, startAfter(startAfter), limit);
+    }
+
+    /** Blank means absent, as for the other optional parameters */
+    private static WorkflowId startAfter(String workflowId) {
+        return workflowId == null || workflowId.isBlank() ? null : WorkflowId.of(workflowId);
     }
 
     @GetMapping("/workflows/running-per-version")

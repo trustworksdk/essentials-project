@@ -36,7 +36,7 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * {@link DurableWorkflowsQueries} (lists and counts from the instances view)
  */
 public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
-    /** The largest page of instances served; a larger ask is clamped */
+    /** The largest page of instances listed, checked for an upgrade or upgraded in one call; a larger ask is clamped */
     public static final int MAX_PAGE_SIZE = 1_000;
 
     private static final Logger log = LoggerFactory.getLogger(DefaultDurableWorkflowsApi.class);
@@ -196,27 +196,38 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     }
 
     @Override
-    public ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion) {
+    public ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion, WorkflowId startAfter, int limit) {
         writer(principal);
         requireNonNull(from, "No from provided");
-        var summary = workflows.upgradeAll(from, toVersion);
+        var summary = workflows.upgradeAll(from, toVersion, startAfter, upgradeLimit(limit));
         var refused = new LinkedHashMap<String, String>();
         summary.refused().forEach((id, why) -> refused.put(id.toString(), why));
         return new ApiUpgradeAllResult(from.name().toString(), from.version(), toVersion,
+                                       summary.upgradedCount(), summary.refusedCount(), summary.retryLaterCount(),
                                        summary.upgraded().stream().map(Object::toString).toList(), refused,
-                                       summary.retryLater().stream().map(Object::toString).sorted().toList());
+                                       summary.retryLater().stream().map(Object::toString).sorted().toList(),
+                                       summary.continueAfter() == null ? null : summary.continueAfter().toString());
     }
 
     @Override
-    public ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion) {
+    public ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion, WorkflowId startAfter, int limit) {
         reader(principal);
         requireNonNull(from, "No from provided");
-        var check = workflows.checkUpgradeAll(from, toVersion);
+        var check = workflows.checkUpgradeAll(from, toVersion, startAfter, upgradeLimit(limit));
         var wouldRefuse = new LinkedHashMap<String, String>();
         check.wouldRefuse().forEach((id, why) -> wouldRefuse.put(id.toString(), why));
         return new ApiUpgradeCheckResult(from.name().toString(), from.version(), toVersion,
+                                         check.wouldUpgradeCount(), check.wouldRefuseCount(), check.retryLaterCount(),
                                          check.wouldUpgrade().stream().map(Object::toString).toList(), wouldRefuse,
-                                         check.retryLater().stream().map(Object::toString).sorted().toList());
+                                         check.retryLater().stream().map(Object::toString).sorted().toList(),
+                                         check.continueAfter() == null ? null : check.continueAfter().toString());
+    }
+
+    private static int upgradeLimit(int limit) {
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be >= 1");
+        }
+        return Math.min(limit, MAX_PAGE_SIZE);
     }
 
     @Override

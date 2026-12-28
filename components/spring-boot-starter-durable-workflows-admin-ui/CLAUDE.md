@@ -37,9 +37,10 @@ redacted) and the trace, plus "Previewed the upgrade from version N" when `upgra
 *Retry step now* is enabled for an open step or a pending timer. The detail also has *Shadow run…*, which fills that form for the instance
 (newest registered version above its own, `LENIENT`) without running it. An `input` listener copies each edited field of the form into `wf.shadow` (`SHADOW_FIELDS`), so a re-render keeps it. *Check upgrade*
 is the read-only dry run of *Upgrade all* (`GET …/upgrade-check`, reader role only, so not gated on `write`): asks for
-the target version, then lists would upgrade / would be refused (with reasons) / retry later (each a collapsed, scrolling list with its count, so hundreds of ids keep the buttons on screen) and says
-nothing changed; for a writer, with something to upgrade, its button is *Upgrade all…*, which opens the real (confirmed)
-upgrade to the same version. "?" buttons (`HELP` in `workflows.js`) open plain-language explanations of Check upgrade, Upgrade all, the shadow run
+the target version, then lists would upgrade / would be refused (with reasons) / retry later (each a scrolling, collapsible list with its count, so a hundred ids keep the buttons on screen) and says
+nothing changed. API examines one range of instances per request: `checkRange`/`upgradeRange` add up returned counts (never list lengths: lists hold first 100 ids of one range) and, while `continueAfter` is set, say more are left and offer *Continue checking*/*Continue upgrading*.
+When a check has examined all, for a writer, with something to upgrade, its button is *Upgrade all…*, which opens the real (confirmed)
+upgrade to the same version; *Continue upgrading* asks for no new typed confirmation. "?" buttons (`HELP` in `workflows.js`) open plain-language explanations of Check upgrade, Upgrade all, the shadow run
 and its clock start. Every write is confirmed in the console dialog; terminate and upgrade-all require typing the
 id or `type@version`. Writer buttons are disabled, with the role in the tooltip, without the `write` capability. For a
 `DIVERGED` instance only Resume and Upgrade of the writer actions are enabled: the engine refuses or ignores the others. A

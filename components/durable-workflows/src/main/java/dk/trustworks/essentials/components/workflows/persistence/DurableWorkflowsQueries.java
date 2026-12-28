@@ -170,24 +170,31 @@ public final class DurableWorkflowsQueries {
     }
 
     /**
-     * One statement, not pages of {@link #list}: that order follows {@code updated_at}, so an instance updated between
-     * two page reads would be missed and another read twice.
+     * Pages by id, not with {@link #list}: that order follows {@code updated_at}, so an instance updated between two page
+     * reads would be missed and another read twice. An instance's id never changes.
      * <p>
      * Compares the stored status, as {@link #countRunningPerVersion()} does: {@link #NOT_STOPPED} holds every status the
      * VERSION_MISSING overlay replaces and VERSION_MISSING itself, so the overlay would select the same rows.
      *
-     * @return the id of every instance the view lists as running {@code type} and not stopped ({@link #NOT_STOPPED}),
-     * each once, ordered by id
+     * @param startAfter only ids after this one are read; {@code null} to start with the first
+     * @return the ids of the first {@code maxIds} instances the view lists as running {@code type} and not stopped
+     * ({@link #NOT_STOPPED}), ordered by id
      */
-    List<WorkflowId> notStoppedIds(WorkflowType type) {
+    List<WorkflowId> notStoppedIds(WorkflowType type, WorkflowId startAfter, long maxIds) {
         requireNonNull(type, "No type provided");
-        return read(handle -> handle.createQuery("SELECT workflow_id FROM " + INSTANCES_TABLE +
-                                                 " WHERE type_name = :type AND version = :version AND status IN (<statuses>) ORDER BY workflow_id")
-                                    .bind("type", type.name().toString())
-                                    .bind("version", type.version())
-                                    .bindList("statuses", NOT_STOPPED.stream().map(Enum::name).toList())
-                                    .map((rs, context) -> WorkflowId.of(rs.getString("workflow_id")))
-                                    .list());
+        return read(handle -> {
+            var query = handle.createQuery("SELECT workflow_id FROM " + INSTANCES_TABLE +
+                                           " WHERE type_name = :type AND version = :version AND status IN (<statuses>)" +
+                                           (startAfter == null ? "" : " AND workflow_id > :startAfter") + " ORDER BY workflow_id LIMIT :maxIds")
+                              .bind("type", type.name().toString())
+                              .bind("version", type.version())
+                              .bindList("statuses", NOT_STOPPED.stream().map(Enum::name).toList())
+                              .bind("maxIds", maxIds);
+            if (startAfter != null) {
+                query.bind("startAfter", startAfter.toString());
+            }
+            return query.map((rs, context) -> WorkflowId.of(rs.getString("workflow_id"))).list();
+        });
     }
 
     /**

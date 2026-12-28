@@ -16,6 +16,7 @@
 package dk.trustworks.essentials.components.adminapi.rest.workflows;
 
 import dk.trustworks.essentials.components.workflows.api.*;
+import dk.trustworks.essentials.components.workflows.upgrade.UpgradeSummary;
 import dk.trustworks.essentials.shared.security.EssentialsSecurityRoles;
 import org.junit.jupiter.api.*;
 import org.springframework.web.bind.annotation.*;
@@ -260,15 +261,27 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
     }
 
     @Test
-    void the_limit_description_states_the_spi_page_size_bound() {
-        var limit = new ArrayList<JsonNode>();
-        fragment.get("paths").get("/workflows/instances").get("get").get("parameters").forEach(p -> {
+    void every_limit_description_states_the_spi_page_size_bound() {
+        var limits = new TreeMap<String, String>();
+        fragmentOperations().forEach((key, operation) -> operation.path("parameters").forEach(p -> {
             if ("limit".equals(p.get("name").asString())) {
-                limit.add(p);
+                limits.put(key, p.get("description").asString());
             }
-        });
-        assertThat(limit).hasSize(1);
-        assertThat(limit.getFirst().get("description").asString()).contains("at most " + DefaultDurableWorkflowsApi.MAX_PAGE_SIZE);
+        }));
+        assertThat(limits).containsOnlyKeys("GET /workflows/instances",
+                                            "GET /workflows/types/{type}/versions/{version}/upgrade-check",
+                                            "POST /workflows/types/{type}/versions/{version}/upgrade");
+        assertThat(limits.values()).allSatisfy(description -> assertThat(description).contains("at most " + DefaultDurableWorkflowsApi.MAX_PAGE_SIZE));
+    }
+
+    @Test
+    void the_upgrade_result_lists_state_how_many_ids_they_hold() {
+        var schemas = fragment.get("components").get("schemas");
+        for (var list : List.of("ApiUpgradeAllResult/upgraded", "ApiUpgradeAllResult/refused", "ApiUpgradeAllResult/retryLater",
+                                "ApiUpgradeCheckResult/wouldUpgrade", "ApiUpgradeCheckResult/wouldRefuse", "ApiUpgradeCheckResult/retryLater")) {
+            var description = schemas.at("/" + list.replace("/", "/properties/") + "/description").asString();
+            assertThat(description).as(list).endsWith("the first " + UpgradeSummary.MAX_LISTED_IDS + ".");
+        }
     }
 
     @Test

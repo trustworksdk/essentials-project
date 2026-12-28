@@ -141,26 +141,38 @@ public interface DurableWorkflows {
     WorkflowType upgrade(WorkflowName type, WorkflowId id, int toVersion);
 
     /**
-     * Upgrades every running instance of version {@code from} to {@code toVersion}, each in its own transaction, as
-     * {@link #upgrade(WorkflowName, WorkflowId, int)} would. The instances are read from the instances view, so an
-     * instance started a moment ago may be missed; run it again to pick those up. The view must be run by some engine of
-     * the application: when none does, instances are missed and the summary can be empty although instances run.
+     * Upgrades up to {@code limit} running instances of version {@code from} to {@code toVersion}, in id order and each in
+     * its own transaction, as {@link #upgrade(WorkflowName, WorkflowId, int)} would. To upgrade every running instance, call
+     * it again with the summary's {@code continueAfter} until that is {@code null}:
+     * <pre>{@code
+     * WorkflowId startAfter = null;
+     * do {
+     *     var summary = workflows.upgradeAll(from, toVersion, startAfter, 500);
+     *     startAfter = summary.continueAfter();
+     * } while (startAfter != null);
+     * }</pre>
+     * The instances are read from the instances view, so an instance started a moment ago may be missed, as is one started
+     * later with an id before {@code startAfter}; start again with the first to pick those up. The view must be run by some
+     * engine of the application: when none does, instances are missed and the summary can be empty although instances run.
      * <p>
      * An instance whose upgrade fails does not stop the others: a failure that would repeat (a broken limit, a history
-     * that cannot be read) is listed in {@code refused}; a running activity attempt, a lost race with other appends or any
-     * other failure (the database, the commit) in {@code retryLater}. When a commit's answer was lost the instance may
+     * that cannot be read) is reported as refused; a running activity attempt, a lost race with other appends or any
+     * other failure (the database, the commit) as retry later. When a commit's answer was lost the instance may
      * have been upgraded all the same; {@link #status(WorkflowName, WorkflowId)} tells.
      * <p>
      * In a caller's unit of work all instances share the caller's transaction: any failure other than a refusal, a
      * running attempt or a lost race is thrown to the caller, and what was upgraded commits or rolls back with it.
      *
-     * @throws IllegalArgumentException when no upgrade from {@code from} to {@code toVersion} is registered
+     * @param startAfter only instances with an id after this one are upgraded; {@code null} to start with the first
+     * @param limit      the most instances to examine, 1 or higher
+     * @throws IllegalArgumentException when no upgrade from {@code from} to {@code toVersion} is registered, or {@code limit}
+     *                                  is below 1
      */
-    dk.trustworks.essentials.components.workflows.upgrade.UpgradeSummary upgradeAll(WorkflowType from, int toVersion);
+    dk.trustworks.essentials.components.workflows.upgrade.UpgradeSummary upgradeAll(WorkflowType from, int toVersion, WorkflowId startAfter, int limit);
 
     /**
-     * The read-only dry run of {@link #upgradeAll(WorkflowType, int)}: for every running instance of version
-     * {@code from}, the registered upgrade to {@code toVersion} is applied to an in-memory copy of its history through
+     * The read-only dry run of {@link #upgradeAll(WorkflowType, int, WorkflowId, int)}: for each instance of the same range,
+     * the registered upgrade to {@code toVersion} is applied to an in-memory copy of its history through
      * the engine's own upgrade transition, so each instance is reported as {@code upgradeAll} would report it now
      * (would upgrade, refused with the refusal's reason, or retry later because an activity attempt is running).
      * Nothing is written. The instances are read from the instances view, as {@code upgradeAll} reads them, so it too
@@ -169,9 +181,12 @@ public interface DurableWorkflows {
      * clean check does not guarantee a clean upgrade. Unlike {@code upgradeAll}, the check fails as a whole when one
      * instance's history cannot be read.
      *
-     * @throws IllegalArgumentException when version {@code toVersion} or an upgrade from {@code from} to it is not registered
+     * @param startAfter only instances with an id after this one are checked; {@code null} to start with the first
+     * @param limit      the most instances to examine, 1 or higher
+     * @throws IllegalArgumentException when version {@code toVersion} or an upgrade from {@code from} to it is not
+     *                                  registered, or {@code limit} is below 1
      */
-    dk.trustworks.essentials.components.workflows.upgrade.UpgradeCheck checkUpgradeAll(WorkflowType from, int toVersion);
+    dk.trustworks.essentials.components.workflows.upgrade.UpgradeCheck checkUpgradeAll(WorkflowType from, int toVersion, WorkflowId startAfter, int limit);
 
     /**
      * Reads the instance's history in the caller's unit of work (or a new one), so the result includes the caller's own

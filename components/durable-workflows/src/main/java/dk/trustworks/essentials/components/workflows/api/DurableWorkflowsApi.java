@@ -85,19 +85,25 @@ public interface DurableWorkflowsApi {
     Optional<ApiUpgradeResult> upgrade(Object principal, WorkflowName type, WorkflowId id, int toVersion);
 
     /**
-     * Upgrades every instance of {@code from} that the instances view lists as not stopped. The view must be run by some
-     * engine of the application: when none does, instances are missed. An instance whose upgrade fails is reported and
-     * does not stop the others
+     * Upgrades up to {@code limit} instances of {@code from} that the instances view lists as not stopped, in id order. To
+     * upgrade every one, call again with the result's {@code continueAfter} as {@code startAfter} until it is {@code null}.
+     * The view must be run by some engine of the application: when none does, instances are missed. An instance whose
+     * upgrade fails is counted and does not stop the others
+     *
+     * @param startAfter only instances with an id after this one are upgraded; {@code null} to start with the first
+     * @param limit      at most {@link DefaultDurableWorkflowsApi#MAX_PAGE_SIZE}; a larger ask is clamped
      */
-    ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion);
+    ApiUpgradeAllResult upgradeAll(Object principal, WorkflowType from, int toVersion, WorkflowId startAfter, int limit);
 
     /**
-     * The read-only dry run of {@link #upgradeAll}: what it would report for every instance of {@code from} the
-     * instances view lists as not stopped, without writing anything. It does not apply the engine's limits
-     * (such as {@code maxHistoryEvents} and {@code maxPayloadBytes}), so an instance it reports as would upgrade can
-     * still be refused
+     * The read-only dry run of {@link #upgradeAll}: what it would report for the same range of instances, without writing
+     * anything. It does not apply the engine's limits (such as {@code maxHistoryEvents} and {@code maxPayloadBytes}), so an
+     * instance it reports as would upgrade can still be refused
+     *
+     * @param startAfter as for {@link #upgradeAll}
+     * @param limit      as for {@link #upgradeAll}
      */
-    ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion);
+    ApiUpgradeCheckResult checkUpgradeAll(Object principal, WorkflowType from, int toVersion, WorkflowId startAfter, int limit);
 
     /** Per type and version, the instances that have not stopped; optionally of one type. Every registered version is listed, with 0 when none runs on it */
     List<ApiRunningVersionCount> countRunningPerVersion(Object principal, Optional<WorkflowName> type);

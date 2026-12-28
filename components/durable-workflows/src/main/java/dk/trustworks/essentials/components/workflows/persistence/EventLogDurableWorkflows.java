@@ -496,8 +496,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     }
 
     @Override
-    public UpgradeSummary upgradeAll(WorkflowType from, int toVersion) {
+    public UpgradeSummary upgradeAll(WorkflowType from, int toVersion, WorkflowId startAfter, int limit) {
         requireNonNull(from, "No from provided");
+        requireTrue(limit >= 1, "limit must be 1 or higher");
         var target = new WorkflowType(from.name(), toVersion);
         registry.upgrade(from, toVersion)
                 .orElseThrow(() -> new IllegalArgumentException("No upgrade of " + from.name() + " from version " + from.version() + " to " + toVersion + " is registered"));
@@ -505,72 +506,121 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             log.warn("The instances view is off in this engine (setInstancesView(false), essentials.workflows.instances-view.enabled=false): upgradeAll of {} from " +
                      "version {} to {} finds only the instances another engine's view has written, and misses newer ones while no engine runs the view", from.name(), from.version(), toVersion);
         }
-        var ids = queries.notStoppedIds(from);
-        var upgraded = new ArrayList<WorkflowId>();
-        var refused = new LinkedHashMap<WorkflowId, String>();
-        var retryLater = new HashSet<WorkflowId>();
-        for (var id : ids) {
+        var range = upgradeRange(from, startAfter, limit);
+        var outcomes = new UpgradeOutcomes();
+        for (var id : range.ids()) {
             try {
                 upgrade(from.name(), id, toVersion);
-                upgraded.add(id);
+                outcomes.addUpgraded(id);
             } catch (WorkflowUpgradeRefusedException e) {
-                // an instance refused only because an attempt is running is listed in retryLater only (G76)
+                // an instance refused only because an attempt is running is reported as retry later only (G76)
                 if (e.retryLater()) {
-                    retryLater.add(id);
+                    outcomes.addRetryLater(id);
                 } else {
-                    refused.put(id, e.getMessage());
+                    outcomes.addRefused(id, e.getMessage());
                 }
             } catch (ConcurrentHistoryAppendException e) {
-                log.warn("Upgrading workflow {}/{} to version {} kept losing to concurrent appends; listed as retry later: {}", from.name(), id, toVersion, e.toString());
-                retryLater.add(id);
+                log.warn("Upgrading workflow {}/{} to version {} kept losing to concurrent appends; counted as retry later: {}", from.name(), id, toVersion, e.toString());
+                outcomes.addRetryLater(id);
             } catch (IllegalArgumentException | IllegalStateException | JSONDeserializationException e) {
                 // a broken limit, an instance that no longer exists, a history that cannot be read: the same again until something changes
-                log.atWarn().setCause(e).log("Upgrading workflow {}/{} to version {} failed; listed as refused", from.name(), id, toVersion);
-                refused.put(id, e.getMessage() == null ? e.toString() : e.getMessage());
+                log.atWarn().setCause(e).log("Upgrading workflow {}/{} to version {} failed; counted as refused", from.name(), id, toVersion);
+                outcomes.addRefused(id, e.getMessage() == null ? e.toString() : e.getMessage());
             } catch (RuntimeException e) {
                 // the instance's own unit of work is gone by now, so a current one is the caller's: every instance shares its
                 // transaction, and the failure is the caller's to handle
                 if (unitOfWorkFactory.getCurrentUnitOfWork().isPresent()) {
                     throw e;
                 }
-                log.warn("Upgrading workflow {}/{} to version {} failed; listed as retry later", from.name(), id, toVersion, e);
+                log.warn("Upgrading workflow {}/{} to version {} failed; counted as retry later", from.name(), id, toVersion, e);
+                outcomes.addRetryLater(id);
+            }
+        }
+        log.info("Upgraded {} instance(s) of {} from version {} to {}; {} refused, {} to retry later; {}", outcomes.upgradedCount, from.name(), from.version(), toVersion,
+                 outcomes.refusedCount, outcomes.retryLaterCount, range.continueAfter() == null ? "no more instances listed" : "more instances listed after " + range.continueAfter());
+        return new UpgradeSummary(from, target, outcomes.upgradedCount, outcomes.refusedCount, outcomes.retryLaterCount,
+                                  outcomes.upgraded, outcomes.refused, outcomes.retryLater, range.continueAfter());
+    }
+
+    /**
+     * The instances one call of {@link #upgradeAll} or {@link #checkUpgradeAll} examines
+     *
+     * @param continueAfter the last of {@code ids} when the view lists more after it, else null
+     */
+    private record UpgradeRange(List<WorkflowId> ids, WorkflowId continueAfter) {
+        private UpgradeRange {
+            ids = List.copyOf(ids);
+        }
+    }
+
+    private UpgradeRange upgradeRange(WorkflowType from, WorkflowId startAfter, int limit) {
+        // one id more than asked for tells whether any is left
+        var ids = queries.notStoppedIds(from, startAfter, limit + 1L);
+        return ids.size() > limit ? new UpgradeRange(ids.subList(0, limit), ids.get(limit - 1)) : new UpgradeRange(ids, null);
+    }
+
+    /** Counts every outcome of an {@link UpgradeRange} and keeps the first {@link UpgradeSummary#MAX_LISTED_IDS} ids of each */
+    private static final class UpgradeOutcomes {
+        private int                           upgradedCount;
+        private int                           refusedCount;
+        private int                           retryLaterCount;
+        private final List<WorkflowId>        upgraded   = new ArrayList<>();
+        private final Map<WorkflowId, String> refused    = new LinkedHashMap<>();
+        private final Set<WorkflowId>         retryLater = new HashSet<>();
+
+        void addUpgraded(WorkflowId id) {
+            upgradedCount++;
+            if (upgradedCount <= UpgradeSummary.MAX_LISTED_IDS) {
+                upgraded.add(id);
+            }
+        }
+
+        void addRefused(WorkflowId id, String reason) {
+            refusedCount++;
+            if (refusedCount <= UpgradeSummary.MAX_LISTED_IDS) {
+                refused.put(id, reason);
+            }
+        }
+
+        void addRetryLater(WorkflowId id) {
+            retryLaterCount++;
+            if (retryLaterCount <= UpgradeSummary.MAX_LISTED_IDS) {
                 retryLater.add(id);
             }
         }
-        log.info("Upgraded {} instance(s) of {} from version {} to {}; {} refused, {} to retry later", upgraded.size(), from.name(), from.version(), toVersion, refused.size(), retryLater.size());
-        return new UpgradeSummary(from, target, upgraded, refused, retryLater);
     }
 
     @Override
-    public UpgradeCheck checkUpgradeAll(WorkflowType from, int toVersion) {
+    public UpgradeCheck checkUpgradeAll(WorkflowType from, int toVersion, WorkflowId startAfter, int limit) {
         requireNonNull(from, "No from provided");
+        requireTrue(limit >= 1, "limit must be 1 or higher");
         var target = new WorkflowType(from.name(), toVersion);
         var to = registry.definition(target)
                          .orElseThrow(() -> new IllegalArgumentException("Workflow type '" + from.name() + "' version " + toVersion + " is not registered"));
         var upgrade = registry.upgrade(from, toVersion)
                               .orElseThrow(() -> new IllegalArgumentException("No upgrade of " + from.name() + " from version " + from.version() + " to " + toVersion + " is registered"));
-        var wouldUpgrade = new ArrayList<WorkflowId>();
-        var wouldRefuse = new LinkedHashMap<WorkflowId, String>();
-        var retryLater = new HashSet<WorkflowId>();
-        for (var id : queries.notStoppedIds(from)) {
+        var range = upgradeRange(from, startAfter, limit);
+        var outcomes = new UpgradeOutcomes();
+        for (var id : range.ids()) {
             var loaded = loadForShadow(from.name(), id);
             if (loaded.isEmpty() || loaded.get().history().isEmpty()) {
-                wouldRefuse.put(id, "Workflow " + from.name() + "/" + id + " no longer exists or has no history");
+                outcomes.addRefused(id, "Workflow " + from.name() + "/" + id + " no longer exists or has no history");
                 continue;
             }
             // the preview refuses an instance that has moved to another version since the view listed it, as upgrade does
             var outcome = UpgradePreview.apply(to, upgrade, id, loaded.get().generation(), loaded.get().history());
             if (outcome.refusal().isEmpty()) {
-                wouldUpgrade.add(id);
+                outcomes.addUpgraded(id);
             } else if (outcome.refusal().get().retryLater()) {
-                retryLater.add(id);
+                outcomes.addRetryLater(id);
             } else {
-                wouldRefuse.put(id, outcome.refusal().get().getMessage());
+                outcomes.addRefused(id, outcome.refusal().get().getMessage());
             }
         }
         log.debug("Checked the upgrade of {} instance(s) of {} from version {} to {}: {} would upgrade, {} would be refused, {} to retry later",
-                  wouldUpgrade.size() + wouldRefuse.size() + retryLater.size(), from.name(), from.version(), toVersion, wouldUpgrade.size(), wouldRefuse.size(), retryLater.size());
-        return new UpgradeCheck(from, target, wouldUpgrade, wouldRefuse, retryLater);
+                  range.ids().size(), from.name(), from.version(), toVersion, outcomes.upgradedCount, outcomes.refusedCount, outcomes.retryLaterCount);
+        return new UpgradeCheck(from, target, outcomes.upgradedCount, outcomes.refusedCount, outcomes.retryLaterCount,
+                                outcomes.upgraded, outcomes.refused, outcomes.retryLater, range.continueAfter());
     }
 
     @Override

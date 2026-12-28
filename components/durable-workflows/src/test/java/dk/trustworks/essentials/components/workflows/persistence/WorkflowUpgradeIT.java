@@ -26,7 +26,7 @@ import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.shadow.ShadowOutcome;
-import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgradeRefusedException;
+import dk.trustworks.essentials.components.workflows.upgrade.*;
 import dk.trustworks.essentials.shared.interceptor.InterceptorChain;
 import org.awaitility.Awaitility;
 import org.jdbi.v3.core.statement.*;
@@ -365,7 +365,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         awaitHistory(running, ActivityStarted.class);
         Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> workflows.queries().countRunningPerVersion(NAME).getOrDefault(1, 0L) == 4);
 
-        var summary = workflows.upgradeAll(V1.type(), 2);
+        var summary = workflows.upgradeAll(V1.type(), 2, null, 500);
         assertThat(summary.from()).isEqualTo(V1.type());
         assertThat(summary.to()).isEqualTo(V2_PICKY.type());
         assertThat(summary.upgraded()).containsExactlyInAnyOrderElementsOf(plain);
@@ -398,7 +398,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         assertThat(history(NAME, first)).hasSize(3);
         assertThat(history(NAME, middle)).hasSize(4);
 
-        var summary = workflows.upgradeAll(V1.type(), 2);
+        var summary = workflows.upgradeAll(V1.type(), 2, null, 500);
 
         assertThat(summary.upgraded()).containsExactly(first, last);
         assertThat(summary.refused()).containsOnlyKeys(middle);
@@ -425,7 +425,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
             }
         });
 
-        var summary = workflows.upgradeAll(V1.type(), 2);
+        var summary = workflows.upgradeAll(V1.type(), 2, null, 500);
 
         assertThat(summary.upgraded()).containsExactly(first, last);
         assertThat(summary.refused()).isEmpty();
@@ -439,12 +439,12 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
                 throw thrown.get().get();
             }
         });
-        unitOfWorkFactory.usingUnitOfWork(uow -> assertThatThrownBy(() -> workflows.upgradeAll(V1.type(), 2)).isInstanceOf(UnsupportedOperationException.class));
+        unitOfWorkFactory.usingUnitOfWork(uow -> assertThatThrownBy(() -> workflows.upgradeAll(V1.type(), 2, null, 500)).isInstanceOf(UnsupportedOperationException.class));
         thrown.set(() -> new ConcurrentHistoryAppendException("planned lost race", null));
-        unitOfWorkFactory.usingUnitOfWork(uow -> assertThat(workflows.upgradeAll(V1.type(), 2).retryLater()).contains(middle));
+        unitOfWorkFactory.usingUnitOfWork(uow -> assertThat(workflows.upgradeAll(V1.type(), 2, null, 500).retryLater()).contains(middle));
 
         workflows.seams(TransitionSeams.NONE);
-        assertThat(workflows.upgradeAll(V1.type(), 2).upgraded()).containsExactly(middle);
+        assertThat(workflows.upgradeAll(V1.type(), 2, null, 500).upgraded()).containsExactly(middle);
     }
 
     @Test
@@ -458,7 +458,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
             var viewOff = startWorkflows(registry(V1, V2), b -> b.setInstancesView(false));
             viewOff.start(V1.type(), id, transactional(id, true));
             awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL);
-            assertThat(viewOff.upgradeAll(V1.type(), 2).upgraded()).isEmpty();
+            assertThat(viewOff.upgradeAll(V1.type(), 2, null, 500).upgraded()).isEmpty();
             assertThat(warnings(logged)).anyMatch(m -> m.contains("upgradeAll of UpgradeFlow") && m.contains("setInstancesView(false)"));
             viewOff.stop();
 
@@ -507,7 +507,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         all.add(running);
         var historiesBefore = all.stream().map(id -> workflows.history(NAME, id).size()).toList();
 
-        var check = workflows.checkUpgradeAll(V1.type(), 2);
+        var check = workflows.checkUpgradeAll(V1.type(), 2, null, 500);
 
         assertThat(check.from()).isEqualTo(V1.type());
         assertThat(check.to()).isEqualTo(V2_PICKY.type());
@@ -519,7 +519,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
         assertThat(all.stream().map(id -> workflows.history(NAME, id).size()).toList()).isEqualTo(historiesBefore);
 
         // and the real upgrade agrees with the check
-        var summary = workflows.upgradeAll(V1.type(), 2);
+        var summary = workflows.upgradeAll(V1.type(), 2, null, 500);
         assertThat(summary.upgraded()).containsExactlyInAnyOrderElementsOf(check.wouldUpgrade());
         assertThat(summary.refused()).containsOnlyKeys(check.wouldRefuse().keySet());
         assertThat(summary.retryLater()).isEqualTo(check.retryLater());
@@ -528,9 +528,35 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
     }
 
     @Test
-    void check_upgrade_all_covers_every_instance_when_one_is_updated_while_the_ids_are_read() {
+    void upgrade_all_upgrades_one_range_of_instances_per_call_and_says_where_to_continue() {
+        var workflows = startWorkflows(registry(V1, V2));
+        var first = WorkflowId.of("a-first");
+        var middle = WorkflowId.of("b-middle");
+        var last = WorkflowId.of("c-last");
+        var ids = List.of(first, middle, last);
+        ids.forEach(id -> workflows.start(V1.type(), id, transactional(id, true)));
+        ids.forEach(id -> awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL));
+        awaitRunningVersion1(3);
+
+        var firstRange = workflows.upgradeAll(V1.type(), 2, null, 2);
+
+        assertThat(firstRange.upgraded()).containsExactly(first, middle);
+        assertThat(firstRange.upgradedCount()).isEqualTo(2);
+        assertThat((Object) firstRange.continueAfter()).isEqualTo(middle);
+        assertThat(workflows.status(NAME, last).orElseThrow().type()).isEqualTo(V1.type());
+
+        var secondRange = workflows.upgradeAll(V1.type(), 2, firstRange.continueAfter(), 2);
+
+        assertThat(secondRange.upgraded()).containsExactly(last);
+        assertThat(secondRange.upgradedCount()).isEqualTo(1);
+        assertThat((Object) secondRange.continueAfter()).isNull();
+        assertThatThrownBy(() -> workflows.upgradeAll(V1.type(), 2, null, 0)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("limit");
+    }
+
+    @Test
+    void check_upgrade_all_covers_every_instance_in_ranges_when_one_is_updated_between_the_reads() {
         var workflows = startWorkflows(registry(V1, V2_PICKY));
-        // rows of the view only: with no history behind it, each instance the check covers is listed in wouldRefuse
+        // rows of the view only: with no history behind it, each instance the check covers would be refused
         var insert = "INSERT INTO " + INSTANCES_TABLE + " (type_name, workflow_id, version, generation, status, attempt, started_at, updated_at, history_size)";
         jdbi.useHandle(h -> {
             h.execute(insert + " SELECT ?, 'row-' || n, 1, 0, 'RUNNING', 0, now(), now() - n * interval '1 minute', 1 FROM generate_series(1, 150) n", NAME.toString());
@@ -538,7 +564,7 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
                       NAME.toString(), NAME.toString());
         });
 
-        var check = unitOfWorkFactory.withUnitOfWork(uow -> {
+        var ranges = unitOfWorkFactory.withUnitOfWork(uow -> {
             // after every read of the view, the least recently updated instance is updated by another transaction
             uow.handle().getConfig(SqlStatements.class).setSqlLogger(new SqlLogger() {
                 @Override
@@ -548,10 +574,24 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
                     }
                 }
             });
-            return workflows.checkUpgradeAll(V1.type(), 2);
+            var checks = new ArrayList<UpgradeCheck>();
+            WorkflowId startAfter = null;
+            do {
+                var check = workflows.checkUpgradeAll(V1.type(), 2, startAfter, 50);
+                checks.add(check);
+                startAfter = check.continueAfter();
+            } while (startAfter != null);
+            return checks;
         });
 
-        assertThat(check.wouldRefuse().keySet()).containsExactlyInAnyOrderElementsOf(IntStream.rangeClosed(1, 150).mapToObj(n -> WorkflowId.of("row-" + n)).toList());
+        assertThat(ranges).extracting(UpgradeCheck::wouldRefuseCount).containsExactly(50, 50, 50);
+        assertThat(ranges.stream().flatMap(check -> check.wouldRefuse().keySet().stream()).toList())
+                .containsExactlyInAnyOrderElementsOf(IntStream.rangeClosed(1, 150).mapToObj(n -> WorkflowId.of("row-" + n)).toList());
+        // in one range the count is exact, and only the first ids are listed
+        var all = workflows.checkUpgradeAll(V1.type(), 2, null, 500);
+        assertThat(all.wouldRefuseCount()).isEqualTo(150);
+        assertThat(all.wouldRefuse()).hasSize(UpgradeSummary.MAX_LISTED_IDS);
+        assertThat((Object) all.continueAfter()).isNull();
         boolean updatedDuringTheRead = jdbi.withHandle(h -> h.createQuery("SELECT updated_at > started_at FROM " + INSTANCES_TABLE + " WHERE workflow_id = 'row-150'")
                                                              .mapTo(Boolean.class).one());
         assertThat(updatedDuringTheRead).isTrue();
@@ -560,8 +600,8 @@ class WorkflowUpgradeIT extends AbstractWorkflowIT {
     @Test
     void check_upgrade_all_refuses_an_unregistered_target_or_upgrade() {
         var workflows = startWorkflows(registry(V1, V2_PICKY));
-        assertThatThrownBy(() -> workflows.checkUpgradeAll(V1.type(), 9)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not registered");
-        assertThatThrownBy(() -> workflows.checkUpgradeAll(V2_PICKY.type(), 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> workflows.checkUpgradeAll(V1.type(), 9, null, 500)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not registered");
+        assertThatThrownBy(() -> workflows.checkUpgradeAll(V2_PICKY.type(), 1, null, 500)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

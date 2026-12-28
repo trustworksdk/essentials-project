@@ -91,7 +91,7 @@ class DurableWorkflowsApiIT extends AbstractWorkflowIT {
         var preview = api.shadow("admin", NAME, new ApiShadowRequest(id.toString(), 2, null, null, null, null, "LENIENT", null));
         assertThat(preview.outcome()).as(preview.toString()).isEqualTo("WAITING");
         assertThat(preview.upgradeFromVersion()).isEqualTo(1);
-        var check = api.checkUpgradeAll("admin", WorkflowType.of(NAME.toString(), 1), 2);
+        var check = api.checkUpgradeAll("admin", WorkflowType.of(NAME.toString(), 1), 2, null, 500);
         assertThat(check.wouldUpgrade()).contains(id.toString());
         assertThat(history(NAME, id)).hasSize(historyBefore);
 
@@ -112,7 +112,7 @@ class DurableWorkflowsApiIT extends AbstractWorkflowIT {
                 assertThat(api.getInstances("admin", Optional.of(NAME), Optional.of(1), Set.of(), 0, 100).instances())
                         .extracting(ApiWorkflowInstance::workflowId).contains(first.toString(), second.toString()));
 
-        var result = api.upgradeAll("admin", V1.type(), 2);
+        var result = api.upgradeAll("admin", V1.type(), 2, null, 500);
 
         assertThat(result.upgraded()).contains(first.toString(), second.toString());
         assertThat(result.refused()).isEmpty();

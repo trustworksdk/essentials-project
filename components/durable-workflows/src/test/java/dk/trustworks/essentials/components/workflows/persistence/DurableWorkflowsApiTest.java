@@ -91,8 +91,11 @@ class DurableWorkflowsApiTest {
                 case "shadowUpgrade" -> ShadowRun.fromHistory(UpgradeFlow.V2, KNOWN, 0, history()).upgrade(UpgradeFlow.V1_TO_V2);
                 case "shadow" -> args.length == 3 && args[2] instanceof Integer ? ShadowRun.fromHistory(UpgradeFlow.V2, KNOWN, 0, history())
                                                                                  : ShadowRun.fromHistory(UpgradeFlow.V1, KNOWN, 0, history());
-                case "checkUpgradeAll" -> new UpgradeCheck((WorkflowType) args[0], WorkflowType.of(NAME.toString(), (Integer) args[1]), List.of(KNOWN),
-                                                           Map.of(WorkflowId.of("legacy"), "replay diverged"), Set.of(WorkflowId.of("busy")));
+                // wouldUpgradeCount is the limit the engine was called with, and continueAfter the startAfter
+                case "checkUpgradeAll" -> new UpgradeCheck((WorkflowType) args[0], WorkflowType.of(NAME.toString(), (Integer) args[1]), (Integer) args[3], 1, 1, List.of(KNOWN),
+                                                           Map.of(WorkflowId.of("legacy"), "replay diverged"), Set.of(WorkflowId.of("busy")), (WorkflowId) args[2]);
+                case "upgradeAll" -> new UpgradeSummary((WorkflowType) args[0], WorkflowType.of(NAME.toString(), (Integer) args[1]), (Integer) args[3], 1, 1, List.of(KNOWN),
+                                                        Map.of(WorkflowId.of("legacy"), "replay diverged"), Set.of(WorkflowId.of("busy")), (WorkflowId) args[2]);
                 case "signal", "cancel", "terminate" -> null;
                 default -> throw new UnsupportedOperationException(method.getName());
             };
@@ -128,7 +131,7 @@ class DurableWorkflowsApiTest {
         assertThatThrownBy(() -> api.retryNow("p", NAME, KNOWN)).isInstanceOf(EssentialsSecurityException.class);
         assertThatThrownBy(() -> api.resumeDiverged("p", NAME, KNOWN)).isInstanceOf(EssentialsSecurityException.class);
         assertThatThrownBy(() -> api.upgrade("p", NAME, KNOWN, 2)).isInstanceOf(EssentialsSecurityException.class);
-        assertThatThrownBy(() -> api.upgradeAll("p", UpgradeFlow.V1.type(), 2)).isInstanceOf(EssentialsSecurityException.class);
+        assertThatThrownBy(() -> api.upgradeAll("p", UpgradeFlow.V1.type(), 2, null, 500)).isInstanceOf(EssentialsSecurityException.class);
         assertThat(calls).doesNotContain("signal", "cancel", "terminate", "resume", "upgrade", "upgradeAll");
     }
 
@@ -232,11 +235,29 @@ class DurableWorkflowsApiTest {
 
     @Test
     void a_reader_checks_an_upgrade_of_every_running_instance() {
-        assertThatThrownBy(() -> api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2)).isInstanceOf(EssentialsSecurityException.class);
+        assertThatThrownBy(() -> api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2, null, 500)).isInstanceOf(EssentialsSecurityException.class);
         granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
-        var check = api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2);
-        assertThat(check).isEqualTo(new ApiUpgradeCheckResult(NAME.toString(), 1, 2, List.of("known"), Map.of("legacy", "replay diverged"), List.of("busy")));
+        var check = api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2, null, 500);
+        assertThat(check).isEqualTo(new ApiUpgradeCheckResult(NAME.toString(), 1, 2, 500, 1, 1, List.of("known"), Map.of("legacy", "replay diverged"), List.of("busy"), null));
         assertThat(calls).containsExactly("checkUpgradeAll");
+    }
+
+    @Test
+    void an_upgrade_and_its_check_pass_the_range_on_and_bound_its_size() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        granted.add(DurableWorkflowsRoles.WORKFLOW_WRITER);
+
+        var check = api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2, KNOWN, Integer.MAX_VALUE);
+        var result = api.upgradeAll("p", UpgradeFlow.V1.type(), 2, KNOWN, Integer.MAX_VALUE);
+
+        assertThat(check.wouldUpgradeCount()).isEqualTo(DefaultDurableWorkflowsApi.MAX_PAGE_SIZE);
+        assertThat(check.continueAfter()).isEqualTo("known");
+        assertThat(result).isEqualTo(new ApiUpgradeAllResult(NAME.toString(), 1, 2, DefaultDurableWorkflowsApi.MAX_PAGE_SIZE, 1, 1, List.of("known"),
+                                                             Map.of("legacy", "replay diverged"), List.of("busy"), "known"));
+        calls.clear();
+        assertThatThrownBy(() -> api.checkUpgradeAll("p", UpgradeFlow.V1.type(), 2, null, 0)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("limit");
+        assertThatThrownBy(() -> api.upgradeAll("p", UpgradeFlow.V1.type(), 2, null, 0)).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("limit");
+        assertThat(calls).isEmpty();
     }
 
     @Test

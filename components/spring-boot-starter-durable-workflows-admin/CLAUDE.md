@@ -38,8 +38,8 @@ W = `essentials_workflow_writer`, P = `essentials_workflow_payload_reader` (need
 | `POST …/retry` | `retryNow` | W |
 | `POST …/resume` | `resumeDiverged` | W |
 | `POST …/upgrade?toVersion=` (404 unknown, 409 refused) | `upgrade` | W |
-| `POST /workflows/types/{type}/versions/{version}/upgrade?toVersion=` | `upgradeAll` | W |
-| `GET /workflows/types/{type}/versions/{version}/upgrade-check?toVersion=` (dry run of `upgradeAll`) | `checkUpgradeAll` | R (writes nothing) |
+| `POST /workflows/types/{type}/versions/{version}/upgrade?toVersion=&startAfter=&limit=500` (one range of ids per request, `limit` clamped to 1000; result: exact counts, first 100 ids per outcome, `continueAfter` = next `startAfter`, null at end, G76) | `upgradeAll` | W |
+| `GET /workflows/types/{type}/versions/{version}/upgrade-check?toVersion=&startAfter=&limit=500` (dry run of `upgradeAll`, same ranges) | `checkUpgradeAll` | R (writes nothing) |
 | `GET /workflows/running-per-version?type=` (every registered version, 0 when none runs) | `countRunningPerVersion` | R |
 | `GET /workflows/upgrades?type=` (registered `WorkflowUpgrade`s, read-only: step renames/drops, payload conversions) | `getUpgrades` | R |
 | `POST /workflows/{type}/shadow` body `ApiShadowRequest` | `shadow` | R (+P for payloads; writes nothing) |

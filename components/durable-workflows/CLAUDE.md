@@ -25,7 +25,7 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `provided`: the engine must never touch a Micrometer class unless `setMeterRegistry` was called; keep Micrometer
   types out of `EventLogDurableWorkflows` except the builder's field and that one construction. Transition and attempt
   counts go through `Tx` and are recorded after commit (`MetersCallback`), never inside the savepoint that may retry.
-- Phase 7 parts A and B (done): versions side by side, `upgrade`/`upgradeAll` with `StepIdMap`, `Resume` of a diverged
+- Phase 7 parts A and B (done): versions side by side, `upgrade`/`upgradeAll` (one range of ids per call, G76) with `StepIdMap`, `Resume` of a diverged
   instance, the missing-version startup check (also for orphaned types: an engine sharing a database with other
   types' running instances needs `setAllowMissingVersions(true)`), G70-G80. The history is never rewritten: read it
   through `engine.UpgradedHistory`; a view's events of a renamed step are new objects, so never look an entry up by

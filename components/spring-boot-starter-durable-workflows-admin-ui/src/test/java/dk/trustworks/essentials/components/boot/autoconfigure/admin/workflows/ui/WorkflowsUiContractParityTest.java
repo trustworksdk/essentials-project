@@ -138,7 +138,8 @@ class WorkflowsUiContractParityTest {
                                   .contains("POST /workflows/instances/{type}/{workflowId}/retry", "GET /workflows/running-per-version", "GET /workflows/upgrades");
         assertThat(calls.get("GET /workflows/instances")).containsExactlyInAnyOrder("type", "version", "offset", "limit", "status");
         assertThat(calls.get("POST /workflows/instances/{type}/{workflowId}/upgrade")).containsExactly("toVersion");
-        assertThat(calls.get("GET /workflows/types/{type}/versions/{version}/upgrade-check")).containsExactly("toVersion");
+        assertThat(calls.get("GET /workflows/types/{type}/versions/{version}/upgrade-check")).containsExactlyInAnyOrder("toVersion", "startAfter");
+        assertThat(calls.get("POST /workflows/types/{type}/versions/{version}/upgrade")).containsExactlyInAnyOrder("toVersion", "startAfter");
     }
 
     @Test
@@ -192,10 +193,23 @@ class WorkflowsUiContractParityTest {
         assertThat(contractOperations.get("POST /workflows/instances/{type}/{workflowId}/upgrade")).contains("toVersion")
                                                                                                  .doesNotContain("to_version");
 
-        var withoutRequired = workflowsJs.replace("?toVersion=${enc(field('wfAllToVersion'))}", "");
+        var withoutRequired = workflowsJs.replace("/upgrade?toVersion=${enc(toVersion)}&startAfter=", "/upgrade?startAfter=");
         assertThat(withoutRequired).isNotEqualTo(workflowsJs);
         assertThat(unsentRequiredQueryNames(withoutRequired))
                 .containsExactly(Map.entry("POST /workflows/types/{type}/versions/{version}/upgrade", Set.of("toVersion")));
+    }
+
+    /**
+     * A result lists only the first ids of each outcome, for one range of instances: the page takes the numbers from the
+     * counts and offers the next range from {@code continueAfter}, for the upgrade and for its check.
+     */
+    @Test
+    void the_upgrade_dialogs_use_the_returned_counts_and_offer_the_next_range() {
+        assertThat(workflowsJs).contains("upgrade: r.upgradedCount, refuse: r.refusedCount, retry: r.retryLaterCount")
+                               .contains("upgrade: r.wouldUpgradeCount, refuse: r.wouldRefuseCount, retry: r.retryLaterCount")
+                               .contains("upgradeRange(type, version, toVersion, r.continueAfter, total)")
+                               .contains("checkRange(type, version, toVersion, r.continueAfter, total)")
+                               .doesNotContain("pgraded.length", "wouldUpgrade.length", "retryLater.length");
     }
 
     /**

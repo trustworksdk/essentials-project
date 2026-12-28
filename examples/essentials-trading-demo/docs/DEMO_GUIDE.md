@@ -163,7 +163,8 @@ Versions 1 and 2 of `OrderLifecycle` are both registered, and new orders start o
 instances to upgrade. In short: pick a running `OrderLifecycle` instance and *Shadow run…* it against version 2 (an
 in-memory preview, writes nothing); *Check upgrade…* on the v1 row of *Running per version* (a dry run: which
 instances would be upgraded, refused or retried later, writes nothing); then *Upgrade all…*, after which the counts
-move to v2 and an instance's timeline shows `WorkflowUpgraded`. An instance waits only about a minute for its
+move to v2 and an instance's timeline shows `WorkflowUpgraded`. Both take 500 instances at a time and offer to continue
+while more are left. An instance waits only about a minute for its
 business-day close, so be quick. Step by step:
 ["Try an upgrade"](../src/main/java/dk/trustworks/essentials/examples/trading/_durable_workflows/CLAUDE.md#try-an-upgrade).
 

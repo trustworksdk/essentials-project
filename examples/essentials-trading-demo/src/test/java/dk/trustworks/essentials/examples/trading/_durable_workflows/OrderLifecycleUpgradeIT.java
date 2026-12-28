@@ -105,7 +105,7 @@ class OrderLifecycleUpgradeIT {
         // Check upgrade: the dry run lists every order as upgradable (awaited only for the instances view to list them)
         var check = new UpgradeCheck[1];
         await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
-            check[0] = workflows.checkUpgradeAll(V1, 2);
+            check[0] = workflows.checkUpgradeAll(V1, 2, null, 100);
             assertThat(check[0].wouldUpgrade()).containsAll(ids);
         });
         assertThat(check[0].wouldRefuse()).isEmpty();
@@ -128,7 +128,7 @@ class OrderLifecycleUpgradeIT {
 
         // Upgrade all: does what the check said, before any order's close
         assertThat(Instant.now()).as("the upgrade must run before the orders' close at %s", closesAt).isBefore(closesAt.minusSeconds(5));
-        var summary = workflows.upgradeAll(V1, 2);
+        var summary = workflows.upgradeAll(V1, 2, null, 100);
         assertThat(summary.upgraded()).containsExactlyInAnyOrderElementsOf(check[0].wouldUpgrade());
         assertThat(summary.refused()).isEmpty();
         assertThat(summary.retryLater()).isEmpty();

@@ -113,8 +113,8 @@ class DurableWorkflowsRolesTest {
                 case "cancel", "terminate" -> null;
                 case "resume" -> known;
                 case "upgrade" -> WorkflowType.of("orders", (Integer) args[2]);
-                case "upgradeAll" -> new UpgradeSummary((WorkflowType) args[0], WorkflowType.of("orders", (Integer) args[1]), List.of(WorkflowId.of("w-1")), Map.of(), Set.of());
-                case "checkUpgradeAll" -> new UpgradeCheck((WorkflowType) args[0], WorkflowType.of("orders", (Integer) args[1]), List.of(WorkflowId.of("w-1")), Map.of(), Set.of());
+                case "upgradeAll" -> new UpgradeSummary((WorkflowType) args[0], WorkflowType.of("orders", (Integer) args[1]), 1, 0, 0, List.of(WorkflowId.of("w-1")), Map.of(), Set.of(), null);
+                case "checkUpgradeAll" -> new UpgradeCheck((WorkflowType) args[0], WorkflowType.of("orders", (Integer) args[1]), 1, 0, 0, List.of(WorkflowId.of("w-1")), Map.of(), Set.of(), null);
                 default -> throw new UnsupportedOperationException(method.getName() + " is not faked");
             };
         });

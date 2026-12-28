@@ -35,9 +35,10 @@ orders start on version 1, so there is always something to upgrade:
    *Shadow run…* in its detail: it fills in the shadow form with that id, version `2` and mode `LENIENT`. *Run shadow*
    previews that instance's upgrade on an in-memory copy (the result names
    the version it upgraded from) and shows the steps v2 would take under the new names. Writes nothing.
-3. *Running per version*, row v1: *Check upgrade…* to version 2 - the read-only dry run lists which instances would be
-   upgraded, refused, or retried later (an activity attempt in flight). Writes nothing.
-4. *Upgrade all…* to version 2: upgrades them; the counts move to v2 and an instance's timeline shows the
+3. *Running per version*, row v1: *Check upgrade…* to version 2 - the read-only dry run counts the instances that would be
+   upgraded, refused, or retried later (an activity attempt in flight) and lists the first 100 of each. With more than 500
+   on v1, *Continue checking* takes the next ones. Writes nothing.
+4. *Upgrade all…* to version 2: upgrades them, also 500 at a time (*Continue upgrading*); the counts move to v2 and an instance's timeline shows the
    `WorkflowUpgraded` entry, its steps under the v2 names. `trading-demo.workflows.start-version=2` starts new orders on v2.
 
 `OrderLifecycleUpgradeIT` runs the same sequence through `DurableWorkflows` (check, shadow preview, nothing written,

@@ -19,9 +19,23 @@ package dk.trustworks.essentials.components.workflows.api;
 import java.util.*;
 
 /**
- * The outcome of upgrading every instance of a version that has not stopped: the ids upgraded, the ids refused with
- * why, and the ids to try again later: an attempt was running, or the upgrade failed for a reason that may pass (a lost
- * race with other appends, the database), which the engine logs
+ * The outcome of upgrading a range of a version's instances that have not stopped. The counts cover every instance the
+ * request examined; each outcome lists at most {@code UpgradeSummary.MAX_LISTED_IDS} ids, the first in id order.
+ *
+ * @param upgradedCount   the number of instances upgraded
+ * @param refusedCount    the number of instances refused
+ * @param retryLaterCount the number of instances to try again later
+ * @param upgraded        the first ids upgraded
+ * @param refused         the first ids refused, with why
+ * @param retryLater      the first ids to try again later: an attempt was running, or the upgrade failed for a reason that
+ *                        may pass (a lost race with other appends, the database), which the engine logs
+ * @param continueAfter   the {@code startAfter} of the next request; {@code null} when no instance was left to examine
  */
-public record ApiUpgradeAllResult(String type, int fromVersion, int toVersion, List<String> upgraded, Map<String, String> refused, List<String> retryLater) {
+public record ApiUpgradeAllResult(String type, int fromVersion, int toVersion, int upgradedCount, int refusedCount, int retryLaterCount,
+                                  List<String> upgraded, Map<String, String> refused, List<String> retryLater, String continueAfter) {
+    public ApiUpgradeAllResult {
+        upgraded = List.copyOf(upgraded);
+        refused = Collections.unmodifiableMap(new LinkedHashMap<>(refused)); // keeps the id order, which Map.copyOf loses
+        retryLater = List.copyOf(retryLater);
+    }
 }

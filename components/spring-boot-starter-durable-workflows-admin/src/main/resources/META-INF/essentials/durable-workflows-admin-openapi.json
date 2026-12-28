@@ -873,7 +873,7 @@
         "tags": [
           "durable-workflows"
         ],
-        "summary": "Move every running instance of one workflow type version to another version, each in its own transaction; each instance is upgraded, refused or left to retry later, and one that fails does not stop the others. Instances are read from the asynchronous instances view, which some engine of the application must run.",
+        "summary": "Move up to limit running instances of one workflow type version to another version, in workflow id order and each in its own transaction; each instance is upgraded, refused or left to retry later, and one that fails does not stop the others. To move every instance, repeat the request with startAfter set to the result's continueAfter until that is null. Instances are read from the asynchronous instances view, which some engine of the application must run.",
         "operationId": "upgradeAllWorkflows",
         "parameters": [
           {
@@ -904,11 +904,32 @@
               "type": "integer",
               "format": "int32"
             }
+          },
+          {
+            "name": "startAfter",
+            "in": "query",
+            "description": "Only instances with a workflow id after this one are upgraded; absent or blank starts with the first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most instances to examine; at most 1000, a larger value is clamped to 1000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1,
+              "default": 500
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "200 \u2014 Which instances were upgraded, refused (with the reason) or must be retried later.",
+            "description": "200 \u2014 How many and which instances were upgraded, refused (with the reason) or must be retried later.",
             "content": {
               "application/json": {
                 "schema": {
@@ -969,7 +990,7 @@
         "tags": [
           "durable-workflows"
         ],
-        "summary": "Dry run of upgrading every running instance of one workflow type version to another version: reports, for each instance, whether the upgrade would succeed, be refused (with the reason) or have to be retried later, checked with the engine's own upgrade transition but without the engine's limits. Writes nothing. Instances are read from the asynchronous instances view, which some engine of the application must run.",
+        "summary": "Dry run of upgrading up to limit running instances of one workflow type version to another version, in workflow id order: reports how many upgrades would succeed, be refused (with the reason) or have to be retried later, checked with the engine's own upgrade transition but without the engine's limits. Writes nothing. To check every instance, repeat the request with startAfter set to the result's continueAfter until that is null. Instances are read from the asynchronous instances view, which some engine of the application must run.",
         "operationId": "checkUpgradeAllWorkflows",
         "parameters": [
           {
@@ -1000,11 +1021,32 @@
               "type": "integer",
               "format": "int32"
             }
+          },
+          {
+            "name": "startAfter",
+            "in": "query",
+            "description": "Only instances with a workflow id after this one are checked; absent or blank starts with the first.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most instances to examine; at most 1000, a larger value is clamped to 1000.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 1,
+              "default": 500
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "200 \u2014 Which instances would be upgraded, refused (with the reason) or must be retried later. Nothing was changed.",
+            "description": "200 \u2014 How many and which instances would be upgraded, refused (with the reason) or must be retried later. Nothing was changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1683,6 +1725,9 @@
           "type",
           "fromVersion",
           "toVersion",
+          "upgradedCount",
+          "refusedCount",
+          "retryLaterCount",
           "upgraded",
           "refused",
           "retryLater"
@@ -1700,34 +1745,58 @@
             "type": "integer",
             "format": "int32"
           },
+          "upgradedCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instances this request upgraded."
+          },
+          "refusedCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instances whose upgrade was refused."
+          },
+          "retryLaterCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instances to upgrade again later."
+          },
           "upgraded": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Workflow ids upgraded; the first 100."
           },
           "refused": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Workflow id to the reason its upgrade was refused."
+            "description": "Workflow id to the reason its upgrade was refused; the first 100."
           },
           "retryLater": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Workflow ids to upgrade again later: an activity attempt was running, or the upgrade failed for a reason that may pass."
+            "description": "Workflow ids to upgrade again later: an activity attempt was running, or the upgrade failed for a reason that may pass; the first 100."
+          },
+          "continueAfter": {
+            "type": "string",
+            "description": "The startAfter of the next request; null when no instance was left to examine.",
+            "nullable": true
           }
         },
-        "description": "The outcome of upgrading every instance of one version."
+        "description": "The outcome of upgrading one range of a version's instances: the counts cover every instance the request examined, each list holds at most the first 100 ids of its outcome."
       },
       "ApiUpgradeCheckResult": {
         "required": [
           "type",
           "fromVersion",
           "toVersion",
+          "wouldUpgradeCount",
+          "wouldRefuseCount",
+          "retryLaterCount",
           "wouldUpgrade",
           "wouldRefuse",
           "retryLater"
@@ -1745,27 +1814,49 @@
             "type": "integer",
             "format": "int32"
           },
+          "wouldUpgradeCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instances whose upgrade would succeed."
+          },
+          "wouldRefuseCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instances whose upgrade would be refused."
+          },
+          "retryLaterCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Instances refused only because an activity attempt is running."
+          },
           "wouldUpgrade": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Workflow ids whose upgrade would succeed; the first 100."
           },
           "wouldRefuse": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Workflow id to the reason its upgrade would be refused."
+            "description": "Workflow id to the reason its upgrade would be refused; the first 100."
           },
           "retryLater": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Workflow ids refused only because an activity attempt is running; the first 100."
+          },
+          "continueAfter": {
+            "type": "string",
+            "description": "The startAfter of the next request; null when no instance was left to examine.",
+            "nullable": true
           }
         },
-        "description": "The read-only dry run of upgrading every instance of one version: what the upgrade would report if it ran now, except a broken engine limit or a failure of the upgrade itself. Nothing is written."
+        "description": "The read-only dry run of upgrading one range of a version's instances: what the upgrade would report if it ran now for the same instances, except a broken engine limit or a failure of the upgrade itself. The counts cover every instance the request examined, each list holds at most the first 100 ids of its outcome. Nothing is written."
       },
       "ApiRunningVersionCount": {
         "required": [

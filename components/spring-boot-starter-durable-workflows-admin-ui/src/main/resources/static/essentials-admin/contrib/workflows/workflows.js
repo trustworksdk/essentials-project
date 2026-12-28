@@ -73,7 +73,10 @@
                  from this version to the target version (its step renames and payload conversions) and replays the copy against the
                  target version's definition, in memory. The real upgrade judges the replay the same way, but it also applies the engine's limits
                  (such as the most entries a history may hold and the largest payload), which this check does not.</p>
-              <p>The result sorts the instances into three lists:</p>
+              <p>Each request examines a limited number of instances, in workflow id order. While more are left, the result says so and
+                 <strong>Continue checking</strong> examines the next ones; the counts add up over the requests.</p>
+              <p>The result sorts the instances into three lists. Each shows only the first ids of the last request; its heading and the
+                 counts say how many there are:</p>
               <ul><li><strong>Would be upgraded</strong>: the history replays against the target version. Upgrade all can still refuse such an
                       instance when its upgrade would break an engine limit.</li>
                   <li><strong>Would be refused</strong>, with the reason: for example the target version takes a different step than the
@@ -88,6 +91,8 @@
             title: 'Upgrade all: move every running instance to another version',
             body: `<p>Moves every running instance of this version to the target version, one instance at a time, through the upgrade
                  registered between the two versions.</p>
+              <p>Each request upgrades a limited number of instances, in workflow id order. While more are left, the result says so and
+                 <strong>Continue upgrading</strong> takes the next ones. If you stop, the rest stay on this version.</p>
               <ul><li>An instance whose history replays against the target version is <strong>upgraded</strong>: its timeline gets a
                       <span class="mono">WorkflowUpgraded</span> entry, and from then on it follows the target version's steps, its
                       pending timers and steps under the new names.</li>
@@ -656,10 +661,71 @@
     }
 
     /* A list of workflow ids (or id: reason pairs) in a dialog: collapsed under a counted heading and scrolling inside a
-       bounded box, so a few hundred instances do not push the dialog's buttons off the screen. */
-    const idList = (heading, items, open = false) => !items.length ? '' :
-        `<details class="wf-ids" ${open ? 'open' : ''}><summary>${esc(heading)} (${num(items.length)})</summary><ul>${items.map((it) =>
+       bounded box, so a hundred instances do not push the dialog's buttons off the screen. The API lists only the first
+       ids of each outcome; count is how many there are. */
+    const idList = (heading, count, items, open = false) => !items.length ? '' :
+        `<details class="wf-ids" ${open ? 'open' : ''}><summary>${esc(heading)} (${
+            count > items.length ? `first ${num(items.length)} of ${num(count)}` : num(count)})</summary><ul>${items.map((it) =>
             Array.isArray(it) ? `<li><span class="mono">${esc(it[0])}</span>: ${esc(it[1])}</li>` : `<li class="mono">${esc(it)}</li>`).join('')}</ul></details>`;
+
+    /* Upgrade all and its check examine one range of instances per request, in workflow id order. Each result dialog adds
+       the range to the totals of the ranges before it and, while the API gives a continueAfter, offers the next range. */
+    const NO_TOTALS = { upgrade: 0, refuse: 0, retry: 0 };
+    const addTotals = (a, b) => ({ upgrade: a.upgrade + b.upgrade, refuse: a.refuse + b.refuse, retry: a.retry + b.retry });
+    const examined = (t) => t.upgrade + t.refuse + t.retry;
+    const listsNote = (startAfter, r) => startAfter || r.continueAfter != null
+        ? '<p>The lists below hold only instances of the range just examined.</p>' : '';
+
+    async function upgradeRange(type, version, toVersion, startAfter = '', before = NO_TOTALS) {
+        try {
+            const r = await api(`/workflows/types/${enc(type)}/versions/${enc(version)}/upgrade?toVersion=${enc(toVersion)}&startAfter=${enc(startAfter)}`, { method: 'POST' });
+            const total = addTotals(before, { upgrade: r.upgradedCount, refuse: r.refusedCount, retry: r.retryLaterCount });
+            const more = r.continueAfter != null;
+            openDialog({
+                title: more ? `Upgraded ${total.upgrade} to v${r.toVersion} so far: more instances left` : `Upgraded ${total.upgrade} to v${r.toVersion}`,
+                confirmLabel: more ? 'Continue upgrading' : 'Close', danger: false,
+                ...(more ? { onConfirm: () => upgradeRange(type, version, toVersion, r.continueAfter, total) } : {}),
+                body: `<p>${num(examined(total))} instances examined${more ? ' so far' : ''}: ${num(total.upgrade)} upgraded, ${num(total.refuse)} refused,
+                       ${num(total.retry)} to try again later.</p>
+                  ${more ? '<p><strong>Not finished:</strong> more instances run the old version. <em>Continue upgrading</em> upgrades the next ones; Cancel leaves them on it.</p>' : ''}
+                  ${listsNote(startAfter, r)}
+                  ${idList('Refused', r.refusedCount, Object.entries(r.refused ?? {}), true)}${idList('Try again later', r.retryLaterCount, r.retryLater)}`
+            });
+        } catch (err) {
+            openDialog({ title: 'Upgrade failed', confirmLabel: 'Close', danger: false,
+                         body: `${examined(before) ? `<p>The ranges before this one: ${num(before.upgrade)} upgraded, ${num(before.refuse)} refused,
+                                ${num(before.retry)} to try again later. Run Upgrade all again to go on.</p>` : ''}${errorState(err, WRITER)}` });
+        }
+        await refresh();
+    }
+
+    async function checkRange(type, version, toVersion, startAfter = '', before = NO_TOTALS) {
+        try {
+            const r = await api(`/workflows/types/${enc(type)}/versions/${enc(version)}/upgrade-check?toVersion=${enc(toVersion)}&startAfter=${enc(startAfter)}`);
+            const total = addTotals(before, { upgrade: r.wouldUpgradeCount, refuse: r.wouldRefuseCount, retry: r.retryLaterCount });
+            const more = r.continueAfter != null;
+            /* The check only reports. When it has examined every instance a writer can go on from here to the real upgrade to
+               the same version, which still asks for its own confirmation; a reader just closes it. */
+            const next = !more && canWrite() && total.upgrade > 0;
+            openDialog({
+                title: `Upgrade check: v${r.fromVersion} to v${r.toVersion}${more ? ' (more instances left)' : ''}`,
+                confirmLabel: more ? 'Continue checking' : next ? 'Upgrade all…' : 'Close', danger: false,
+                ...(more ? { onConfirm: () => checkRange(type, version, toVersion, r.continueAfter, total) }
+                         : next ? { onConfirm: () => confirmUpgradeAll(r.type, r.fromVersion, r.toVersion) } : {}),
+                body: `<p>Nothing was changed. ${num(examined(total))} instances examined${more ? ' so far' : ''}. If they were upgraded from
+                       <code class="mono">${esc(r.type)}</code> v${num(r.fromVersion)} to v${num(r.toVersion)} now:
+                       ${num(total.upgrade)} would be upgraded, ${num(total.refuse)} would be refused,
+                       ${num(total.retry)} busy (an activity attempt is running; retry later).</p>
+                  ${more ? '<p><strong>Not finished:</strong> more instances run this version. <em>Continue checking</em> examines the next ones.</p>' : ''}
+                  ${listsNote(startAfter, r)}
+                  ${idList('Would be refused', r.wouldRefuseCount, Object.entries(r.wouldRefuse ?? {}), true)}${
+                    idList('Retry later', r.retryLaterCount, r.retryLater)}${idList('Would be upgraded', r.wouldUpgradeCount, r.wouldUpgrade)}
+                  ${next ? '<p>Upgrade all upgrades them for real and asks for confirmation first. Instances that changed since this check are judged again.</p>' : ''}`
+            });
+        } catch (err) {
+            openDialog({ title: 'Upgrade check failed', confirmLabel: 'Close', danger: false, body: errorState(err, READER) });
+        }
+    }
 
     function confirmUpgradeAll(type, version, toVersion = Number(version) + 1) {
         openDialog({
@@ -668,22 +734,10 @@
             body: `<p>Moves every running instance of <code class="mono">${esc(type)}</code> version ${esc(version)} to the target
                    version. An instance whose history does not replay against it is refused and stays where it is. There is no
                    undo; <em>Check upgrade</em> shows the outcome first without changing anything.</p>
+                   <p>Many instances are upgraded in ranges: after each one you see the outcome so far and choose whether to continue.</p>
                    <label for="wfAllToVersion">To version</label><input type="number" id="wfAllToVersion" min="1" value="${esc(toVersion)}">
                    ${registeredUpgradeNote(type, version, 'Upgrade all')}`,
-            onConfirm: async () => {
-                try {
-                    const r = await api(`/workflows/types/${enc(type)}/versions/${enc(version)}/upgrade?toVersion=${enc(field('wfAllToVersion'))}`, { method: 'POST' });
-                    const refused = Object.entries(r.refused ?? {});
-                    openDialog({
-                        title: `Upgraded ${r.upgraded.length} to v${r.toVersion}`, confirmLabel: 'Close', danger: false,
-                        body: `<p>${num(r.upgraded.length)} upgraded, ${num(refused.length)} refused, ${num(r.retryLater.length)} to try again later.</p>
-                          ${idList('Refused', refused, true)}${idList('Try again later', r.retryLater)}`
-                    });
-                } catch (err) {
-                    openDialog({ title: 'Upgrade failed', confirmLabel: 'Close', danger: false, body: errorState(err, WRITER) });
-                }
-                await refresh();
-            }
+            onConfirm: () => upgradeRange(type, version, field('wfAllToVersion'))
         });
     }
 
@@ -693,28 +747,10 @@
             title: `Check an upgrade of every instance of ${type} v${version}`, confirmLabel: 'Check', danger: false,
             body: `<p>Reports, for every running instance of <code class="mono">${esc(type)}</code> version ${esc(version)}, whether
                    Upgrade all would upgrade it, refuse it or have to retry it later. A dry run: nothing is changed.</p>
+                   <p>Many instances are checked in ranges: after each one you see the outcome so far and choose whether to continue.</p>
                    <label for="wfCheckToVersion">To version</label><input type="number" id="wfCheckToVersion" min="1" value="${esc(Number(version) + 1)}">
                    ${registeredUpgradeNote(type, version, 'the check')}`,
-            onConfirm: async () => {
-                try {
-                    const r = await api(`/workflows/types/${enc(type)}/versions/${enc(version)}/upgrade-check?toVersion=${enc(field('wfCheckToVersion'))}`);
-                    const refused = Object.entries(r.wouldRefuse ?? {});
-                    /* The check only reports. A writer can go on from here to the real upgrade to the same version, which
-                       still asks for its own confirmation; a reader just closes it. */
-                    const next = canWrite() && r.wouldUpgrade.length > 0;
-                    openDialog({
-                        title: `Upgrade check: v${r.fromVersion} to v${r.toVersion}`, confirmLabel: next ? 'Upgrade all…' : 'Close', danger: false,
-                        ...(next ? { onConfirm: () => confirmUpgradeAll(r.type, r.fromVersion, r.toVersion) } : {}),
-                        body: `<p>Nothing was changed. If <code class="mono">${esc(r.type)}</code> v${num(r.fromVersion)} were upgraded to v${num(r.toVersion)} now:
-                               ${num(r.wouldUpgrade.length)} would be upgraded, ${num(refused.length)} would be refused,
-                               ${num(r.retryLater.length)} busy (an activity attempt is running; retry later).</p>
-                          ${idList('Would be refused', refused, true)}${idList('Retry later', r.retryLater)}${idList('Would be upgraded', r.wouldUpgrade)}
-                          ${next ? '<p>Upgrade all upgrades them for real and asks for confirmation first. Instances that changed since this check are judged again.</p>' : ''}`
-                    });
-                } catch (err) {
-                    openDialog({ title: 'Upgrade check failed', confirmLabel: 'Close', danger: false, body: errorState(err, READER) });
-                }
-            }
+            onConfirm: () => checkRange(type, version, field('wfCheckToVersion'))
         });
     }
 

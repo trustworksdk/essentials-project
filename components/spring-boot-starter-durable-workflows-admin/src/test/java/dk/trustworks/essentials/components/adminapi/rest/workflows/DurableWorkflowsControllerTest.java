@@ -261,12 +261,16 @@ class DurableWorkflowsControllerTest {
     }
 
     @Test
-    void upgrades_every_instance_of_a_version() throws Exception {
-        when(api.upgradeAll("test-principal", WorkflowType.of("orders", 2), 3))
-                .thenReturn(new ApiUpgradeAllResult("orders", 2, 3, List.of("w-1"), Map.of("w-2", "replay diverged"), List.of("w-3")));
+    void upgrades_a_range_of_a_versions_instances() throws Exception {
+        when(api.upgradeAll("test-principal", WorkflowType.of("orders", 2), 3, WorkflowId.of("w-0"), 20))
+                .thenReturn(new ApiUpgradeAllResult("orders", 2, 3, 18, 1, 1, List.of("w-1"), Map.of("w-2", "replay diverged"), List.of("w-3"), "w-20"));
 
-        mockMvc.perform(post(BASE + "/workflows/types/orders/versions/2/upgrade").param("toVersion", "3"))
+        mockMvc.perform(post(BASE + "/workflows/types/orders/versions/2/upgrade").param("toVersion", "3").param("startAfter", "w-0").param("limit", "20"))
                .andExpect(status().isOk())
+               .andExpect(jsonPath("$.upgradedCount").value(18))
+               .andExpect(jsonPath("$.refusedCount").value(1))
+               .andExpect(jsonPath("$.retryLaterCount").value(1))
+               .andExpect(jsonPath("$.continueAfter").value("w-20"))
                .andExpect(jsonPath("$.fromVersion").value(2))
                .andExpect(jsonPath("$.toVersion").value(3))
                .andExpect(jsonPath("$.upgraded[0]").value("w-1"))
@@ -275,19 +279,23 @@ class DurableWorkflowsControllerTest {
     }
 
     @Test
-    void checks_an_upgrade_of_every_instance_of_a_version() throws Exception {
-        when(api.checkUpgradeAll("test-principal", WorkflowType.of("orders", 2), 3))
-                .thenReturn(new ApiUpgradeCheckResult("orders", 2, 3, List.of("w-1"), Map.of("w-2", "replay diverged"), List.of("w-3")));
+    void checks_an_upgrade_from_the_first_instance_when_startAfter_is_blank() throws Exception {
+        when(api.checkUpgradeAll("test-principal", WorkflowType.of("orders", 2), 3, null, 500))
+                .thenReturn(new ApiUpgradeCheckResult("orders", 2, 3, 1, 1, 1, List.of("w-1"), Map.of("w-2", "replay diverged"), List.of("w-3"), null));
 
-        mockMvc.perform(get(BASE + "/workflows/types/orders/versions/2/upgrade-check").param("toVersion", "3"))
+        mockMvc.perform(get(BASE + "/workflows/types/orders/versions/2/upgrade-check").param("toVersion", "3").param("startAfter", ""))
                .andExpect(status().isOk())
+               .andExpect(jsonPath("$.wouldUpgradeCount").value(1))
+               .andExpect(jsonPath("$.wouldRefuseCount").value(1))
+               .andExpect(jsonPath("$.retryLaterCount").value(1))
+               .andExpect(jsonPath("$.continueAfter").isEmpty())
                .andExpect(jsonPath("$.type").value("orders"))
                .andExpect(jsonPath("$.fromVersion").value(2))
                .andExpect(jsonPath("$.toVersion").value(3))
                .andExpect(jsonPath("$.wouldUpgrade[0]").value("w-1"))
                .andExpect(jsonPath("$.wouldRefuse.w-2").value("replay diverged"))
                .andExpect(jsonPath("$.retryLater[0]").value("w-3"));
-        verify(api, never()).upgradeAll(any(), any(), anyInt());
+        verify(api, never()).upgradeAll(any(), any(), anyInt(), any(), anyInt());
     }
 
     @Test
