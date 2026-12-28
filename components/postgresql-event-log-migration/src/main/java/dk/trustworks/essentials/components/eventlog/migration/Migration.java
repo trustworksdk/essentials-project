@@ -67,9 +67,10 @@ public final class Migration {
     // ------------------------------------------------------------------ pre-flight
 
     /**
-     * Read-only: the column types, identity sequences and preflight refusals of every old table (one scan per table), the
-     * event-type id space, the target's state, and whether the migration's role can see the transactions of every session
-     * connected to the database, which {@link #copyEpoch()} needs. Writes nothing.
+     * Read-only: the column types, identity sequences and preflight refusals of every old table (one scan per table, and one
+     * more query per kind of refused row for the lowest global orders, which can read the whole table), the event-type id
+     * space, the target's state, and whether the migration's role can see the transactions of every session connected to
+     * the database, which {@link #copyEpoch()} needs. Writes nothing.
      */
     public PreflightReport preflight() throws SQLException {
         try (var connection = connection()) {
@@ -138,25 +139,22 @@ public final class Migration {
                                  "lower-case canonical text, or loading a stream finds nothing");
         }
         var storage = new MigrationStorage(table, catalog, AggregateTypeTables.of("x"));
+        var kinds   = List.copyOf(storage.refusalPredicates().keySet());
+        var counts  = new long[kinds.size()];
         long rows, max, nonUuidCauses;
         try (var statement = connection.createStatement(); var resultSet = statement.executeQuery(storage.preflightScan())) {
             resultSet.next();
             rows = resultSet.getLong(1);
             max = resultSet.getLong(2);
             nonUuidCauses = resultSet.getLong(3);
-            var column = 4;
-            for (var kind : storage.refusalPredicates().keySet()) {
-                var count = resultSet.getLong(column++);
-                var array = resultSet.getArray(column++);
-                if (count > 0) {
-                    var samples = new ArrayList<Long>();
-                    if (array != null) {
-                        for (var value : (Object[]) array.getArray()) {
-                            samples.add(((Number) value).longValue());
-                        }
-                    }
-                    refusals.add(new Refusal(kind, describe(kind), count, samples));
-                }
+            for (var i = 0; i < counts.length; i++) {
+                counts[i] = resultSet.getLong(4 + i);
+            }
+        }
+        for (var i = 0; i < counts.length; i++) {
+            if (counts[i] > 0) {
+                var kind = kinds.get(i);
+                refusals.add(new Refusal(kind, describe(kind), counts[i], refusedRowSamples(connection, storage, kind, counts[i])));
             }
         }
         if (nonUuidCauses > 0) {
@@ -167,6 +165,23 @@ public final class Migration {
         }
         return new TableReport(table.aggregateType(), table.tableName(), catalog.columnTypes(), rows, max, catalog.sequenceLastValue(), nonUuidCauses, refusals,
                                warnings);
+    }
+
+    /** The lowest global orders of the rows refused as {@code kind}: at most 10, or {@code count} if that is lower, so the query can end at the last counted row */
+    @SuppressFBWarnings(value = "SQL_INJECTION_JDBC",
+                        justification = "The SQL holds only constants and the old table and column names, which SourceTable and SourceColumns validate with "
+                                        + "PostgresqlUtil.checkIsValidTableOrColumnName; the limit is a bind parameter")
+    private static List<Long> refusedRowSamples(Connection connection, MigrationStorage storage, RefusalKind kind, long count) throws SQLException {
+        try (var statement = connection.prepareStatement(storage.refusedRowSamples(kind))) {
+            statement.setLong(1, Math.min(count, 10));
+            try (var resultSet = statement.executeQuery()) {
+                var samples = new ArrayList<Long>();
+                while (resultSet.next()) {
+                    samples.add(resultSet.getLong(1));
+                }
+                return samples;
+            }
+        }
     }
 
     private static String describe(RefusalKind kind) {

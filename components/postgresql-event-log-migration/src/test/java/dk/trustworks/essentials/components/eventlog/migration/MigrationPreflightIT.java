@@ -67,6 +67,23 @@ class MigrationPreflightIT extends AbstractMigrationIT {
         assertThat(queryLong("SELECT count(*) FROM pg_class WHERE relname IN ('el_orders_events', 'el_users_events')")).isZero();
     }
 
+    /** The sessions may not write temporary files, have the least work_mem and read no index in order, so a query that sorts every offending row fails */
+    @Test
+    void many_refused_rows_are_counted_exactly_and_sampled_without_sorting_them_all() throws Exception {
+        var old   = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, "Orders");
+        var table = old.table("Orders");
+        execute("INSERT INTO " + table + " (aggregate_id, event_order, event_id, correlation_id, event_type, event_revision, timestamp, event_payload, event_metadata) " +
+                        "SELECT 'a' || k, 0, gen_random_uuid()::text, CASE WHEN k > 5 THEN 'REQ-' || k END, 'Type', CASE WHEN k > 19990 THEN 'x' ELSE '1' END, now(), '{}', '{}' " +
+                        "FROM generate_series(1, 20000) k");
+        // hash_mem_multiplier: the distinct event types are hashed in memory, not sorted
+        dataSource.setOptions("-c work_mem=64kB -c hash_mem_multiplier=1000 -c temp_file_limit=0 -c enable_indexscan=off");
+        var refusals = migration(old).preflight().table("Orders").orElseThrow().refusals();
+        assertThat(refusals).extracting(PreflightReport.Refusal::kind).containsExactly(CORRELATION_ID_NOT_CANONICAL_UUID, EVENT_REVISION_NOT_SMALLINT);
+        assertThat(refusals).extracting(PreflightReport.Refusal::count).containsExactly(19995L, 10L);
+        assertThat(refusals.getFirst().sampleGlobalOrders()).containsExactly(6L, 7L, 8L, 9L, 10L, 11L, 12L, 13L, 14L, 15L);
+        assertThat(refusals.getLast().sampleGlobalOrders()).containsExactly(19991L, 19992L, 19993L, 19994L, 19995L, 19996L, 19997L, 19998L, 19999L, 20000L);
+    }
+
     @Test
     void a_missing_table_a_missing_column_and_a_name_too_long_are_refused() throws Exception {
         var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, "Orders", "Users");

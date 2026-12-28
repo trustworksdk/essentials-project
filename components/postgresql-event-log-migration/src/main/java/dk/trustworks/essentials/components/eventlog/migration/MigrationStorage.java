@@ -122,15 +122,24 @@ final class MigrationStorage {
         return p;
     }
 
-    /** One scan: row count, max, the non-UUID causes, and per refusal its count and up to 10 sample global orders */
+    /**
+     * One scan: row count, max, the non-UUID causes, and one count per refusal predicate, in {@link #refusalPredicates()}
+     * order. It returns no sample rows: an aggregate would hold every offending {@code global_order} in the backend's
+     * memory to return the lowest few; {@link #refusedRowSamples(RefusalKind)} reads them
+     */
     String preflightScan() {
         var go  = col(c().globalOrder());
         var sql = new StringBuilder("SELECT count(*), coalesce(max(" + go + "), 0), count(*) FILTER (WHERE " + nonUuidCause() + ")");
         for (var predicate : refusalPredicates().values()) {
-            sql.append(", count(*) FILTER (WHERE ").append(predicate).append("), (array_agg(").append(go).append(" ORDER BY ").append(go)
-               .append(") FILTER (WHERE ").append(predicate).append("))[1:10]");
+            sql.append(", count(*) FILTER (WHERE ").append(predicate).append(')');
         }
         return sql.append(" FROM ").append(source.tableName()).append(" o").toString();
+    }
+
+    /** The lowest {@code global_order}s, at most {@code ?}, of the rows refused as {@code kind}, a key of {@link #refusalPredicates()} */
+    String refusedRowSamples(RefusalKind kind) {
+        var go = col(c().globalOrder());
+        return "SELECT " + go + " FROM " + source.tableName() + " o WHERE " + refusalPredicates().get(kind) + " ORDER BY " + go + " LIMIT ?";
     }
 
     String maxGlobalOrder() {

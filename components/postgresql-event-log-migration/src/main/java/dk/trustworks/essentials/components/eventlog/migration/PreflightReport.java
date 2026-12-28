@@ -89,7 +89,7 @@ public record PreflightReport(List<TableReport> tables, List<Refusal> planRefusa
      * @param kind               what was refused
      * @param detail             a sentence for the operator
      * @param count              the offending rows, or 0 for a refusal that is not about rows
-     * @param sampleGlobalOrders up to 10 offending rows' {@code global_order}s
+     * @param sampleGlobalOrders the lowest {@code global_order}s of the offending rows, at most 10
      */
     public record Refusal(RefusalKind kind, String detail, long count, List<Long> sampleGlobalOrders) {
         public Refusal {

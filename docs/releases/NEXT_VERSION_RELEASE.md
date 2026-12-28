@@ -481,6 +481,11 @@ Hardened before release (code review of the preview). Each item changed what an 
   do: turn `track_activities` on (it is on by default) and reconnect those sessions; `pg_read_all_stats` does not help
   here. If you already ran epochs while such a session was writing to the old tables, and have not cut over, run
   `verifyAll()` after them.
+- The event-log migration's `preflight()` no longer collects the global order of every refused row in the database to
+  report ten of them. On an old table with very many refused rows, such as 100 million events whose correlation ids are
+  not UUIDs, that array could pass PostgreSQL's 1 GB allocation limit, so the operator got a database error instead of
+  the refusals. The scan now only counts, and one more query per kind of refused row reads its ten lowest global orders.
+  The report is unchanged.
 - The event-log tail reader no longer lets an unrelated long transaction stall a type's `CONTIGUOUS` subscribers. A
   hole's candidate waited for every transaction of the database that held an xid, so a batch job, a migration or a
   session idle in a transaction after any write held the watermark of every type for its whole life. After a candidate
