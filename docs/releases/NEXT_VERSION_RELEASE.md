@@ -1044,6 +1044,13 @@ Not published; listed because they are the reference for how to use the framewor
   After: a burst whose session closed with no booked bucket over 10 s after its end counts as recovered and is listed
   under `steadyState.recoveredBySessionClose`.
 
+- `essentials-trading-demo` load driver: the operator's password is no longer in the driver's log or report. Before,
+  the first log line and the `settings` of `target/load-driver/load-<run>.json` held the password given with
+  `--operator-password`; both now show `***`. The password can also come from the environment variable
+  `LOAD_DRIVER_OPERATOR_PASSWORD`, used when the argument is absent, which keeps it out of the process list. If you ran
+  the driver with a real password, delete or edit the logs and reports of those runs, and change the password if any of
+  them was shared.
+
 - **New example: `essentials-webshop-demo`, a Kotlin webshop on the new event store engine.** Three bounded contexts
   (`sales`, `shipping`, `payment`) written as `kotlin-eventsourcing` deciders, with JPA read models, a payment
   automation that holds and captures funds through a simulated card gateway (webhook into an `Inbox`, reconciliation

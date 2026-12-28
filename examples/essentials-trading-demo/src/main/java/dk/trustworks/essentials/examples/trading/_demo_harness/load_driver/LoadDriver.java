@@ -115,7 +115,7 @@ public final class LoadDriver {
 
     LoadDriver(LoadDriverSettings settings) {
         this.settings = settings;
-        this.http = new BrokerageHttp(stats, settings.operatorUser(), settings.operatorPassword());
+        this.http = new BrokerageHttp(stats, settings.operatorUser(), settings.operatorPassword().value());
         this.inFlight = new Semaphore(settings.maxInFlight());
         this.faults = new SimulatorFaults(http, List.of(settings.exchangeUrl(), settings.gatewayUrl()));
     }

@@ -12,6 +12,10 @@
 # Every setting is --key=value; LoadDriverSettings lists them with their defaults. The report is printed and written
 # to target/load-driver/load-<run>.json; the exit code is 0 only if every check passed.
 #
+# The operator's password comes from --operator-password, else from the environment variable
+# LOAD_DRIVER_OPERATOR_PASSWORD, else it is the demo's. Use the variable for a real password: an argument shows in the
+# process list. The log and the report show it as ***.
+#
 # The driver runs from target/classes with the module's runtime classpath, which is resolved once into
 # target/load-driver.classpath (again when pom.xml changes). It does not compile: build the module first
 # (`mvn -pl examples/essentials-trading-demo compile`) - never while an instance is starting, as both write target/.

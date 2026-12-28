@@ -363,6 +363,10 @@ Orders only inside the exchange's session (`--session`, default `09:30-16:00`, `
 sessions; D32), money through the whole business day. Runs before D32 traded the whole business day: not comparable. Settings and defaults: `LoadDriverSettings`. Exit code 0 only if
 every check passed; the full report goes to `target/load-driver/load-<run>.json`.
 
+- **The operator's password**: against an environment with a real one, set `LOAD_DRIVER_OPERATOR_PASSWORD`; an argument
+  shows in the process list. `--operator-password` wins over it, and with neither it is the demo's. The log line and the
+  report hold the settings with the password as `***` (`LoadDriverSettings.OperatorPassword`): give any secret added to
+  the settings such a type, since every other setting is printed as it is. Tests: `LoadDriverSettingsTest`.
 - **`main`, not Spring.** A Spring Boot app in this module would start every context and the Docker Compose support.
   It lives under `_demo_harness/load_driver`, so the application's component scan sees it, but it carries no
   annotations and registers nothing.
