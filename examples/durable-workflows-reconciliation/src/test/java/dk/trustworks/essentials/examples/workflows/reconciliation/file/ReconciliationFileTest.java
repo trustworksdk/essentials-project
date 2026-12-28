@@ -84,6 +84,45 @@ class ReconciliationFileTest {
     }
 
     @Test
+    void an_instrument_that_is_not_shaped_like_an_isin_is_refused_without_quoting_it() {
+        for (var instrument : List.of("US0378331005=1000000;DK0010274414", "A=x", "US037833100", "us0378331005", " US0378331005")) {
+            assertThatThrownBy(() -> ReconciliationFile.parseLine("L|DEMO-0|0.00|" + instrument + "|1", 7))
+                    .isInstanceOf(MalformedReconciliationFileException.class)
+                    .hasMessage("Line 7 has an instrument that is not shaped like an ISIN");
+        }
+    }
+
+    @Test
+    void the_message_for_a_malformed_record_does_not_quote_it() {
+        assertThatThrownBy(() -> ReconciliationFile.parseLine("X|REF-77|123.45||0", 4))
+                .isInstanceOf(MalformedReconciliationFileException.class).hasMessage("Line 4 is not an L record");
+        assertThatThrownBy(() -> ReconciliationFile.parseLine("L|REF-77|123.45||none", 4))
+                .isInstanceOf(MalformedReconciliationFileException.class).hasMessage("Line 4 has a malformed number");
+        assertThatThrownBy(() -> ReconciliationFile.parseTrailer("L|REF-77|123.45||0"))
+                .isInstanceOf(MalformedReconciliationFileException.class).hasMessage("Not a T record");
+        assertThatThrownBy(() -> ReconciliationFile.parseTrailer("T|1|123.45x"))
+                .isInstanceOf(MalformedReconciliationFileException.class).hasMessage("The trailer has a malformed number");
+    }
+
+    @Test
+    void a_last_line_too_long_to_be_a_trailer_is_refused_with_a_short_message() {
+        var noLineBreak = "x".repeat(100_000).getBytes(StandardCharsets.UTF_8);
+        assertThatThrownBy(() -> ReconciliationFile.readTrailer(noLineBreak))
+                .isInstanceOf(MalformedReconciliationFileException.class)
+                .hasMessage("The file has no trailer: its last line is longer than 256 bytes");
+    }
+
+    @Test
+    void a_trailer_of_exactly_the_maximum_length_is_read() {
+        var trailer = "T|3|" + "0".repeat(ReconciliationFile.MAX_TRAILER_BYTES - 8) + "8.25";
+
+        assertThat(ReconciliationFile.readTrailer(trailer.getBytes(StandardCharsets.UTF_8))).isEqualTo(new Trailer(3, new BigDecimal("8.25")));
+        assertThat(ReconciliationFile.readTrailer(("L|REF-1|8.25||0\n" + trailer + "\r\n").getBytes(StandardCharsets.UTF_8))).isEqualTo(new Trailer(3, new BigDecimal("8.25")));
+        assertThatThrownBy(() -> ReconciliationFile.readTrailer((trailer + "0").getBytes(StandardCharsets.UTF_8)))
+                .isInstanceOf(MalformedReconciliationFileException.class).hasMessageContaining("longer than 256 bytes");
+    }
+
+    @Test
     void sha256_is_hex_of_the_content() {
         assertThat(ReconciliationFile.sha256("abc".getBytes(StandardCharsets.UTF_8)))
                 .isEqualTo("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

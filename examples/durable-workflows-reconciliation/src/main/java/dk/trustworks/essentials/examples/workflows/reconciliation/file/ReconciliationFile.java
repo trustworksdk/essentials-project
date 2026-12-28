@@ -23,6 +23,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.HexFormat;
+import java.util.regex.Pattern;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
@@ -37,10 +38,21 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * amount and a signed position change (quantity 0 and an empty instrument when there is none). The single {@code T}
  * trailer is the control total: the number of {@code L} lines and the sum of their cash amounts. Line numbers are the
  * 0-based index of the {@code L} line.
+ * <p>
+ * An instrument that is not empty must be shaped like an ISIN: two letters {@code A-Z}, nine letters {@code A-Z} or
+ * digits, and a digit. The check digit's value is not verified. The messages of the exceptions thrown here never quote
+ * the file's content, because they end up in logs and on the page.
  */
 public final class ReconciliationFile {
     public static final String LINE    = "L";
     public static final String TRAILER = "T";
+
+    /**
+     * The longest trailer {@link #readTrailer} accepts, without its line break
+     */
+    static final int MAX_TRAILER_BYTES = 256;
+
+    private static final Pattern ISIN_SHAPE = Pattern.compile("[A-Z]{2}[A-Z0-9]{9}[0-9]");
 
     private ReconciliationFile() {
     }
@@ -72,7 +84,7 @@ public final class ReconciliationFile {
     public static Line parseLine(String text, long lineNo) {
         var fields = text.split("\\|", -1);
         if (fields.length != 5 || !LINE.equals(fields[0])) {
-            throw new MalformedReconciliationFileException("Line " + lineNo + " is not an L record: '" + text + "'");
+            throw new MalformedReconciliationFileException("Line " + lineNo + " is not an L record");
         }
         try {
             var instrument = fields[3];
@@ -80,33 +92,45 @@ public final class ReconciliationFile {
             if (instrument.isEmpty() && quantity != 0) {
                 throw new MalformedReconciliationFileException("Line " + lineNo + " has a quantity but no instrument");
             }
-            return new Line(lineNo, fields[1], new BigDecimal(fields[2]), instrument, quantity);
-        } catch (NumberFormatException e) {
-            throw new MalformedReconciliationFileException("Line " + lineNo + " has a malformed number: '" + text + "'");
+            var cash = new BigDecimal(fields[2]);
+            if (!instrument.isEmpty() && !ISIN_SHAPE.matcher(instrument).matches()) {
+                throw new MalformedReconciliationFileException("Line " + lineNo + " has an instrument that is not shaped like an ISIN");
+            }
+            return new Line(lineNo, fields[1], cash, instrument, quantity);
+        } catch (NumberFormatException _) {
+            // Not kept as the cause: its message can quote the field
+            throw new MalformedReconciliationFileException("Line " + lineNo + " has a malformed number");
         }
     }
 
     public static Trailer parseTrailer(String text) {
         var fields = text.split("\\|", -1);
         if (fields.length != 3 || !TRAILER.equals(fields[0])) {
-            throw new MalformedReconciliationFileException("Not a T record: '" + text + "'");
+            throw new MalformedReconciliationFileException("Not a T record");
         }
         try {
             return new Trailer(Long.parseLong(fields[1]), new BigDecimal(fields[2]));
-        } catch (NumberFormatException e) {
-            throw new MalformedReconciliationFileException("Malformed trailer: '" + text + "'");
+        } catch (NumberFormatException _) {
+            // Not kept as the cause: its message can quote the field
+            throw new MalformedReconciliationFileException("The trailer has a malformed number");
         }
     }
 
     /**
-     * Reads the trailer from the end of the file, without parsing the lines
+     * Reads the trailer from the end of the file, without parsing the lines. A last line longer than
+     * {@value #MAX_TRAILER_BYTES} bytes is refused without being read further.
      */
     public static Trailer readTrailer(byte[] content) {
         requireNonNull(content, "No content provided");
         int end = content.length;
         while (end > 0 && (content[end - 1] == '\n' || content[end - 1] == '\r')) end--;
         int start = end;
-        while (start > 0 && content[start - 1] != '\n') start--;
+        while (start > 0 && content[start - 1] != '\n') {
+            if (end - start == MAX_TRAILER_BYTES) {
+                throw new MalformedReconciliationFileException("The file has no trailer: its last line is longer than " + MAX_TRAILER_BYTES + " bytes");
+            }
+            start--;
+        }
         if (start == end) throw new MalformedReconciliationFileException("The file has no trailer");
         return parseTrailer(new String(content, start, end - start, StandardCharsets.UTF_8));
     }

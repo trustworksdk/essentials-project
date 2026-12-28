@@ -20,7 +20,7 @@ import java.math.BigDecimal;
 import java.util.*;
 import java.util.function.Consumer;
 
-import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
+import static dk.trustworks.essentials.shared.FailFast.*;
 
 /**
  * Step 3's logic, free of the database: turns staging lines, already joined with the account directory and sorted by
@@ -95,10 +95,12 @@ public final class LineMatcher {
 
     /**
      * @return {@code positions} as {@code instrument=quantity;...} in instrument order; empty for none
+     * @throws IllegalArgumentException when an instrument contains {@code =} or {@code ;}: the text would not decode, or would decode as other positions
      */
     public static String encodePositions(Map<String, Long> positions) {
         var sb = new StringBuilder();
         new TreeMap<>(positions).forEach((instrument, quantity) -> {
+            requireTrue(instrument.indexOf('=') < 0 && instrument.indexOf(';') < 0, "An instrument must not contain '=' or ';'");
             if (!sb.isEmpty()) sb.append(';');
             sb.append(instrument).append('=').append(quantity);
         });

@@ -67,6 +67,15 @@ class LineMatcherTest {
         assertThat(LineMatcher.decodePositions(null)).isEmpty();
     }
 
+    @Test
+    void an_instrument_holding_a_separator_is_not_encoded() {
+        for (var instrument : List.of("A=x", "A;B", "US0378331005=1000000;DK0010274414")) {
+            assertThatThrownBy(() -> LineMatcher.encodePositions(Map.of(instrument, 1L)))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("must not contain '=' or ';'");
+        }
+    }
+
     private static MatchedLine line(long lineNo, String accountId, String cash, String instrument, long quantity) {
         return new MatchedLine(lineNo, accountId, new BigDecimal(cash), instrument, quantity);
     }
