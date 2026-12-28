@@ -28,7 +28,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The instances view's per-page fold must give, for every stream a page touches, the same view as
+ * The instances view's per-page fold must give, for every stream a page touches, the same status as
  * {@link HistoryView#of} on the stream's history up to its newest event in the page, whatever the page boundaries,
  * redeliveries, cache evictions and upgrades.
  */
@@ -61,9 +61,10 @@ class InstanceViewFoldTest {
         for (var entry : folded) {
             var upTo = page.stream().filter(e -> e.streamId().equals(entry.streamId())).mapToLong(InstanceViewFold.PageEvent::eventOrder).max().orElseThrow();
             var expected = HistoryView.of(streams.get(entry.streamId()).subList(0, (int) upTo + 1));
-            assertThat(entry.view().memento()).as(entry.streamId() + " up to " + upTo).isEqualTo(expected.memento());
             var id = WorkflowId.of(entry.streamId());
-            assertThat(entry.view().toStatus(id, 0)).isEqualTo(expected.toStatus(id, 0));
+            assertThat(entry.view().toStatus(id, 0)).as(entry.streamId() + " up to " + upTo).isEqualTo(expected.toStatus(id, 0));
+            assertThat(entry.view().size()).isEqualTo(expected.size());
+            assertThat(entry.view().isStopped()).isEqualTo(expected.isStopped());
         }
         return folded;
     }

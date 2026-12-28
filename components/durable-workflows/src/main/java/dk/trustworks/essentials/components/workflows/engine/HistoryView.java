@@ -107,26 +107,6 @@ public final class HistoryView {
     }
 
     /**
-     * Folds {@code tail}, the entries that directly follow the {@link #size()} entries this view covers, onto this
-     * view in place, so it then equals {@link #of} of the whole history (the instances view's per-page fold, phase 11).
-     * A tail holding a {@link WorkflowUpgraded} is refused, because an upgrade re-maps every entry before it, which
-     * only {@link #of} on the whole history can do; entries after the last upgrade are read as stored, so any other
-     * tail folds as it is.
-     *
-     * @return false, the view left unchanged, when {@code tail} holds a {@link WorkflowUpgraded}
-     */
-    public boolean extend(List<HistoryEvent> tail) {
-        requireNonNull(tail, "No tail provided");
-        for (var event : tail) {
-            if (event instanceof WorkflowUpgraded) {
-                return false;
-            }
-        }
-        tail.forEach(this::apply);
-        return true;
-    }
-
-    /**
      * The view's bookkeeping as plain data, for a snapshot (phase 8). {@link #restore(Memento)} gives back a view
      * that behaves exactly as this one.
      *
@@ -309,6 +289,74 @@ public final class HistoryView {
         copy.pendingTimerOrders.putAll(pendingTimerOrders);
         copy.ignoredAnswers.addAll(ignoredAnswers);
         return copy;
+    }
+
+    /**
+     * This view without its requests, options and result, its closed steps, claims and step positions, the scheduling
+     * counts before an upgrade, the signal ids and the ignored answers: {@link #toStatus}, {@link #isStopped()} and
+     * {@link #size()} need none of them. The stop reason and the pending timers' positions are kept, although those three
+     * do not read them either ({@link #memento()} reads the positions). Only {@link StatusView} holds such a view, because
+     * the accessors of what is left out would answer as if it was never recorded.
+     *
+     * @return a new view that shares no collection with this one
+     */
+    HistoryView statusOnly() {
+        var view = new HistoryView();
+        view.type = type;
+        view.status = status;
+        view.stopReason = stopReason;
+        view.size = size;
+        view.startedAt = startedAt;
+        view.businessKey = businessKey;
+        view.lastAt = lastAt;
+        view.lastError = lastError;
+        view.cancelRequested = cancelRequested;
+        view.pendingTimers.putAll(pendingTimers);
+        view.pendingTimerOrders.putAll(pendingTimerOrders);
+        for (var open : openSteps()) {
+            var step = open.step();
+            view.scheduled.put(step, withoutPayload(open));
+            var failed = failedAttempts.get(step);
+            if (failed != null) {
+                view.failedAttempts.put(step, failed);
+            }
+        }
+        return view;
+    }
+
+    /**
+     * {@link #apply} for a view made by {@link #statusOnly()}, which keeps it one. A closed step is forgotten, its id
+     * included: the engine schedules no step id its view already holds, so a later entry under the id can only follow an
+     * upgrade that freed it, and an upgrade is never applied here.
+     */
+    void applyStatusOnly(HistoryEvent event) {
+        apply(switch (event) {
+            case WorkflowStarted e -> new WorkflowStarted(e.type(), null, e.at(), e.businessKey());
+            case ActivityScheduled e -> withoutPayload(e);
+            case HistoryEvent.SignalReceived e -> new HistoryEvent.SignalReceived(null, e.at());
+            case WorkflowCompleted e -> new WorkflowCompleted(null, e.at());
+            case FactIgnored e -> new FactIgnored(e.fact(), e.reason(), e.at());
+            default -> event;
+        });
+        switch (event) {
+            case ActivityScheduled e -> openStepOrders.remove(e.step());
+            case HistoryEvent.ActivityCompleted e -> forget(e.step());
+            case HistoryEvent.ActivityFailed e -> forget(e.step());
+            case ActivityStarted e -> started.remove(e.step());
+            default -> {
+                // the other entries leave no payload, closed step or claim in the view
+            }
+        }
+    }
+
+    private static ActivityScheduled withoutPayload(ActivityScheduled scheduled) {
+        return new ActivityScheduled(scheduled.step(), scheduled.activityType(), null, null, scheduled.at());
+    }
+
+    private void forget(StepId closed) {
+        scheduled.remove(closed);
+        closedSteps.remove(closed);
+        failedAttempts.remove(closed);
     }
 
     /** Applies the entry that directly follows the {@link #size()} entries this view covers */

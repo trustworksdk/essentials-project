@@ -16,7 +16,9 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `WorkflowLimitExceededException`, G49) and rollback-only activities (`persistence.RollbackOnlyActivities`, G50).
   E1 gate at scale: `ReconciliationGateIT` in `examples/durable-workflows-reconciliation`.
 - Phase 6 (done): the instances view `wf_instances` (`persistence.WorkflowInstancesView`, a `ViewProjection` per
-  `wf_<name>`, G59-G65), `DurableWorkflowsQueries` with the read-time `VERSION_MISSING` overlay (never stored, G67; a status
+  `wf_<name>`, G59-G65; its cache `InstanceViewFold` holds up to 10 000 `engine.StatusView`s per type, never `HistoryView`s,
+  which keep every step's request: new input to `HistoryView.toStatus` must survive `statusOnly`/`applyStatusOnly`, test
+  `StatusViewTest`), `DurableWorkflowsQueries` with the read-time `VERSION_MISSING` overlay (never stored, G67; a status
   filter compares the stored `status` column plus the registration, never the overlay's `CASE`, which no index serves), the
   business key (`StartOptions`, `WorkflowStarted.businessKey`, G66), `WorkflowId` refusing `~` (G68) and the meters
   (`persistence.MicrometerWorkflowMeters` behind the package-private `WorkflowMetrics`, G69). `micrometer-core` is

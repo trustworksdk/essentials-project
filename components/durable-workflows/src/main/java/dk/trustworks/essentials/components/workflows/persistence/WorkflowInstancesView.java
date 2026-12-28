@@ -38,7 +38,7 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * and exactly once, because every page runs in a unit of work of the engine's factory
  * ({@link UnitOfWorkPageTransactions}) that writes the rows and moves the resume point together.
  * <p>
- * For each instance a page touches, the view builds the instance's {@link HistoryView} up to the newest event of it in
+ * For each instance a page touches, the view builds the instance's {@link StatusView} up to the newest event of it in
  * the page (never past it, so a row is never ahead of the history it was built from) and writes the
  * {@link WorkflowStatus} derived by {@link HistoryView#toStatus}, the derivation {@code status(...)} uses too. The view is
  * folded from the page's own events onto a cached one where it can and read from the history otherwise

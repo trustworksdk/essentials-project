@@ -615,7 +615,8 @@ Both queue fixes have since merged to `main` (#93 and #94) and are on this branc
   histories are about 9 events, so a lower interval only adds snapshot writes.
 - **(b) The instances view folds a page (c9a1db80f).** `InstanceViewFold` keeps an LRU of `HistoryView`s and folds a
   page of events onto them instead of re-reading each instance's history, with one batched upsert per page. Idle
-  rebuild went from 5 913 to 21 160 rows/s.
+  rebuild went from 5 913 to 21 160 rows/s. Changed since: the LRU holds `StatusView`s, which keep no payloads and no
+  closed steps (F-456); the rate was not measured again.
 - **(c) View pages as large as a catch-up read (982dbc6e4).** The build's remaining 3.3 s p99 came from catch-up reads
   of 500 events applied in 5 transactions of 100. A page is now the whole catch-up read.
 - **(d) A stale test (6e5796d7f).** `WorkflowLimitsOnShardOwnedQueuesIT` expected retries, but shard-owned queues

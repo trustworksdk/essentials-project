@@ -24,18 +24,19 @@ import static dk.trustworks.essentials.shared.FailFast.*;
 
 /**
  * The instances view's per-page fold of one workflow type (phase 11, Q1.1): turns a page of history events into one
- * {@link HistoryView} per stream the page touches, each covering the stream up to its newest event in the page and
- * equal to {@link HistoryView#of} of that prefix of the history.
+ * {@link StatusView} per stream the page touches, each covering the stream up to its newest event in the page and
+ * equal to {@link StatusView#of} of that prefix of the history.
  * <p>
- * It keeps the views it built in a bounded, least-recently-used cache. A {@link HistoryView} is a pure function of the
- * first {@link HistoryView#size()} events of a stream, and a stream's events never change once appended, so a cached
+ * It keeps the views it built in a bounded, least-recently-used cache. The bound is a number of views, so a view must
+ * stay small: a {@link StatusView} holds no payload and drops a step once it closes. It is a pure function of the
+ * first {@link StatusView#size()} events of a stream, and a stream's events never change once appended, so a cached
  * view stays valid whatever happens to the page transaction that built it. When a stream's events in the page directly
- * follow its cached view, they are folded onto it ({@link HistoryView#extend}) with no read; a stream whose first event
+ * follow its cached view, they are folded onto it ({@link StatusView#extend}) with no read; a stream whose first event
  * in the page is its first event (event order 0) starts from an empty view. Every other case loads the stream's
  * history up to its newest event in the page, exactly as before: a cache miss (after a restart, a failover, an eviction
  * or a rebuild), a redelivered page (the cached view is already past the page's first event), events that are not one
  * contiguous run, and a {@link HistoryEvent.WorkflowUpgraded} in the page, which re-maps the history before it.
- * A stopped instance (see {@link HistoryView#isStopped()}) leaves the cache: later events of it are rare.
+ * A stopped instance (see {@link StatusView#isStopped()}) leaves the cache: later events of it are rare.
  * <p>
  * One fold runs at a time per type (the projection is exclusive and single-threaded); the methods are synchronized
  * only so {@link #clear()} from a rebuild is safe.
@@ -59,12 +60,12 @@ final class InstanceViewFold {
     }
 
     /** A stream's view after its newest event in the page */
-    record Folded(String streamId, HistoryView view) {
+    record Folded(String streamId, StatusView view) {
     }
 
-    private final int                           capacity;
-    private final LinkedHashMap<String, HistoryView> views;
-    private long                                fullLoads;
+    private final int                     capacity;
+    private final Map<String, StatusView> views;
+    private long                          fullLoads;
 
     InstanceViewFold() {
         this(DEFAULT_CAPACITY);
@@ -75,7 +76,7 @@ final class InstanceViewFold {
         this.capacity = capacity;
         this.views = new LinkedHashMap<>(16, 0.75f, true) {
             @Override
-            protected boolean removeEldestEntry(Map.Entry<String, HistoryView> eldest) {
+            protected boolean removeEldestEntry(Map.Entry<String, StatusView> eldest) {
                 return size() > InstanceViewFold.this.capacity;
             }
         };
@@ -102,7 +103,7 @@ final class InstanceViewFold {
             var view = views.remove(streamId);
             if (last - first + 1 == tail.size()) {
                 if (view == null || view.size() != first) {
-                    view = first == 0 ? HistoryView.of(List.of()) : null;
+                    view = first == 0 ? StatusView.of(List.of()) : null;
                 }
                 if (view != null && !view.extend(tail.stream().map(PageEvent::event).toList())) {
                     view = null;
@@ -112,7 +113,7 @@ final class InstanceViewFold {
             }
             if (view == null) {
                 fullLoads++;
-                view = HistoryView.of(loader.load(streamId, last));
+                view = StatusView.of(loader.load(streamId, last));
             }
             folded.add(new Folded(streamId, view));
             if (!view.isStopped() && capacity > 0) {
