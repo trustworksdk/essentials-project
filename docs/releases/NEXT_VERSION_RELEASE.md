@@ -465,6 +465,15 @@ Hardened before release (code review of the preview). Each item changed what an 
   prepared there and committed after the epoch had copied past its global order was never copied - silent event loss
   at the cut-over. An orphaned prepared transaction now holds `copyEpoch()` until it is committed or rolled back; the
   report's blockers name it (`prepared transaction <gid>`, pid 0).
+- The event-log migration refuses to copy while the database has sessions whose transactions its role may not see
+  (`<!-- fix:U-016 -->`). PostgreSQL hides another role's transaction start, and the epoch took that for "no
+  transaction": with the migration connected as its own role, an old-engine append still in flight could commit below
+  the copied range and never be copied. Now `preflight()` (and so `prepare()`) refuses with `SESSIONS_HIDDEN` and
+  `copyEpoch()` throws `IllegalStateException`, both naming the grant. What to do: `GRANT pg_read_all_stats TO <role>`
+  for the migration's role, or migrate as a role that may see all of the sessions. The old engine's role is enough only
+  if no session is hidden from it: another role's session, such as a monitoring tool's, can be. If you already ran
+  epochs as a role other than the old engine's, without that grant, and have not cut over, run `verifyAll()` after
+  them: it compares every copied row again.
 - The event-log tail reader no longer lets an unrelated long transaction stall a type's `CONTIGUOUS` subscribers. A
   hole's candidate waited for every transaction of the database that held an xid, so a batch job, a migration or a
   session idle in a transaction after any write held the watermark of every type for its whole life. After a candidate
@@ -900,6 +909,8 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-17** — the event-log reference names the grant that shows the event-log migration every session's
+  transactions, `pg_read_all_stats` (§2.7).
 - **0.61.1-16** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5);
   Markdown formatting of the plugin changelog and several references.
 - **0.61.1-15** — the event-log reference names a shared `JSONEventSerializer` wrapper as the place to convert old

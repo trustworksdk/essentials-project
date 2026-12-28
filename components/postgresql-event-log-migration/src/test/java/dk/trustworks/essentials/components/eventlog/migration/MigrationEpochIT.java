@@ -18,8 +18,10 @@ package dk.trustworks.essentials.components.eventlog.migration;
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.*;
 import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.*;
 
 import static dk.trustworks.essentials.components.eventlog.migration.MigrationMutant.*;
@@ -117,6 +119,50 @@ class MigrationEpochIT extends AbstractMigrationIT {
         }
         assertThat(migration.copyEpoch().rows()).isEqualTo(12);
         assertThat(differingRows(old, TYPE, oldMax(old, TYPE))).isZero();
+    }
+
+    @Test
+    void the_epoch_refuses_while_another_roles_transactions_are_hidden() throws Exception {
+        // PostgreSQL redacts xact_start for another role's session: the epoch took the held append for no transaction, copied
+        // past its global_order, and the append, committed afterwards below copied_through, was never copied
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        old.streams(TYPE, 2, 5);                                   // 1-10
+        migration(old).prepare();
+        var held = old.held(TYPE);                                 // 11, in flight
+        held.awaitInserted();
+        old.stream(TYPE, 1);                                       // 12, committed
+        execute("CREATE ROLE migrator LOGIN PASSWORD 'migrator'");
+        try {
+            execute("GRANT ALL ON SCHEMA public TO migrator");
+            execute("GRANT ALL ON ALL TABLES IN SCHEMA public TO migrator");
+            execute("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO migrator");
+            var asMigrator = new PGSimpleDataSource();
+            asMigrator.setUrl(postgres.getJdbcUrl());
+            asMigrator.setUser("migrator");
+            asMigrator.setPassword("migrator");
+            var settings  = CopySettings.defaults().withEpochWaitTimeout(Duration.ofMillis(300));
+            var migration = new Migration(new MigrationPlan(asMigrator, eventLog, List.of(SourceTable.of(TYPE, old.table(TYPE))), settings));
+
+            assertThatThrownBy(migration::copyEpoch).isInstanceOf(IllegalStateException.class).hasMessageContaining("GRANT pg_read_all_stats TO migrator");
+            assertThat(migration.status(TYPE).orElseThrow().copiedThrough()).isZero();
+            assertThat(migration.preflight().planRefusals()).extracting(PreflightReport.Refusal::kind).containsExactly(PreflightReport.RefusalKind.SESSIONS_HIDDEN);
+
+            // Membership of the other role shows its sessions too: the epoch sees the held append and waits for it
+            execute("GRANT \"" + postgres.getUsername() + "\" TO migrator");
+            assertThat(migration.preflight().passed()).as("no grant needed when nothing is hidden").isTrue();
+            assertThat(migration.copyEpoch().blockers()).as("seen as a member of the old engine's role").isNotEmpty();
+            execute("REVOKE \"" + postgres.getUsername() + "\" FROM migrator");
+
+            execute("GRANT pg_read_all_stats TO migrator");
+            assertThat(migration.copyEpoch().blockers()).as("seen with pg_read_all_stats").isNotEmpty();
+            held.releaseAndJoin();
+            assertThat(migration.copyEpoch().rows()).isEqualTo(12);
+            assertThat(differingRows(old, TYPE, oldMax(old, TYPE))).isZero();
+        } finally {
+            held.releaseAndJoin();
+            execute("DROP OWNED BY migrator");
+            execute("DROP ROLE migrator");
+        }
     }
 
     @Test

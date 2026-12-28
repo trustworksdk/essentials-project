@@ -3,6 +3,11 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-17 — targets Essentials 0.61.1
+
+- **Docs** — `LLM-postgresql-event-log.md` names the grant the event-log migration's role needs when sessions of any
+  other role are hidden from it (`pg_read_all_stats`), and what `preflight()` and `copyEpoch()` do while they are.
+
 ## 0.61.1-16 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` gives the new key of the messages an `EventLogInboxProcessor` queues,

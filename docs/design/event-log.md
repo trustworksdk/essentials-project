@@ -450,6 +450,12 @@ identity sequences, imports resume points and marks the types `CUT_OVER`. `verif
 receive every event that filled one of their open transient gaps (I8); `trustOldResumePoint` keeps the old value
 instead. `MigrationCli` runs the same from a YAML file. There is no way back after the cut-over except a backup.
 
+An epoch waits for older transactions by `pg_stat_activity.xact_start`, which PostgreSQL shows as null for another role's
+session unless the reader has `pg_read_all_stats` or is a member of that role. Such a session cannot be told from one
+without a transaction, so `preflight()` (`SESSIONS_HIDDEN`) and `copyEpoch()` refuse while one is connected to the
+database (`MigrationStorage.HIDDEN_SESSIONS`). They do not refuse merely because the role lacks the grant. `cutover()`
+does not depend on it: its `SHARE` locks wait for the writers themselves.
+
 ## 11. Invariants
 
 Defined in the redesign's "Invariants" section; each has an IT and, where it makes sense, a mutant the IT must catch

@@ -68,7 +68,8 @@ public final class Migration {
 
     /**
      * Read-only: the column types, identity sequences and preflight refusals of every old table (one scan per table), the
-     * event-type id space, and the target's state. Writes nothing.
+     * event-type id space, the target's state, and whether the migration's role can see the transactions of every session
+     * connected to the database, which {@link #copyEpoch()} needs. Writes nothing.
      */
     public PreflightReport preflight() throws SQLException {
         try (var connection = connection()) {
@@ -82,6 +83,7 @@ public final class Migration {
                 planRefusals.add(Refusal.of(RefusalKind.TOO_MANY_EVENT_TYPES, types + " distinct event types over the old tables and " +
                         EventLogSchema.EVENT_TYPES_TABLE + ", but the event log has " + Short.MAX_VALUE + " ids"));
             }
+            hiddenSessions(connection).ifPresent(detail -> planRefusals.add(Refusal.of(RefusalKind.SESSIONS_HIDDEN, detail)));
             var report = new PreflightReport(reports, planRefusals);
             log.info("Migration pre-flight {}:\n{}", report.passed() ? "passed" : "REFUSED", report.describe());
             return report;
@@ -258,7 +260,9 @@ public final class Migration {
      *
      * @return the epoch's report; on a wait timeout nothing was copied and the report names the blockers
      * @throws IllegalStateException if a type is not {@code COPYING} (not prepared, or already cut over), a row written
-     *                               after pre-flight cannot be copied, or the target was written by someone else
+     *                               after pre-flight cannot be copied, the target was written by someone else, or the
+     *                               database has sessions whose transactions the migration's role may not see (nothing
+     *                               was copied; the message names the grant)
      */
     public EpochReport copyEpoch() throws SQLException {
         try (var connection = connection()) {
@@ -275,6 +279,12 @@ public final class Migration {
             }
             var waitStart = System.nanoTime();
             if (!seams.has(EPOCH_WITHOUT_WAIT)) {
+                // Once is enough: a session that connects after t0 cannot hold a transaction the epoch must wait for.
+                // Refused, not waited for: a connection pool's sessions stay hidden for as long as they are open
+                var hidden = hiddenSessions(connection);
+                if (hidden.isPresent()) {
+                    throw new IllegalStateException("Migration epoch refused, nothing copied: " + hidden.get());
+                }
                 var deadline = waitStart + plan.settings().epochWaitTimeout().toNanos();
                 while (true) {
                     var blockers = olderTransactions(connection, t0);
@@ -676,6 +686,19 @@ public final class Migration {
             }
         }
         return blockers;
+    }
+
+    /** @return a sentence for the operator if sessions of this database are hidden from the migration's role, else empty */
+    private static Optional<String> hiddenSessions(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement(HIDDEN_SESSIONS); var resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                return Optional.empty();
+            }
+            var role = resultSet.getString(3);
+            return Optional.of("PostgreSQL hides the transactions of " + resultSet.getLong(1) + " sessions of this database (roles: " + resultSet.getString(2) + ") from the migration's role " +
+                                       role + ", so an epoch could copy past an append still in flight there and lose it. Run GRANT pg_read_all_stats TO " + role +
+                                       ", or migrate as a role that may see all of those sessions");
+        }
     }
 
     private static boolean exists(Connection connection, String relation) throws SQLException {

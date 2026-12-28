@@ -588,6 +588,13 @@ cut-over except restoring a backup; rehearse it on a copy first. Each `copyEpoch
 the database's older transactions and for every prepared two-phase transaction (`pg_prepared_xacts`): an orphaned
 prepared transaction holds the copy until it is committed or rolled back, and is named in the report's blockers.
 
+The migration's role must see the transactions of every session connected to the database, whichever role the session
+belongs to; PostgreSQL can hide those of other roles. If it does, run `GRANT pg_read_all_stats TO <role>` for the
+migration's role, or migrate as a role that may see all of the sessions. The classic engine's role is enough only if no
+session is hidden from it: another role's session, such as a monitoring tool's, can be. While hidden sessions are
+connected, `preflight()` refuses with `SESSIONS_HIDDEN` and `copyEpoch()` throws `IllegalStateException`, copying
+nothing; both messages name the grant.
+
 ## Known limits
 
 - **Preview.** API, properties and table layout may change in a minor release.

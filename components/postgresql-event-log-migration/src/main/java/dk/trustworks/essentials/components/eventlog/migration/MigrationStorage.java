@@ -57,6 +57,16 @@ final class MigrationStorage {
                     "UNION ALL " +
                     "SELECT 0, 'prepared transaction ' || gid, prepared, 'prepared' FROM pg_prepared_xacts WHERE database = current_database()" +
                     ") older ORDER BY xact_start LIMIT 20";
+    /**
+     * The sessions of this database whose activity PostgreSQL hides from the migration's role: their count, their roles
+     * and the migration's own role; no row if there are none. {@link #OLDER_TRANSACTIONS} cannot see a transaction of
+     * such a session. A visible session always has a {@code backend_start}; a row without a {@code usesysid} is a server
+     * process, not a session
+     */
+    static final String HIDDEN_SESSIONS =
+            "SELECT count(*), string_agg(DISTINCT coalesce(usename::text, usesysid::text), ', '), quote_ident(current_user) FROM pg_stat_activity " +
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid() AND usesysid IS NOT NULL AND backend_start IS NULL " +
+                    "HAVING count(*) > 0";
 
     private final SourceTable         source;
     private final SourceCatalog       catalog;
