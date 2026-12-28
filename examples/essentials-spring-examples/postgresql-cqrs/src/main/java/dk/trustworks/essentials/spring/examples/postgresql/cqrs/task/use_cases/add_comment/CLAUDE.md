@@ -43,4 +43,4 @@ knowing before copying this command into a design where the server should own th
 - `src/test/java/.../cqrs/task/TaskProcessorIT.java#create_task_and_comment_in_same_unit_of_work`
   exercises this slice **through the automation trigger** — it asserts `CommentAdded` is persisted
   and that the reloaded task holds exactly one comment. The HTTP trigger is not covered, and there
-  are no unit tests in this module.
+  are no unit tests for this slice.

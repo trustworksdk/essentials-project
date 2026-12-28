@@ -225,9 +225,12 @@ Step by step:
 6. `ShippingEventKafkaPublisher` extends `EventProcessor`, declaring `reactsToEventsRelatedToAggregateTypes()
    == [ShippingOrders.AGGREGATE_TYPE]`. The `EventProcessor` base class subscribes asynchronously to that
    aggregate type and routes each event through **its own durable `Inbox`** — that inbox, not an `Outbox`, is
-   what makes the Kafka publish survive a crash. The example overrides `getInboxRedeliveryPolicy()` to show a
-   per-processor policy that gives up immediately on `ConstraintViolationException` and
-   `HttpClientErrorException.BadRequest`.
+   what makes the Kafka publish survive a crash. The inbox deletes its message when the handler returns, so the
+   handler waits for the broker to accept the record; a failed send stays in the inbox and is retried. With the
+   broker down the retries last about three and a half minutes, and then the event is a dead letter in the queue
+   `Inbox:ShippingEventsKafkaPublisher`, kept until someone resurrects it. The example overrides
+   `getInboxRedeliveryPolicy()` to show a per-processor policy that gives up immediately on errors a retry cannot
+   fix, such as a record that is too large or cannot be serialized.
 7. The handler is the **outgoing half of the boundary**: `OrderShipped` (which carries `OrderId`) becomes
    `ExternalOrderShipped(String orderId, long eventOrder)`, and that is what goes onto `shipping-events`. The
    `eventOrder` comes from the `OrderedMessage` the processor was handed: it is the event's **`EventOrder`** —
@@ -249,6 +252,7 @@ are harmless, and an `onSubscriptionsReset` hook that wipes the view when the su
 ```bash
 mvn verify -pl :postgresql-cqrs -Dit.test=OrderShippingProcessorIT   # the full Kafka round-trip
 mvn verify -pl :postgresql-cqrs -Dit.test=OrderStatusViewIT          # the projection
+mvn test -pl :postgresql-cqrs -Dtest=ShippingEventKafkaPublisherTest # the wait for the broker, no Docker
 ```
 
 `OrderShippingProcessorIT` starts PostgreSQL and Kafka with Testcontainers, registers an order, publishes a
@@ -363,10 +367,13 @@ docker compose up -d && mvn spring-boot:run -pl :postgresql-cqrs
 
 All commands are run from the `examples/essentials-spring-examples` folder.
 
-### Integration tests
+### Tests
+
+The `*IT` classes are integration tests and need Docker; the `*Test` class is a unit test.
 
 | Test | What it covers |
 |---|---|
+| `shipping/external_systems/order_management/outgoing/ShippingEventKafkaPublisherTest` | the publisher returns only once the broker has accepted the record |
 | `banking/use_cases/open_account/OpenAccountIT` | the `open_account` command slice |
 | `banking/TransferMoneyProcessorIT` | the full transfer saga |
 | `banking/AccountsIT` | the `Account` aggregate and its repository |

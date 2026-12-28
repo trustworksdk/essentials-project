@@ -37,4 +37,4 @@ must commit atomically with its trigger; it puts the reaction on the writer's la
 ## Tests
 - `src/test/java/.../cqrs/task/TaskProcessorIT.java#create_task_and_comment_in_same_unit_of_work`
   waits for `isActive()`, sends `CreateTask`, and asserts the derived `CommentAdded`. No unit tests
-  exist in this module.
+  exist for this slice.

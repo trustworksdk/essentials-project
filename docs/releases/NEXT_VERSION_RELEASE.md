@@ -1156,6 +1156,18 @@ Not published; listed because they are the reference for how to use the framewor
   workflow runs, the repeat is now recorded as ignored instead of being a second signal. *Preparing a release: leave
   the part of this entry about the `workflow` profile, not the rest of it, out of the published notes until the durable
   workflows modules ship (decision P4 in `docs/plans/durable-workflows-implementation-plan.md`).*
+- **The `postgresql-cqrs` example's Kafka publisher waits for the broker.** `ShippingEventKafkaPublisher`
+  ignored the future `KafkaTemplate.send` returns, so the inbox deleted its message while the record was only in the
+  producer's memory, and an outage longer than the producer's delivery timeout, or a stop of the application, could
+  lose it. The handler now returns only once the broker has accepted the record. A failed send goes through the inbox's
+  redelivery policy, for about three and a half minutes of outage, and is then kept as a dead letter; a record that
+  cannot be serialized, is too large or is refused as invalid becomes a dead letter at once. The handler is
+  `UnitOfWorkMode.NONE`, so it holds no database connection while it waits. It waits at most 12 seconds for the result,
+  and `KafkaConfiguration` sets the producer's `max.block.ms` and `delivery.timeout.ms` to 10 seconds, so an attempt
+  ends before the queue's 30-second `message-handling-timeout`. `KafkaConfiguration` also sets `request.timeout.ms` to
+  4 seconds: Kafka's producer refuses to start when `delivery.timeout.ms` is set lower than `linger.ms` plus
+  `request.timeout.ms`, which is 30 seconds by default. If you copied this publisher, add the same wait and all three
+  timeouts.
 - **The trading demo's `run-instance.sh` and `run-faults.sh` start on macOS again.** macOS ships bash 3.2, which treats
   an empty array as unbound under `set -u`: `run-instance.sh` stopped with `COMPOSE_FLAGS[@]: unbound variable` whenever
   neither `simulators` nor `observability` was among its profiles, and `run-faults.sh` would stop the same way with a

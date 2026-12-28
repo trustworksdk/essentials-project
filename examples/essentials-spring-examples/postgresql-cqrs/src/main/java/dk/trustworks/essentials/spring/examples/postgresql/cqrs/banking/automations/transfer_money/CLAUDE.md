@@ -41,4 +41,4 @@ event streams.
   before `EventProcessor` existed. Do not copy it into new code.
 
 ## Tests
-`banking/TransferMoneyProcessorIT` covers the whole lifecycle and injects `TransferMoneyProcessor`, so an unwired processor fails the test. No unit test — this module has none.
+`banking/TransferMoneyProcessorIT` covers the whole lifecycle and injects `TransferMoneyProcessor`, so an unwired processor fails the test. No unit test — this slice has none.

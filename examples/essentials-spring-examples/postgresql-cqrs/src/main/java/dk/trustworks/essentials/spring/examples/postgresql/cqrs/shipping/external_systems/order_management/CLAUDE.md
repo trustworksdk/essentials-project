@@ -15,7 +15,10 @@ decide anything itself.
 `ShippingOrders` aggregate type. `OrderShipped` becomes an `ExternalOrderShipped` on the
 `shipping-events` topic, keyed by order id and stamped with the event's order from the
 `OrderedMessage`. Delivery is at-least-once through the processor's Inbox, which is why
-`ShippingOrder.markOrderAsShipped()` is idempotent (`INV-SO-1`).
+`ShippingOrder.markOrderAsShipped()` is idempotent (`INV-SO-1`). The handler waits for the send result:
+the inbox deletes its message when the handler returns, so an ignored `KafkaTemplate.send` future is a
+lost event. Keep `KafkaConfiguration.DELIVERY_TIMEOUT` < `SEND_RESULT_TIMEOUT`, and `MAX_BLOCK` +
+`SEND_RESULT_TIMEOUT` < `message-handling-timeout` (30 s); `ShippingEventKafkaPublisherTest` checks both.
 **Forbidden:**
   - Never import another slice's internals — only `shipping/events/`, `shipping/types/`, and the
     command type of the slice this one triggers.

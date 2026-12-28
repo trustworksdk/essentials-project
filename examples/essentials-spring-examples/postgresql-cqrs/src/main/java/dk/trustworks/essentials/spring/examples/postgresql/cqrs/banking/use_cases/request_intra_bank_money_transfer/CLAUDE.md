@@ -37,4 +37,4 @@ closed, so existence is monotone; see the class javadoc and the BC `CLAUDE.md`.
 ## Tests
 `banking/TransferMoneyProcessorIT` drives this slice end to end: it sends the command over the
 `CommandBus` and injects `RequestIntraBankMoneyTransferHandler` so an unwired handler fails the test.
-There is no unit test — this module has none.
+This slice has no unit test.

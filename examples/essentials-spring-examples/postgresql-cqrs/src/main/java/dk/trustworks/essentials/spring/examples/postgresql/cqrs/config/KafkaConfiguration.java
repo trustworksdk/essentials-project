@@ -36,6 +36,7 @@ import org.springframework.scheduling.concurrent.ConcurrentTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.Executors;
 
@@ -47,10 +48,27 @@ import java.util.concurrent.Executors;
  * <p>This is application infrastructure and sits outside the bounded contexts. Note the deliberately narrow
  * trusted-packages list -- only the two adapter packages, never a domain type -- and the two traps recorded beside
  * it.
+ *
+ * <p>The producer's timeouts are shorter than Kafka's defaults (a minute to block, two minutes to deliver), because a
+ * message handler waits for the result of each send and the queue delivers its message again after 30 seconds by
+ * default.
  */
 @Configuration
 @EnableKafka
 public class KafkaConfiguration {
+    /**
+     * The longest {@code send} itself waits, for instance for the topic's metadata while no broker answers
+     */
+    public static final  Duration MAX_BLOCK        = Duration.ofSeconds(10);
+    /**
+     * After this the producer gives up on a record the broker has not acknowledged, and fails its send
+     */
+    public static final  Duration DELIVERY_TIMEOUT = Duration.ofSeconds(10);
+    /**
+     * One request to the broker; below {@link #DELIVERY_TIMEOUT}, so an unanswered one is tried again within it
+     */
+    private static final Duration REQUEST_TIMEOUT  = Duration.ofSeconds(4);
+
     @Value("${spring.kafka.bootstrap-servers}")
     private String bootstrapServers;
 
@@ -66,7 +84,10 @@ public class KafkaConfiguration {
     public ProducerFactory<String, Object> producerFactory() {
         Map<String, Object> config = Map.of(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers,
                                             ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
-                                            ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, JacksonJsonSerializer.class);
+                                            ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, JacksonJsonSerializer.class,
+                                            ProducerConfig.MAX_BLOCK_MS_CONFIG, (int) MAX_BLOCK.toMillis(),
+                                            ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, (int) DELIVERY_TIMEOUT.toMillis(),
+                                            ProducerConfig.REQUEST_TIMEOUT_MS_CONFIG, (int) REQUEST_TIMEOUT.toMillis());
         return new DefaultKafkaProducerFactory<>(config,
                                                  new StringSerializer(),
                                                  new JacksonJsonSerializer<>(jsonMapper));
