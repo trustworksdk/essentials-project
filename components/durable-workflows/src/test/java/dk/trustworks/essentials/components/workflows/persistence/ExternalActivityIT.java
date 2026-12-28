@@ -158,6 +158,52 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         assertThat(deadLetters(NAME)).isZero();
     }
 
+    /**
+     * A claim that waits for the instance's head row, here longer than its whole lease, counts the lease and the deadline
+     * from after the wait: the step's only attempt is not timed out while it runs.
+     */
+    @Test
+    void a_claims_lease_and_deadline_are_counted_from_after_the_wait_for_the_head_row() {
+        var before = Instant.parse("2026-12-28T09:00:00Z");
+        var after = before.plus(Duration.ofMinutes(5));
+        var clock = new ExternalActivityEngineTest.MutableClock(before);
+        startWorkflows(ExternalFlow.registry(), b -> b.setClock(clock));
+        // no consumer runs while the instance is started, so its RunActivity stays queued until the head row is held
+        workflows.stop();
+        var release = new CountDownLatch(1);
+        var id = start(new Input(newKey("lock-wait"), false, 60_000, 600_000, 1), (request, ctx) -> {
+            awaitLatch(release);
+            return "attempt " + ctx.attempt();
+        });
+        jdbi.useTransaction(holder -> {
+            holder.createQuery("SELECT generation FROM wf_instance_heads WHERE type_name = :type AND workflow_id = :id FOR UPDATE")
+                  .bind("type", NAME.toString())
+                  .bind("id", id.toString())
+                  .mapTo(Integer.class)
+                  .one();
+            workflows.start();
+            await().atMost(WAIT).until(() -> holder.createQuery("SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))")
+                                                   .mapTo(Integer.class)
+                                                   .one() > 0);
+            clock.now = after;
+        });
+
+        awaitHistory(id, has(ActivityStarted.class, 1));
+        var started = history(NAME, id).stream().filter(ActivityStarted.class::isInstance).map(ActivityStarted.class::cast).findFirst().orElseThrow();
+        assertThat(started.at()).isEqualTo(after);
+        assertThat(started.leaseUntil()).isEqualTo(after.plusSeconds(60));
+        assertThat(leaseRow(id).orElseThrow().leaseUntil()).isEqualTo(after.plusSeconds(60));
+        assertThat(queuedMessages()).singleElement().satisfies(m -> {
+            assertThat(m.getPayload()).isEqualTo(new ActivityDeadline(id, 0, STEP, 1));
+            assertThat(m.getNextDeliveryTimestamp()).as("the deadline is not due at once").isAfter(OffsetDateTime.now().plusSeconds(20));
+        });
+
+        release.countDown();
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        assertThat(HistoryView.of(history(NAME, id)).result()).contains("attempt 1");
+        assertThat(attemptFailures(id)).isEmpty();
+    }
+
     @Test
     void no_pooled_connection_or_unit_of_work_is_held_while_an_activity_runs() throws Exception {
         startWorkflows(ExternalFlow.registry());

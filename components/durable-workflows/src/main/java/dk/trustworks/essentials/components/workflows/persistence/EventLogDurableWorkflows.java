@@ -1472,7 +1472,6 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             unitOfWork.savepoint(TRANSITION_SAVEPOINT);
             try {
                 var tx = new Tx();
-                tx.at = clock.instant();
                 tx.inserted = insertHead && handle.createUpdate("INSERT INTO " + DurableWorkflowsSchemaContributor.INSTANCE_HEADS_TABLE +
                                                                         " (type_name, workflow_id, generation) VALUES (:type, :id, 0) ON CONFLICT DO NOTHING")
                                                   .bind("type", type.toString())
@@ -1481,6 +1480,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
                 // One statement locks the head row and reads its generation's snapshot (phase 11, Q2.1)
                 var head = snapshotEvery > 0 ? WorkflowSnapshots.lockHeadWithSnapshot(handle, type, id)
                                              : readGeneration(type, id, true).map(g -> new WorkflowSnapshots.LockedHead(g, Optional.empty()));
+                // Not before the lock: a claim counts its lease and deadline from this time, and a wait for the head row must
+                // not use them up
+                tx.at = clock.instant();
                 tx.generation = head.map(WorkflowSnapshots.LockedHead::generation).orElse(-1);
                 tx.loop = loop.generation(Math.max(tx.generation, 0));
                 tx.store = historyStore.generation(Math.max(tx.generation, 0));
