@@ -48,6 +48,8 @@ open class WebshopDemoApplication {
         EssentialsSecurityProvider.AllAccessSecurityProvider()
 }
 
+// SpringApplication.run takes varargs, so the spread is needed; it copies the arguments once, at startup
+@Suppress("SpreadOperator")
 fun main(args: Array<String>) {
     SpringApplication.run(WebshopDemoApplication::class.java, *args)
 }
