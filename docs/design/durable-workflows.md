@@ -230,8 +230,10 @@ arrives. Each call is short (microseconds) and ends in one of two ways:
 
 - **It reaches a step that has no result yet.** The `ctx` call records "schedule this" and ends the call by throwing an
   engine-owned suspension. The engine catches it, persists the scheduled work, and the call is over. No thread waits.
-- **Every step it reaches already has a result.** Then `run` returns normally, and its return value becomes the
-  workflow's `Complete` effect. This is the only way `run` ever "completes", and it happens on the last transition.
+- **Every step it waits for already has a result.** Then `run` returns normally, and its return value becomes the
+  workflow's `Complete` effect. This is the only way `run` ever "completes", and it happens on the last transition. When
+  a parallel step the run did not wait for is still open, `Complete` waits for it (G157): `run` then returns the same
+  value on each transition until the last such step has completed or failed.
 
 So the code reads like a blocking program, but executes as a series of short replays, each one getting one step
 further because the history holds one more result. `StepWorkflow` is a `WorkflowDefinition` whose `decide` is "replay
@@ -342,7 +344,8 @@ needs them less.
 **Parallel steps.** `ctx.async(id, request)` schedules without suspending and returns a handle.
 `ctx.all(handles...)` and `ctx.any(handles...)` suspend until the handles complete. Every step scheduled before the
 first suspension goes out in one transition. Both `ctx.async` and `ctx.forEachChunk` take an optional compensation as
-their last argument.
+their last argument. A run that returns completes only once every parallel step it scheduled has completed or failed,
+awaited or not; `ctx.continueAsNew` does not wait for them (G157).
 
 **Suspension mechanics.** Suspension is signalled by an engine-owned `Throwable` that extends `Error`, so ordinary
 `catch (Exception e)` blocks in `run` do not swallow it. A `catch (Throwable t)` would, so the DSL's runner detects a
@@ -1262,6 +1265,14 @@ From the code review of the step DSL (F-098).
 | # | Question | Settled |
 |---|---|---|
 | G156 | A signal delivered twice, for example by an Inbox | An optional signal id: `signal(type, id, signal, signalId)`, with an overload taking the definition class, and `ShadowRun.signal(after, signal, signalId)`. It is stored on the `SignalReceived` record and is not part of `Fact.SignalReceived`, so definitions do not see it. A repeated id is recorded as `FactIgnored` (reason: the id was already received), whatever its payload, and `signal` returns normally, also when the instance has stopped since. It still fails when the instance's version is not registered in the deployment, or its history is full. Only an id on a `SignalReceived` counts as received, so a signal that was refused can be sent again. The known ids are those the current generation received plus those it was started with (`WorkflowStarted.previousSignalIds`): `continueAsNew` writes the ids the closing generation itself received into the next `WorkflowStarted`, which keeps the list from growing with every generation; after two continues an id counts as new again. A generation that starts and ends within one continue, on a carried signal (G99), does not count: the ids it was started with are handed on with its own. A carried signal keeps its id: it is delivered although `previousSignalIds` names it, and a redelivery is ignored, also when the new generation stopped before the carried signal's turn. `unconsumedSignals` returns payloads, so the engine finds the id among the signals the closed generation received, taking the newest of several equal ones; that reads the closed generation's history once more, only when it received a signal with an id and left a signal unconsumed. A payload the definition changed is delivered without an id, and the original id stays known. A signal without an id is a signal of its own every time, so a redelivery can satisfy a later wait for the same type; the payload then has to say what it answers. The admin API's signal takes no id: each request is one operator action. **Size:** an id is at most 256 characters (`FactDetails.MAX_SIGNAL_ID_LENGTH`); `DurableWorkflows.signal` and `ShadowRun.signal` refuse a longer one with an `IllegalArgumentException` and record nothing. A longer key, such as a URL, is passed as a hash. Only what a sender gives is checked: a longer id already in a history is still replayed, carried over and handed on. `maxPayloadBytes` does not measure ids, so the most `previousSignalIds` can hold, of ids that passed this check, is 256 characters times `maxHistoryEvents`, about 2.5 million characters at the default 10,000, when nearly every entry of the closing generation is a signal with an id of the maximum length. A snapshot holds that list and the ids its own generation received, so up to twice as much. This is accepted: dropping ids would let a redelivery through as a new signal |
+
+## Settled for a return with open parallel steps (2026-12-28)
+
+From the code review of the step DSL (F-423).
+
+| # | Question | Settled |
+|---|---|---|
+| G157 | A step workflow's `run` returns while a parallel step is still open | `Complete` waits, as `Fail` does (G53): it follows only once every parallel step the run scheduled (`async`, the chunks still running after a caught `forEachChunk` failure, the losers of an `any`) has completed or failed (maintainer, 2026-12-28). Before, the workflow completed at once and the step's result was ignored. The result is the value `run` returned; results that arrive during the wait do not change it, a step that fails then does not fail the workflow, and nothing is compensated. Until then the instance is not stopped: it reports `RUNNING`, and a cancel is taken as at any other point (G46), so it compensates and the workflow fails instead of completing. A parallel step that never closes holds the `Complete` back until an operator terminates the instance: a cancel waits for that step too. Pending timers are not waited for. `ctx.continueAsNew` does not wait: open steps are abandoned (G99). A plain Decider's `Complete` still ends the instance at once |
 
 ## Later
 

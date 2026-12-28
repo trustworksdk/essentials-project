@@ -30,7 +30,9 @@ import java.util.*;
  * <ul>
  *     <li>a step with no result yet: the effects collected up to that step (the engine drops those already in the
  *     history)</li>
- *     <li>{@code run} returns: {@code Complete} with the returned value</li>
+ *     <li>{@code run} returns: {@code Complete} with the returned value, once every parallel step ({@code async},
+ *     {@code forEachChunk}) the run scheduled has completed or failed (G157). A step that fails during that wait does not
+ *     fail the workflow. An open step that never closes holds the {@code Complete} back</li>
  *     <li>{@code throw ctx.failAndCompensate(reason)}, or a {@link StepFailedException} that {@code run} does not
  *     catch (G10): the registered compensations as {@code <step>#compensate} steps, one at a time in reverse
  *     completion order (G53: the next is scheduled once the one before it has completed or failed), then {@code Fail}
@@ -45,7 +47,7 @@ import java.util.*;
  *     compensating a failure, or waiting for its open steps, changes nothing but the reason: "&lt;failure reason&gt; (cancel requested:
  *     &lt;reason&gt;)"</li>
  *     <li>{@code throw ctx.continueAsNew(input)}: {@code ContinueAsNew}: this generation ends and the next starts {@code run} again with {@code input} (phase 8)
- *     and the signals no wait of this generation took</li>
+ *     and the signals no wait of this generation took. Unlike a return, it does not wait for open parallel steps</li>
  *     <li>any other exception: the transition fails and nothing is recorded</li>
  *     <li>the run swallowed the engine's {@link StepSuspension}: the transition fails with
  *     {@link SuspensionSwallowedException}</li>

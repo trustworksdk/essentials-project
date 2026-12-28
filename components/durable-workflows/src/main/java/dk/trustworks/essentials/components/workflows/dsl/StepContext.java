@@ -58,6 +58,10 @@ public interface StepContext {
      * Schedules a step without suspending, with {@link ActivityOptions#defaults()}. The step has no compensation: work it
      * completed is not undone by a failure or a cancel, which only wait for it to complete or fail. Use
      * {@link #async(String, Object, Class, Function)} for a step that must be undone.
+     * <p>
+     * A run that returns while the step is open completes the workflow only once the step has completed or failed,
+     * awaited or not. A failure of the step during that wait does not fail the workflow: await the step with
+     * {@link #all} or {@link #any} and read its result when it should. {@link #continueAsNew(Object)} does not wait for it.
      */
     <R> StepHandle<R> async(String id, Object request, Class<R> resultType);
 
@@ -66,8 +70,9 @@ public interface StepContext {
      * <p>
      * The compensation is registered as soon as the step's result is in the history, whether or not the run awaited it,
      * so a step that is still running when the workflow fails or is cancelled is compensated too once it completes. A
-     * run that returns, or continues as new, while the step is open ends the workflow, or this generation, without
-     * waiting for the step, and nothing is compensated.
+     * return waits for the step but compensates nothing, unless the workflow is cancelled during that wait. A run that
+     * continues as new while the step is open ends this generation without waiting for the step, and nothing is
+     * compensated.
      *
      * @param compensation computes the request from the step's result. It runs inside this call on every re-run that has
      *                     the result, also before the run awaits it, so it must depend only on the result and on values
@@ -85,7 +90,8 @@ public interface StepContext {
     /**
      * Suspends until at least one handle is done. When some are already done at the run's position, returns the first
      * of those in argument order; otherwise the one whose result arrived first in the history. Its
-     * {@link StepHandle#result()} throws {@link StepFailedException} when the step failed.
+     * {@link StepHandle#result()} throws {@link StepFailedException} when the step failed. The other steps keep running,
+     * and a run that returns completes only once they have completed or failed too.
      */
     StepHandle<?> any(StepHandle<?>... handles);
 
@@ -124,7 +130,8 @@ public interface StepContext {
      *
      * @param requestForChunk the request for chunk {@code n}, numbered from 0
      * @throws StepFailedException for the first chunk that failed, in history order; chunks already scheduled may still
-     *                             be running then
+     *                             be running then. A run that catches it and returns completes only once they have
+     *                             completed or failed; no further chunk is scheduled
      */
     <R> List<R> forEachChunk(String id, long totalItems, int chunkSize, int maxParallel,
                              LongFunction<Object> requestForChunk, Class<R> resultType);
@@ -172,7 +179,8 @@ public interface StepContext {
      * {@code throw ctx.continueAsNew(input)}. The signals no {@code awaitSignal} of this generation took are carried over
      * in the order they arrived, so the waits of the next generation find them; its history shows them as received at the
      * time of the continue. A signal of a type no wait asks for is carried over by every continue. Open steps and pending
-     * timers are abandoned.
+     * timers are abandoned: unlike a return, this does not wait for open parallel steps. Await them first when the next
+     * generation must not start beside them.
      */
     WorkflowFailedException continueAsNew(Object input);
 }

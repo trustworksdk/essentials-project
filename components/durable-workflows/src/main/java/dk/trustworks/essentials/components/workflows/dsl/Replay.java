@@ -68,12 +68,19 @@ final class Replay implements StepContext {
         return List.copyOf(effects);
     }
 
+    /**
+     * After {@code run} returned: keeps the effects the run collected, so every parallel step it scheduled that has no
+     * result yet stays asked for, and adds {@code Complete} once none of those steps is still open. A re-run returns the
+     * same {@code result}: the results that arrive during the wait lie after the horizon the run returned at.
+     */
     List<Effect> complete(Object result) {
         if (terminalRequested) {
             throw new IllegalStateException("run returned normally after calling failAndCompensate or continueAsNew without throwing " +
                                             "the exception it returned; use 'throw ctx.failAndCompensate(...)'");
         }
-        effects.add(new Effect.Complete(result));
+        if (scheduledSteps(effects).isEmpty()) {
+            effects.add(new Effect.Complete(result));
+        }
         return effects();
     }
 

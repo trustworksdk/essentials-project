@@ -199,4 +199,68 @@ class StepWorkflowParallelCompensationTest {
         assertThat(completed("apply#chunk-0000#compensate")).containsExactly(undo("apply#chunk-0001", "undo ok:apply#chunk-0001"));
         assertThat(completed("apply#chunk-0001#compensate")).containsExactly(new Effect.Fail("stop"));
     }
+
+    // ------------------------------------------------------------------------------------------------ return
+
+    @Test
+    void a_run_that_returns_completes_once_its_open_async_steps_have_completed_or_failed() {
+        assertThat(start((in, ctx) -> {
+            ctx.async("reserve", new Req("r"), String.class, r -> new Undo("release " + r));
+            ctx.async("notify", new Req("n"), String.class);
+            return "done";
+        })).containsExactly(schedule("reserve", new Req("r")), schedule("notify", new Req("n")));   // no Complete yet
+
+        assertThat(completed("reserve")).isEmpty();
+        assertThat(failed("notify")).containsExactly(new Effect.Complete("done"));                  // nobody awaited it: no failure, no undo
+    }
+
+    @Test
+    void a_run_that_returns_waits_for_the_losers_of_an_any() {
+        start((in, ctx) -> {
+            var slow = ctx.async("slow", new Req("s"), String.class);
+            var fast = ctx.async("fast", new Req("f"), String.class);
+            return ctx.any(slow, fast).result();
+        });
+
+        assertThat(completed("fast")).isEmpty();
+        assertThat(completed("slow")).containsExactly(new Effect.Complete("ok:fast"));              // the winner does not change
+    }
+
+    @Test
+    void a_run_that_returns_after_a_caught_chunk_failure_waits_for_the_chunks_still_running_and_schedules_no_further_one() {
+        start((in, ctx) -> {
+            try {
+                return ctx.forEachChunk("apply", 5, 1, 3, chunk -> new Req("c" + chunk), String.class);
+            } catch (StepFailedException e) {
+                return "failed " + e.step();
+            }
+        });
+
+        assertThat(failed("apply#chunk-0001")).isEmpty();
+        assertThat(completed("apply#chunk-0000")).isEmpty();
+        assertThat(completed("apply#chunk-0002")).containsExactly(new Effect.Complete("failed apply#chunk-0001"));
+    }
+
+    @Test
+    void a_cancel_while_a_returned_run_waits_for_its_open_step_compensates_and_fails() {
+        start((in, ctx) -> {
+            ctx.async("reserve", new Req("r"), String.class, r -> new Undo("release " + r));
+            return "done";
+        });
+
+        assertThat(fact(new Fact.CancelRequested("customer"))).isEmpty();
+        assertThat(completed("reserve")).containsExactly(undo("reserve", "release ok:reserve"));
+        assertThat(completed("reserve#compensate")).containsExactly(new Effect.Fail("cancelled: customer"));
+    }
+
+    @Test
+    void a_continue_as_new_does_not_wait_for_an_open_step() {
+        assertThat(start((in, ctx) -> {
+            ctx.async("notify", new Req("n"), String.class);
+            ctx.awaitSignal("go", String.class);
+            throw ctx.continueAsNew("next");
+        })).containsExactly(schedule("notify", new Req("n")));
+
+        assertThat(fact(new Fact.SignalReceived("go"))).containsExactly(new Effect.ContinueAsNew("next"));
+    }
 }
