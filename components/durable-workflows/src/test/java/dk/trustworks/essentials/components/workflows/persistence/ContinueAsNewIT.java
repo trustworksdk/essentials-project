@@ -201,6 +201,31 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
     }
 
     @Test
+    void a_second_signal_sent_while_a_generation_waits_for_one_is_carried_over_to_the_next_generation() {
+        startWorkflows(registry());
+        var id = WorkflowId.of("poll-buffered-signal");
+        workflows.start(PollFlow.class, id, new Round(0, 1, true));
+        awaitStatus(NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL);
+
+        // one unit of work: both signals are in generation 0 before its poll can run
+        unitOfWorkFactory.usingUnitOfWork(uow -> {
+            workflows.signal(PollFlow.class, id, new Go("first"));
+            workflows.signal(PollFlow.class, id, new Go("second"));
+        });
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+
+        assertThat(workflows.status(NAME, id).orElseThrow().generation()).isEqualTo(1);
+        assertThat(headGeneration(id)).isEqualTo(1);
+        assertThat(history(id, 0)).filteredOn(HistoryEvent.SignalReceived.class::isInstance).hasSize(2);
+        var continuedAt = history(id, 0).getLast().at();
+        assertThat(history(id, 1)).startsWith(new HistoryEvent.WorkflowStarted(WorkflowType.of(NAME.toString(), 1), new Round(1, 1, true), continuedAt, null),
+                                              new HistoryEvent.SignalReceived(new Go("second"), continuedAt));
+        assertThat(history(id, 1).getLast()).isInstanceOf(HistoryEvent.WorkflowCompleted.class);
+        await().atMost(Duration.ofSeconds(10)).until(() -> queued(NAME) == 0);
+        assertThat(deadLetters(NAME)).isZero();
+    }
+
+    @Test
     void a_continue_killed_before_its_commit_leaves_nothing_and_succeeds_on_redelivery() {
         var engine = startWorkflows(registry());
         var id = WorkflowId.of("poll-crash");

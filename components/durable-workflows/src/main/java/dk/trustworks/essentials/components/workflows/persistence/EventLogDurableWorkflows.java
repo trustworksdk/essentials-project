@@ -1368,7 +1368,9 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * Phase 8 (decisions G3, G9, G98-G100): the transition appended {@code WorkflowContinuedAsNew} to generation n; in
      * the same savepoint, the old generation's snapshot rows and leases are deleted, the head row moves to n+1, and
      * generation n+1 starts (stream {@code <id>~<n+1>}, {@code WorkflowStarted} with the new input, the same version
-     * and business key) with its first {@code decide}, whose effects are enqueued for n+1. The old generation's open
+     * and business key) with its first {@code decide}, whose effects are enqueued for n+1. The signals generation n left
+     * unconsumed are delivered to n+1 there too, one transition each; when one of them makes n+1 continue as new as well,
+     * the head row moves on to the newest generation, and only that one's effects are enqueued. The old generation's open
      * steps and pending timers are abandoned: their queue messages carry generation n and are acknowledged and ignored
      * on delivery.
      */
@@ -1376,15 +1378,16 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var handle = unitOfWorkFactory.getRequiredUnitOfWork().handle();
         var closedView = tx.result.view();
         var definition = definitionOf(type, id, closedView);
+        var continuation = tx.loop.continueAsNew(definition, id, tx.result, closedView.businessKey().orElse(null));
         var next = new Tx();
         next.at = tx.at;
-        next.generation = tx.generation + 1;
+        next.generation = continuation.generation();
         next.loop = loop.generation(next.generation);
         next.store = historyStore.generation(next.generation);
         next.entries = List.of();
         next.history = List.of();
         next.view = HistoryView.of(List.of());
-        next.appended(tx.loop.continueAsNew(definition, id, tx.result, closedView.businessKey().orElse(null)));
+        next.appended(continuation.lastGeneration());
         seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
         WorkflowSnapshots.deleteBefore(handle, type, id, next.generation);
         dropLeases(type, id, tx);

@@ -41,8 +41,10 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `EventLogHistoryStore.streamId(id, n)`). In `EventLogDurableWorkflows.transition` every body must use `tx.loop` /
   `tx.store` (bound to the head row's generation), never the generation 0 `loop` / `historyStore`. A transition whose
   last appended entry is `WorkflowContinuedAsNew` goes through `continueAsNew(type, id, tx)` instead of the normal
-  tail (snapshot, leases, enqueue). `TransitionLoop.continueAsNew` starts the next generation and refuses a first
-  decide that continues again. Tests `ContinueAsNewIT`. Fixes after 8B: an async result is delivered with the
+  tail (snapshot, leases, enqueue). `TransitionLoop.continueAsNew` starts the next generation, refuses a first
+  decide that continues again, and delivers the signals the closed generation left unconsumed
+  (`WorkflowDefinition.unconsumedSignals`, G99); it returns a `Continuation`, which spans several generations when a
+  carried signal continues as new again. Tests `ContinueAsNewIT`, `StepWorkflowTest`, `TransitionLoopTest`. Fixes after 8B: an async result is delivered with the
   attempt's `activity.ActivityToken` (`ctx.token()`; type, id, generation, step, attempt; URL-safe `toString()` /
   `parse`), so a late answer of a closed generation is recorded as `FactIgnored` in that generation's stream, never
   taken by the next one, which reuses step ids and attempts (G105, `ActivityAttempts.staleGeneration`); `start` also

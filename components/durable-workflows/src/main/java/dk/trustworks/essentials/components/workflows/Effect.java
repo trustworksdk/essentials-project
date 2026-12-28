@@ -34,6 +34,8 @@ public sealed interface Effect {
 
     /**
      * Completes this generation of the instance and starts a fresh one with the same id and the given input.
+     * The signals {@link WorkflowDefinition#unconsumedSignals} returns are delivered to the fresh one after its start;
+     * open steps and pending timers are abandoned.
      */
     record ContinueAsNew(Object input) implements Effect {}
 }

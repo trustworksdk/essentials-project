@@ -363,7 +363,8 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
 - **8B, done:** `continueAsNew` with the generation scheme from phase 0 (G3). `Effect.ContinueAsNew` and
   `ctx.continueAsNew` append `WorkflowContinuedAsNew` to generation n and, in the same transaction, start generation
   n+1 (stream `<workflowId>~<n+1>`, same version and business key), move the head row, delete the old generation's
-  snapshot and lease rows, and enqueue the new generation's first effects. Old-generation messages are acknowledged
+  snapshot and lease rows, deliver the signals generation n left unconsumed to the new generation, and enqueue its
+  first effects. Old-generation messages are acknowledged
   and ignored; everything addressed by id reaches the head's generation; the view keeps one row per id. Shadow runs
   follow continues. Tests: `TransitionLoopTest`, `StepWorkflowTest`, `ContinueAsNewIT`. Settled as G98-G104.
 - **8C, done:** `shadow(type, id)` from a live instance, plus `shadow(type, id, version)`, `shadow(definitionClass, id)`

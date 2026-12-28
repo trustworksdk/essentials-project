@@ -57,7 +57,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * <p>
  * Generations (phase 8, decision G3): a loop reads and writes one stream generation of an instance, 0 unless
  * {@link #generation(int)} chose another. A transition that appends {@link WorkflowContinuedAsNew} closes its
- * generation; {@link #continueAsNew} then starts the next one with the new input in the caller's unit of work.
+ * generation; {@link #continueAsNew} then starts the next one with the new input in the caller's unit of work
+ * and delivers the signals the closed one left unconsumed.
  */
 public final class TransitionLoop {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TransitionLoop.class);
@@ -128,27 +129,60 @@ public final class TransitionLoop {
      * key of the closed generation. The new generation's first {@code decide} runs here; when it asks for
      * {@code ContinueAsNew} again the generation is refused, because the instance would continue forever without
      * doing anything.
+     * <p>
+     * Then every signal the closed generation left unconsumed ({@link WorkflowDefinition#unconsumedSignals}) is
+     * delivered to the new generation, oldest first: one {@link Fact.SignalReceived} transition each, at the time of the
+     * continue. When one of them makes that generation continue as new too, the generation after it is started the same
+     * way with the signals still unconsumed. When the new generation stops otherwise, in its first {@code decide} or on a
+     * carried signal, the signals not yet delivered are recorded there as {@link FactIgnored}.
      *
      * @param closed      the transition of this loop's generation that appended {@link WorkflowContinuedAsNew}
      * @param businessKey the closed generation's business key, or {@code null}
-     * @return the first transition of the next generation
-     * @throws IllegalArgumentException when {@code closed} did not continue as new
-     * @throws IllegalStateException    when the next generation already has a history, or its first decide continues
-     *                                  as new again
+     * @return the transitions that started the next generation and delivered the carried signals
+     * @throws IllegalArgumentException       when {@code closed} did not continue as new
+     * @throws IllegalStateException          when the next generation already has a history, its first decide continues
+     *                                        as new again, or it continues as new on a carried signal without consuming
+     *                                        any
+     * @throws WorkflowLimitExceededException when the next generation breaks a limit, the carried signals included
      */
-    public <STATE> TransitionResult<STATE> continueAsNew(WorkflowDefinition<?, STATE> definition, WorkflowId id, TransitionResult<?> closed, String businessKey) {
+    public <STATE> Continuation<STATE> continueAsNew(WorkflowDefinition<?, STATE> definition, WorkflowId id, TransitionResult<?> closed, String businessKey) {
         requireNonNull(definition, "No definition provided");
         requireNonNull(id, "No id provided");
         var continued = continuedAsNew(requireNonNull(closed, "No closed transition provided"))
                 .orElseThrow(() -> new IllegalArgumentException("The transition of " + definition.type() + "/" + id + " did not continue as new"));
-        var next = generation(continued.nextGeneration());
         var type = definition.type().name();
-        var started = next.transition(definition, id, new Fact.Started(continued.input()), continued.at(), next.store.load(type, id), businessKey);
-        if (continuedAsNew(started).isPresent()) {
-            throw new IllegalStateException("Workflow " + definition.type() + "/" + id + " asked for ContinueAsNew again in the first decide of generation " +
-                                            continued.nextGeneration() + "; a generation must do something before it continues as new");
+        var transitions = new ArrayList<TransitionResult<STATE>>();
+        @SuppressWarnings("unchecked")
+        var signals = List.copyOf(definition.unconsumedSignals((STATE) closed.state()));
+        while (true) {
+            var next = generation(continued.nextGeneration());
+            var history = new ArrayList<>(next.store.load(type, id));
+            var last = next.transition(definition, id, new Fact.Started(continued.input()), continued.at(), history, businessKey);
+            if (continuedAsNew(last).isPresent()) {
+                throw new IllegalStateException("Workflow " + definition.type() + "/" + id + " asked for ContinueAsNew again in the first decide of generation " +
+                                                continued.nextGeneration() + "; a generation must do something before it continues as new");
+            }
+            transitions.add(last);
+            int delivered = 0;
+            while (delivered < signals.size() && continuedAsNew(last).isEmpty()) {
+                history.addAll(last.appended());
+                last = next.transition(definition, id, new Fact.SignalReceived(signals.get(delivered)), continued.at(), history);
+                transitions.add(last);
+                delivered++;
+            }
+            var again = continuedAsNew(last);
+            if (again.isEmpty()) {
+                return new Continuation<>(next.generation, transitions);
+            }
+            var remaining = new ArrayList<>(definition.unconsumedSignals(last.state()));
+            remaining.addAll(signals.subList(delivered, signals.size()));
+            if (remaining.size() >= signals.size()) {
+                throw new IllegalStateException("Workflow " + definition.type() + "/" + id + " asked for ContinueAsNew again in generation " + next.generation +
+                                                " on a signal carried over to it, without consuming one; it would continue as new forever");
+            }
+            signals = List.copyOf(remaining);
+            continued = again.get();
         }
-        return started;
     }
 
     /**

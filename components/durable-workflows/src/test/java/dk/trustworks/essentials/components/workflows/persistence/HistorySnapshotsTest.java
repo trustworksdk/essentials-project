@@ -237,7 +237,7 @@ class HistorySnapshotsTest {
         assertThat(TransitionLoop.continuedAsNew(closed)).hasValueSatisfying(c -> assertThat(c.nextGeneration()).isEqualTo(1));
         assertThat(store.load(name, ID)).hasSize(8).last().isInstanceOf(WorkflowContinuedAsNew.class);
 
-        var next = loop.continueAsNew(flow, ID, closed, null);
+        var next = loop.continueAsNew(flow, ID, closed, null).lastGeneration();
         assertThat(next.appended()).first().isInstanceOf(WorkflowStarted.class);
         assertThat(store.generation(1).load(name, ID)).hasSize(2);
         assertThat(store.load(name, ID)).as("generation 0 is closed and unchanged").hasSize(8);

@@ -83,6 +83,13 @@ final class Replay implements StepContext {
     }
 
     /**
+     * @return the signals in the journal that no {@code awaitSignal} of the run took, oldest first
+     */
+    List<Object> unconsumedSignals() {
+        return journal.signals().stream().filter(signal -> !consumed.contains(signal.seq())).map(StepJournal.Signal::payload).toList();
+    }
+
+    /**
      * After a failure: keeps the effects the run collected, so every step it scheduled that has no result yet stays
      * asked for, then the registered compensations in reverse completion order, each as {@code <step>#compensate}, one
      * at a time (G53); {@code Fail} once every compensation has closed and none of those steps is still open.

@@ -352,15 +352,16 @@ final class DefaultShadowRun implements ShadowRun {
             }
             TransitionResult<?> result = apply(fact, null);
             if (TransitionLoop.continuedAsNew(result).isPresent()) {
-                // phase 8: the next generation starts at once; the closed generation's open steps are abandoned
+                // phase 8: the next generation starts at once, with the signals the closed one left unconsumed; the
+                // closed generation's open steps are abandoned
                 var businessKey = view.businessKey().orElse(null);
-                var started = loop.continueAsNew(definition, id, result, businessKey);
-                loop = loop.generation(loop.generation() + 1);
+                var continuation = loop.continueAsNew(definition, id, result, businessKey);
+                loop = loop.generation(continuation.generation());
                 snapshot = null;
                 toRun.clear();
-                view = started.view();
-                trace.add(new TraceEntry(now, started.fact(), started.recorded()));
-                result = started;
+                continuation.transitions().forEach(t -> trace.add(new TraceEntry(now, t.fact(), t.recorded())));
+                result = continuation.lastGeneration();
+                view = result.view();
             }
             result.appended().stream()
                   .filter(ActivityScheduled.class::isInstance)

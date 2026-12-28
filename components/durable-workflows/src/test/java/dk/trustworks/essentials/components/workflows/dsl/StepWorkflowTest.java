@@ -239,6 +239,50 @@ class StepWorkflowTest {
         assertThat(result.trace()).hasSize(8);
     }
 
+    /** Takes one ping per generation, the first generation after an hour, until three were taken; returns them in order */
+    static Object onePingPerGeneration(String in, StepContext ctx) {
+        if ("in".equals(in)) {
+            ctx.sleep("nap", Duration.ofHours(1));
+        }
+        var taken = in + "," + ctx.awaitSignal("ping", Ping.class).value();
+        if (taken.split(",").length <= 3) {
+            throw ctx.continueAsNew(taken);
+        }
+        return taken;
+    }
+
+    @Test
+    void signals_no_wait_took_before_a_continue_as_new_are_carried_over_in_order() {
+        var result = shadow(StepWorkflowTest::onePingPerGeneration)
+                .signal(Duration.ofMinutes(1), new Ping("a"))
+                .signal(Duration.ofMinutes(2), new Ping("b"))
+                .signal(Duration.ofMinutes(3), new Ping("c"))
+                .run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed("in,a,b,c"));
+        // generation 0: started, a, b, c, the nap's timer; generation 1: started, b, c left over; generation 2: started, c
+        assertThat(result.trace().stream().skip(5).map(TraceEntry::fact))
+                .containsExactly(new Fact.Started("in,a"), new Fact.SignalReceived(new Ping("b")),
+                                 new Fact.Started("in,a,b"), new Fact.SignalReceived(new Ping("c")));
+    }
+
+    @Test
+    void a_signal_of_another_type_is_carried_over_until_a_wait_for_its_type_takes_it() {
+        var result = shadow((in, ctx) -> {
+            if ("in".equals(in)) {
+                ctx.sleep("nap", Duration.ofHours(1));
+                throw ctx.continueAsNew("round 1");
+            }
+            if ("round 1".equals(in)) {
+                ctx.awaitSignal("ping", Ping.class);
+                throw ctx.continueAsNew("round 2");
+            }
+            return ctx.awaitSignal("req", Req.class);
+        }).signal(Duration.ofMinutes(1), new Req("early")).signal(Duration.ofHours(2), new Ping("p")).run();
+
+        assertThat(result.outcome()).isEqualTo(new ShadowOutcome.Completed(new Req("early")));
+    }
+
     @Test
     void continue_as_new_without_throwing_its_exception_fails_the_transition() {
         assertThatThrownBy(() -> shadow((in, ctx) -> {

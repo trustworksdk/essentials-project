@@ -93,6 +93,7 @@ public interface StepContext {
      * Waits for a signal of the given type, at most {@code timeout}. The step id names the wait and its timer. The wait
      * takes the oldest signal of the type that no earlier wait in the run took, including one that arrived before the
      * wait was reached; a signal that arrives after the timer fired is left for a later wait.
+     * A signal no wait took before {@link #continueAsNew(Object)} is left for the waits of the next generation.
      *
      * @return empty when the timer fired first
      */
@@ -159,7 +160,10 @@ public interface StepContext {
 
     /**
      * Completes this generation and starts a fresh one with the given input. Use as
-     * {@code throw ctx.continueAsNew(input)}.
+     * {@code throw ctx.continueAsNew(input)}. The signals no {@code awaitSignal} of this generation took are carried over
+     * in the order they arrived, so the waits of the next generation find them; its history shows them as received at the
+     * time of the continue. A signal of a type no wait asks for is carried over by every continue. Open steps and pending
+     * timers are abandoned.
      */
     WorkflowFailedException continueAsNew(Object input);
 }

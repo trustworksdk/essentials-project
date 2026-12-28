@@ -74,6 +74,21 @@ public interface WorkflowDefinition<INPUT, STATE> {
     }
 
     /**
+     * The signals in {@code state} that the definition has received but not acted on yet, oldest first. When a generation
+     * ends with {@link Effect.ContinueAsNew}, the engine delivers them again to the next generation, right after its
+     * start. Pure. Empty by default: {@link #decide} is called for every signal when it arrives, so a definition that
+     * keeps a signal for later either returns it here or puts it in the input it continues with; the engine carries
+     * nothing else over. A {@link dk.trustworks.essentials.components.workflows.dsl.StepWorkflow} returns the signals no
+     * {@code awaitSignal} of its run took.
+     *
+     * @param state the state after the transition that continued as new
+     * @return the signals to deliver to the next generation
+     */
+    default List<Object> unconsumedSignals(STATE state) {
+        return List.of();
+    }
+
+    /**
      * The signal types this definition handles (phase 9). Used only by the admin API, which reads a signal sent as JSON
      * with a type name: it accepts only a type some registered version of the workflow type lists here (or one the
      * application allows explicitly), so a caller can never make the server load an arbitrary class. The engine itself

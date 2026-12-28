@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.*;
 import java.util.*;
-import java.util.function.BiFunction;
+import java.util.function.*;
 
 import static dk.trustworks.essentials.components.workflows.Effects.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,7 +45,7 @@ class TransitionLoopTest {
     /**
      * A definition whose state is the list of facts seen and whose decide is a function given by the test.
      */
-    static final class Scripted implements WorkflowDefinition<String, List<Fact>> {
+    static class Scripted implements WorkflowDefinition<String, List<Fact>> {
         final BiFunction<List<Fact>, Fact, List<Effect>> decider;
 
         Scripted(BiFunction<List<Fact>, Fact, List<Effect>> decider) {
@@ -294,8 +294,11 @@ class TransitionLoopTest {
         assertThat(closed.view().isStopped()).isTrue();
         assertThat(TransitionLoop.continuedAsNew(closed)).isPresent();
 
-        var started = loop.continueAsNew(definition, ID, closed, "order-42");
+        var continuation = loop.continueAsNew(definition, ID, closed, "order-42");
 
+        assertThat(continuation.generation()).isEqualTo(1);
+        assertThat(continuation.transitions()).hasSize(1);
+        var started = continuation.lastGeneration();
         assertThat(started.appended()).hasSize(2);
         assertThat(started.appended().getFirst()).isEqualTo(new WorkflowStarted(WorkflowType.of("Scripted", 1), "next", T0, "order-42"));
         assertThat(((ActivityScheduled) started.appended().get(1)).step().toString()).isEqualTo("poll");
@@ -320,6 +323,108 @@ class TransitionLoopTest {
                 .hasMessageContaining("first decide of generation 1");
     }
 
+    /** Continues as new on every signal; its unconsumed signals are those {@code unconsumed} picks from its state */
+    static Scripted continuingOnSignal(Function<List<Object>, List<Object>> unconsumed) {
+        return new Scripted((s, f) -> f instanceof SignalReceived ? List.of(new Effect.ContinueAsNew("next")) : List.of()) {
+            @Override
+            public List<Object> unconsumedSignals(List<Fact> state) {
+                return unconsumed.apply(state.stream().filter(SignalReceived.class::isInstance).map(f -> ((SignalReceived) f).signal()).toList());
+            }
+        };
+    }
+
+    @Test
+    void a_generation_that_continues_again_on_a_carried_signal_without_consuming_it_is_refused() {
+        var definition = continuingOnSignal(received -> received);
+        loop.start(definition, ID, "in", T0);
+        var closed = loop.transition(definition, ID, new SignalReceived("never taken"), T0);
+
+        assertThatThrownBy(() -> loop.continueAsNew(definition, ID, closed, null))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("generation 1 on a signal carried over");
+    }
+
+    @Test
+    void a_definition_that_reports_no_unconsumed_signals_starts_the_next_generation_without_any() {
+        var definition = continuingOnSignal(received -> List.of());
+        loop.start(definition, ID, "in", T0);
+        var closed = loop.transition(definition, ID, new SignalReceived("handled"), T0);
+
+        assertThat(loop.continueAsNew(definition, ID, closed, null).lastGeneration().appended())
+                .containsExactly(new WorkflowStarted(WorkflowType.of("Scripted", 1), "next", T0, null));
+    }
+
+    /**
+     * Generation 0 (input "in") continues at once with input "next" and leaves {@code carried} unconsumed; later
+     * generations are decided by {@code decider} and consume every signal they receive
+     */
+    static Scripted carrying(List<Object> carried, Function<Fact, List<Effect>> decider) {
+        var generation0 = new Started("in");
+        return new Scripted((s, f) -> generation0.equals(f) ? List.of(new Effect.ContinueAsNew("next")) : decider.apply(f)) {
+            @Override
+            public List<Object> unconsumedSignals(List<Fact> state) {
+                return generation0.equals(state.getFirst()) ? carried : List.of();
+            }
+        };
+    }
+
+    @Test
+    void a_continuation_over_two_generations_reports_only_the_newest_ones_entries_and_effects_as_its_last_generation() {
+        var definition = carrying(List.of("again"), f -> f instanceof Started started
+                                                         ? List.of(schedule("poll", new Req(started.input().toString())))
+                                                         : List.of(new Effect.ContinueAsNew("last")));
+        var closed = loop.start(definition, ID, "in", T0);
+
+        var continuation = loop.continueAsNew(definition, ID, closed, null);
+
+        assertThat(continuation.generation()).isEqualTo(2);
+        assertThat(continuation.transitions().stream().map(TransitionResult::fact))
+                .containsExactly(new Started("next"), new SignalReceived("again"), new Started("last"));
+        var newest = continuation.lastGeneration();
+        assertThat(newest.fact()).isEqualTo(new Started("last"));
+        assertThat(newest.recorded()).containsExactly(schedule("poll", new Req("last")));
+        assertThat(newest.appended()).hasSize(2).isEqualTo(loop.generation(2).store().load(definition.type().name(), ID));
+    }
+
+    @Test
+    void carried_signals_after_one_that_stops_the_new_generation_are_recorded_as_ignored() {
+        var definition = carrying(List.of("first", "second"), f -> f instanceof SignalReceived ? List.of(complete("done")) : List.of());
+        var closed = loop.start(definition, ID, "in", T0);
+
+        var newest = loop.continueAsNew(definition, ID, closed, null).lastGeneration();
+
+        assertThat(newest.appended().getLast()).isEqualTo(new FactIgnored(new SignalReceived("second"), "instance is COMPLETED", T0));
+        assertThat(newest.view().status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
+    }
+
+    @Test
+    void carried_signals_are_recorded_as_ignored_when_the_first_decide_stops_the_new_generation() {
+        var definition = carrying(List.of("first", "second"), f -> List.of(complete("done")));
+        var closed = loop.start(definition, ID, "in", T0);
+
+        var newest = loop.continueAsNew(definition, ID, closed, null).lastGeneration();
+
+        assertThat(newest.appended()).endsWith(new FactIgnored(new SignalReceived("first"), "instance is COMPLETED", T0),
+                                               new FactIgnored(new SignalReceived("second"), "instance is COMPLETED", T0));
+        assertThat(newest.view().status()).isEqualTo(WorkflowInstanceStatus.COMPLETED);
+    }
+
+    @Test
+    void carried_signals_count_towards_the_new_generations_history_limit() {
+        loop = new TransitionLoop(new InMemoryHistoryStore(), ActivityTypeResolver.anyRequest(), RequestEquality.typeNameAndEquals(),
+                                  DeterminismVerification.off(), TransitionLimits.of(1, 1, 3, payload -> 0));
+        var fits = carrying(List.of("1", "2"), f -> List.of());
+        var closed = loop.start(fits, ID, "in", T0);
+        assertThat(loop.continueAsNew(fits, ID, closed, null).lastGeneration().appended()).hasSize(3);
+
+        var tooMany = carrying(List.of("1", "2", "3"), f -> List.of());
+        var other = WorkflowId.of("wf-2");
+        var otherClosed = loop.start(tooMany, other, "in", T0);
+        assertThatThrownBy(() -> loop.continueAsNew(tooMany, other, otherClosed, null))
+                .isInstanceOf(WorkflowLimitExceededException.class)
+                .hasMessageContaining("maxHistoryEvents (3)");
+    }
+
     @Test
     void an_effect_after_continue_as_new_in_the_same_list_diverges() {
         var definition = new Scripted((s, f) -> List.of(new Effect.ContinueAsNew("next"), schedule("late", new Req("x"))));
@@ -341,7 +446,7 @@ class TransitionLoopTest {
         var inMemory = TransitionLoop.inMemory();
 
         var closed = inMemory.start(continuing(), ID, "in", T0);
-        var started = inMemory.continueAsNew(continuing(), ID, closed, null);
+        var started = inMemory.continueAsNew(continuing(), ID, closed, null).lastGeneration();
 
         assertThat(started.view().status()).isEqualTo(WorkflowInstanceStatus.RUNNING);
     }
