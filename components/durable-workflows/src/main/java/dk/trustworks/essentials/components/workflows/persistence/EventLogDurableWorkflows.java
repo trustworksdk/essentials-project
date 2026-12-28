@@ -1912,9 +1912,13 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             return order.isPresent() ? Optional.of(entryAt(order.getAsInt()).eventId()) : Optional.empty();
         }
 
-        /** An open step's idempotency key in this {@link #generation}, built from its original id so an upgrade that renames the step does not change it */
+        /**
+         * An open step's idempotency key in this {@link #generation}, built from its original id so an upgrade that renames the
+         * step does not change it, and from which scheduling under that id it is, so a step scheduled after an upgrade dropped
+         * or renamed the one that had the id gets a key of its own
+         */
         String idempotencyKey(WorkflowName type, WorkflowId workflowId, StepId step) {
-            return ExternalActivityContext.idempotencyKey(type, workflowId, generation, originalStep(step));
+            return ExternalActivityContext.idempotencyKey(type, workflowId, generation, originalStep(step), view.openStepScheduling(step).orElse(1));
         }
 
         /** {@link UpgradedHistory#originalStep} of an open step, without reading the entries a snapshot covers but the step's own */

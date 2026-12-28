@@ -53,8 +53,14 @@ public final class HistoryView {
     private boolean                                  cancelRequested;
     private final Set<String>                        signalIds         = new LinkedHashSet<>();
     private final Set<String>                        previousSignalIds = new LinkedHashSet<>();
-    /** The stored position of each open step's {@code ActivityScheduled}, in scheduling order */
-    private final Map<StepId, Integer>               openStepOrders     = new LinkedHashMap<>();
+    /** Where each open step's {@code ActivityScheduled} is stored, in scheduling order */
+    private final Map<StepId, StepOrder>             openStepOrders     = new LinkedHashMap<>();
+    /**
+     * How many {@code ActivityScheduled} the stored history holds before its last upgrade, by the step id each was
+     * recorded under, those of dropped steps included; empty without an upgrade. An id can be recorded again only after
+     * an upgrade that dropped or renamed its step, so these are all the earlier schedulings a new one can have
+     */
+    private final Map<StepId, Integer>               schedulingsBeforeUpgrade = new LinkedHashMap<>();
     /** The stored position of each pending timer's {@code TimerStarted} */
     private final Map<TimerId, Integer>              pendingTimerOrders = new HashMap<>();
     /** The attempts with an ignored answer from outside, in the order recorded */
@@ -78,8 +84,20 @@ public final class HistoryView {
         // events before an upgrade are read through its step id map (phase 7); size() stays the stored history's size
         if (UpgradedHistory.hasUpgrades(history)) {
             var mapped = UpgradedHistory.mapWithOrders(history);
-            for (int i = 0; i < mapped.events().size(); i++) {
-                view.applyAt(mapped.events().get(i), mapped.orders()[i]);
+            var schedulings = new LinkedHashMap<StepId, Integer>();
+            int next = 0;
+            for (int order = 0; order < history.size(); order++) {
+                int scheduling = 0;
+                // counted from the stored entries: the mapped history leaves out a dropped step's
+                if (history.get(order) instanceof ActivityScheduled stored) {
+                    scheduling = schedulings.merge(stored.step(), 1, Integer::sum);
+                } else if (history.get(order) instanceof WorkflowUpgraded) {
+                    view.schedulingsBeforeUpgrade.putAll(schedulings);
+                }
+                if (next < mapped.events().size() && mapped.orders()[next] == order) {
+                    view.applyAt(mapped.events().get(next), order, scheduling);
+                    next++;
+                }
             }
         } else {
             history.forEach(view::apply);
@@ -130,8 +148,11 @@ public final class HistoryView {
      * @param cancelRequested whether a cancel was recorded
      * @param signalIds       the ids of the signals received, in the order they arrived
      * @param previousSignalIds the signal ids this generation was started with ({@link WorkflowStarted#previousSignalIds()})
-     * @param openStepOrders  per open step, the position in the stored history of its {@code ActivityScheduled}
+     * @param openStepOrders  per open step, the position in the stored history of its {@code ActivityScheduled}, and which
+     *                        scheduling under its recorded id that is
      * @param ignoredAnswers  the attempts with an ignored answer from outside ({@link #hasIgnoredAnswer})
+     * @param schedulingsBeforeUpgrade how often each step id was scheduled before the last upgrade, by the id recorded then,
+     *                        dropped steps included; empty without an upgrade
      */
     public record Memento(WorkflowType type,
                           List<ActivityScheduled> scheduled,
@@ -151,7 +172,8 @@ public final class HistoryView {
                           List<String> signalIds,
                           List<String> previousSignalIds,
                           List<StepOrder> openStepOrders,
-                          List<IgnoredAnswer> ignoredAnswers) {
+                          List<IgnoredAnswer> ignoredAnswers,
+                          List<StepSchedulings> schedulingsBeforeUpgrade) {
         public Memento {
             scheduled = List.copyOf(requireNonNull(scheduled, "No scheduled provided"));
             closedSteps = List.copyOf(requireNonNull(closedSteps, "No closedSteps provided"));
@@ -163,6 +185,7 @@ public final class HistoryView {
             previousSignalIds = List.copyOf(requireNonNull(previousSignalIds, "No previousSignalIds provided"));
             openStepOrders = List.copyOf(requireNonNull(openStepOrders, "No openStepOrders provided"));
             ignoredAnswers = List.copyOf(requireNonNull(ignoredAnswers, "No ignoredAnswers provided"));
+            schedulingsBeforeUpgrade = List.copyOf(requireNonNull(schedulingsBeforeUpgrade, "No schedulingsBeforeUpgrade provided"));
         }
     }
 
@@ -185,9 +208,18 @@ public final class HistoryView {
     /**
      * An open step in a {@link Memento}
      *
-     * @param order the position in the stored history of its {@code ActivityScheduled}
+     * @param order      the position in the stored history of its {@code ActivityScheduled}
+     * @param scheduling which scheduling under the step id that entry carries it is ({@link #openStepScheduling})
      */
-    public record StepOrder(StepId step, int order) {
+    public record StepOrder(StepId step, int order, int scheduling) {
+    }
+
+    /**
+     * How often a step id was scheduled before the last upgrade, in a {@link Memento}
+     *
+     * @param step the id the {@code ActivityScheduled} entries carry
+     */
+    public record StepSchedulings(StepId step, int count) {
     }
 
     /** A step's failed attempts in a {@link Memento} */
@@ -216,8 +248,9 @@ public final class HistoryView {
                            cancelRequested,
                            List.copyOf(signalIds),
                            List.copyOf(previousSignalIds),
-                           openStepOrders.entrySet().stream().map(e -> new StepOrder(e.getKey(), e.getValue())).toList(),
-                           List.copyOf(ignoredAnswers));
+                           List.copyOf(openStepOrders.values()),
+                           List.copyOf(ignoredAnswers),
+                           schedulingsBeforeUpgrade.entrySet().stream().map(e -> new StepSchedulings(e.getKey(), e.getValue())).toList());
     }
 
     /**
@@ -233,7 +266,8 @@ public final class HistoryView {
             view.pendingTimers.put(t.timer(), t.dueAt());
             view.pendingTimerOrders.put(t.timer(), t.order());
         });
-        memento.openStepOrders().forEach(s -> view.openStepOrders.put(s.step(), s.order()));
+        memento.openStepOrders().forEach(s -> view.openStepOrders.put(s.step(), s));
+        memento.schedulingsBeforeUpgrade().forEach(s -> view.schedulingsBeforeUpgrade.put(s.step(), s.count()));
         view.status = memento.status();
         view.result = memento.result();
         view.stopReason = memento.stopReason();
@@ -271,6 +305,7 @@ public final class HistoryView {
         copy.signalIds.addAll(signalIds);
         copy.previousSignalIds.addAll(previousSignalIds);
         copy.openStepOrders.putAll(openStepOrders);
+        copy.schedulingsBeforeUpgrade.putAll(schedulingsBeforeUpgrade);
         copy.pendingTimerOrders.putAll(pendingTimerOrders);
         copy.ignoredAnswers.addAll(ignoredAnswers);
         return copy;
@@ -278,11 +313,15 @@ public final class HistoryView {
 
     /** Applies the entry that directly follows the {@link #size()} entries this view covers */
     void apply(HistoryEvent event) {
-        applyAt(event, size);
+        // no upgrade follows the entry, so it carries the step id it was recorded under
+        applyAt(event, size, event instanceof ActivityScheduled s ? 1 + schedulingsBeforeUpgrade.getOrDefault(s.step(), 0) : 0);
     }
 
-    /** @param order the position of {@code event} in the stored history */
-    private void applyAt(HistoryEvent event, int order) {
+    /**
+     * @param order      the position of {@code event} in the stored history
+     * @param scheduling for an {@code ActivityScheduled}, which one under its recorded step id it is, from 1; else not read
+     */
+    private void applyAt(HistoryEvent event, int order, int scheduling) {
         size++;
         lastAt = event.at();
         switch (event) {
@@ -315,7 +354,7 @@ public final class HistoryView {
             case ActivityScheduled s -> {
                 scheduled.put(s.step(), s);
                 if (isOpen(s.step())) {
-                    openStepOrders.put(s.step(), order);
+                    openStepOrders.put(s.step(), new StepOrder(s.step(), order, scheduling));
                 }
             }
             case TimerStarted s -> {
@@ -465,8 +504,21 @@ public final class HistoryView {
      * @return empty when the step is not {@linkplain #isOpen open}
      */
     public OptionalInt openStepOrder(StepId step) {
-        var order = openStepOrders.get(requireNonNull(step, "No step provided"));
-        return order == null ? OptionalInt.empty() : OptionalInt.of(order);
+        var open = openStepOrders.get(requireNonNull(step, "No step provided"));
+        return open == null ? OptionalInt.empty() : OptionalInt.of(open.order());
+    }
+
+    /**
+     * Which scheduling under its recorded id an open step is, in this generation's stored history: 1, unless an earlier
+     * step was scheduled under the same id and an upgrade dropped or renamed that one. Like {@link #openStepOrder} it is
+     * known without reading the history, and a later upgrade that renames the step does not change it.
+     *
+     * @param step the step's current id
+     * @return empty when the step is not {@linkplain #isOpen open}
+     */
+    public OptionalInt openStepScheduling(StepId step) {
+        var open = openStepOrders.get(requireNonNull(step, "No step provided"));
+        return open == null ? OptionalInt.empty() : OptionalInt.of(open.scheduling());
     }
 
     /**

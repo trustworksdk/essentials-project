@@ -39,7 +39,11 @@ public interface ActivityContext {
      * {@code <type name>:<workflowId>:<stepId>}, with {@code <workflowId>~<n>} for the workflow id in generation n > 0
      * (after a {@code continueAsNew}). The same on every attempt of the step, also after an upgrade renamed the step (it
      * keeps the id the step was scheduled under). The same step in another generation, or in a workflow of another type
-     * with the same id, has another key.
+     * with the same id, has another key. So does a step scheduled under the id of an earlier step that an upgrade dropped
+     * or renamed: from the second scheduling under an id on, the key ends with {@code :<scheduling>}, e.g. {@code :2}.
+     * <p>
+     * In the type name, workflow id and step id, {@code %} is written {@code %25} and {@code :} is written {@code %3A}.
+     * Use the key as it is; do not take it apart to read an id.
      */
     String idempotencyKey();
 

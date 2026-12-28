@@ -90,10 +90,21 @@ final class ExternalActivityContext implements ActivityContext {
      * {@code <type name>:<stream id>:<stepId>} with the generation's stream id ({@link EventLogHistoryStore#streamId})
      * and the step's original id (the one it was scheduled under). It is the same on every attempt of the step, also
      * across an upgrade, which changes the type's version and may rename the step; another generation of the instance,
-     * or an instance of another type with the same id, has another key.
+     * or an instance of another type with the same id, has another key. In each part {@code %} is written {@code %25} and
+     * {@code :} is written {@code %3A}, so ids that hold a {@code :} cannot give two steps one key.
+     *
+     * @param stepId     the step's original id
+     * @param scheduling which scheduling under {@code stepId} in the generation this step is
+     *                   ({@link dk.trustworks.essentials.components.workflows.engine.HistoryView#openStepScheduling}); from
+     *                   the second on, {@code :<scheduling>} ends the key
      */
-    static String idempotencyKey(WorkflowName type, WorkflowId workflowId, int generation, StepId stepId) {
-        return type + ":" + EventLogHistoryStore.streamId(workflowId, generation) + ":" + stepId;
+    static String idempotencyKey(WorkflowName type, WorkflowId workflowId, int generation, StepId stepId, int scheduling) {
+        var key = keyPart(type.toString()) + ":" + keyPart(EventLogHistoryStore.streamId(workflowId, generation)) + ":" + keyPart(stepId.toString());
+        return scheduling > 1 ? key + ":" + scheduling : key;
+    }
+
+    private static String keyPart(String part) {
+        return part.replace("%", "%25").replace(":", "%3A");
     }
 
     @Override

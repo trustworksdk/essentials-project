@@ -210,6 +210,43 @@ class HistorySnapshotsTest {
     }
 
     @Test
+    void a_step_scheduled_under_the_id_of_a_dropped_or_renamed_step_counts_as_a_second_scheduling_of_that_id() {
+        var options = ActivityOptions.defaults();
+        var v1 = WorkflowType.of("LongFlow", 1);
+        var v2 = WorkflowType.of("LongFlow", 2);
+        var dropped = StepId.of("dropped");
+        var renamed = StepId.of("renamed");
+        var covered = List.<HistoryEvent>of(new HistoryEvent.WorkflowStarted(v1, 8, START),
+                                            new HistoryEvent.ActivityScheduled(dropped, "A", 0, options, START),
+                                            new HistoryEvent.ActivityScheduled(renamed, "A", 1, options, START),
+                                            new WorkflowUpgraded(v1, v2, StepIdMap.builder().drop("dropped").rename("renamed", "renamed-2").build(), START),
+                                            new HistoryEvent.ActivityScheduled(StepId.of("new"), "A", 2, options, START));
+        var tail = List.<HistoryEvent>of(new HistoryEvent.ActivityScheduled(dropped, "A", 3, options, START.plusSeconds(1)),
+                                         new HistoryEvent.ActivityScheduled(renamed, "A", 4, options, START.plusSeconds(1)),
+                                         new HistoryEvent.ActivityAttemptFailed(dropped, 1, new Failure("x.Y", "retry", false), START.plusSeconds(3), START.plusSeconds(2)));
+        var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(covered), runTo(1, 8).state(new LongFlow(), ID).orElseThrow(),
+                                               HistorySnapshot.upgradesIn(covered, 0)).orElseThrow();
+        var full = new ArrayList<>(covered);
+        full.addAll(tail);
+        var snapshotted = new SnapshottedHistory(WorkflowSnapshots.decode(encoded).orElseThrow(), tail, () -> full);
+
+        for (var view : List.of(HistoryView.of(full), HistoryView.of(snapshotted))) {
+            assertThat(view.openStepScheduling(StepId.of("renamed-2"))).as("the renamed step keeps its own").hasValue(1);
+            assertThat(view.openStepScheduling(StepId.of("new"))).hasValue(1);
+            assertThat(view.openStepScheduling(dropped)).as("also after a failed attempt").hasValue(2);
+            assertThat(view.openStepScheduling(renamed)).hasValue(2);
+        }
+        assertThat(snapshotted.isMaterialized()).as("the prefix was not loaded").isFalse();
+        assertThat(HistoryView.of(snapshotted).memento()).isEqualTo(HistoryView.of(full).memento());
+
+        // a second upgrade renames the second scheduling: it stays the second under the id it was recorded under
+        full.add(new WorkflowUpgraded(v2, WorkflowType.of("LongFlow", 3), StepIdMap.builder().rename("dropped", "dropped-3").drop("renamed").build(), START.plusSeconds(4)));
+        full.add(new HistoryEvent.ActivityScheduled(renamed, "A", 5, options, START.plusSeconds(5)));
+        assertThat(HistoryView.of(full).openStepScheduling(StepId.of("dropped-3"))).hasValue(2);
+        assertThat(HistoryView.of(full).openStepScheduling(renamed)).hasValue(3);
+    }
+
+    @Test
     void a_snapshot_that_cannot_be_read_is_ignored() {
         var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(runTo(3, 8).store().load(WorkflowName.of("LongFlow"), ID)),
                                                runTo(3, 8).state(new LongFlow(), ID).orElseThrow(), List.of()).orElseThrow();

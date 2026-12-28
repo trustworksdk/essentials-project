@@ -139,10 +139,23 @@ class ExternalActivityEngineTest {
     @Test
     void the_idempotency_key_differs_between_generations_and_between_types_sharing_an_id() {
         var id = WorkflowId.of("w-1");
-        var first = ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), id, 0, STEP);
+        var first = ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), id, 0, STEP, 1);
         assertThat(first).isEqualTo("X:w-1:charge");
-        assertThat(ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), id, 1, STEP)).as("the next generation").isEqualTo("X:w-1~1:charge");
-        assertThat(ExternalActivityContext.idempotencyKey(WorkflowName.of("Y"), id, 0, STEP)).as("another type").isEqualTo("Y:w-1:charge");
+        assertThat(ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), id, 1, STEP, 1)).as("the next generation").isEqualTo("X:w-1~1:charge");
+        assertThat(ExternalActivityContext.idempotencyKey(WorkflowName.of("Y"), id, 0, STEP, 1)).as("another type").isEqualTo("Y:w-1:charge");
+    }
+
+    @Test
+    void ids_that_hold_a_colon_never_give_two_steps_one_idempotency_key() {
+        assertThat(key("a:b", "c", 1)).isEqualTo("X:a%3Ab:c");
+        assertThat(key("a", "b:c", 1)).isEqualTo("X:a:b%3Ac");
+        assertThat(key("a%3Ab", "c", 1)).as("an id that holds the escape itself").isEqualTo("X:a%253Ab:c");
+        assertThat(key("a", "b:2", 1)).as("an id that ends as a second scheduling's key does").isEqualTo("X:a:b%3A2");
+        assertThat(key("a", "b", 2)).as("the second scheduling").isEqualTo("X:a:b:2");
+    }
+
+    private static String key(String id, String step, int scheduling) {
+        return ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), WorkflowId.of(id), 0, StepId.of(step), scheduling);
     }
 
     @Test
@@ -267,7 +280,7 @@ class ExternalActivityEngineTest {
 
     private static ExternalActivityContext context(Clock clock, ExternalActivityContext.LeaseRenewal renewal, String checkpoint) {
         return new ExternalActivityContext(WorkflowType.of("X", 1), WorkflowId.of("w-1"), 3, STEP, 2, Duration.ofSeconds(30), clock, renewal,
-                                           WorkflowJson.mapper(), checkpoint, ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), WorkflowId.of("w-1"), 3, STEP),
+                                           WorkflowJson.mapper(), checkpoint, ExternalActivityContext.idempotencyKey(WorkflowName.of("X"), WorkflowId.of("w-1"), 3, STEP, 1),
                                            dk.trustworks.essentials.components.workflows.activity.ActivityTokenSigner.none());
     }
 

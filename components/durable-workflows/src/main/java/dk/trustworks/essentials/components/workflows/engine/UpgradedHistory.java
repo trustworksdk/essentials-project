@@ -176,7 +176,9 @@ public final class UpgradedHistory {
     /**
      * The step's original id: the id its latest scheduling was recorded under, before any upgrade renamed it. The
      * activity's idempotency key is built from it, so an external system sees the same key on every attempt of the
-     * step, also on a retry after an upgrade renamed the step.
+     * step, also on a retry after an upgrade renamed the step. Two steps can share an original id, when an upgrade
+     * renamed the first and the newer version scheduled another under its old id; {@link HistoryView#openStepScheduling}
+     * tells them apart.
      *
      * @param step the step's current id
      * @return the id the stored {@link ActivityScheduled} carries; {@code step} itself when the step was never renamed

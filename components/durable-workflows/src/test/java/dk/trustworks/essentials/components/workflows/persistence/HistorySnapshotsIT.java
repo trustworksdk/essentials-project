@@ -25,7 +25,7 @@ import dk.trustworks.essentials.components.workflows.dsl.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
+import java.time.*;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
@@ -305,6 +305,44 @@ class HistorySnapshotsIT extends AbstractWorkflowIT {
         assertThat(keys).containsExactly("UpgradeFlow:" + id + ":reserve-stock");
         assertThat(causes(UpgradeFlow.NAME, id)).contains("ActivityCompleted reserve <- ActivityScheduled reserve-stock",
                                                           "TimerFired deadline-v2 <- TimerStarted deadline");
+    }
+
+    /** Version 2, which after a {@code Go} schedules a new step under the id its upgrade renamed {@code reserve} from */
+    static final UpgradeFlow REUSES_RENAMED_ID_V2 = new UpgradeFlow(2, "reserve", "deadline-v2", "reserve:", false, false, false) {
+        @Override
+        public boolean snapshotState() {
+            return true;
+        }
+
+        @Override
+        public List<Effect> decide(Input input, Fact fact, Instant at) {
+            return switch (fact) {
+                case Fact.SignalReceived _ -> List.of(Effects.schedule("reserve-stock", new Reserve(input.name(), "more:")));
+                case Fact.ActivityCompleted completed when completed.step().is("reserve-stock") -> List.of(Effects.complete("done"));
+                default -> super.decide(input, fact, at);
+            };
+        }
+    };
+
+    @Test
+    void a_new_step_under_the_id_an_upgrade_renamed_gets_an_idempotency_key_of_its_own_without_loading_the_full_history() {
+        var fullLoads = new FullLoads();
+        eventStore.addEventStoreInterceptor(fullLoads);
+        startWorkflows(UpgradeFlow.registry(SNAPSHOTTED_V1, REUSES_RENAMED_ID_V2), b -> b.setSnapshotEvery(1));
+        var id = WorkflowId.of("up-reused-id");
+        workflows.start(SNAPSHOTTED_V1.type(), id, new UpgradeFlow.Input(id.toString(), false, true, null));
+        awaitStatus(UpgradeFlow.NAME, id, WorkflowInstanceStatus.WAITING_SIGNAL);
+        workflows.upgrade(UpgradeFlow.NAME, id, 2);
+        // the wait and the upgrade read the whole history
+        fullLoads.streams.clear();
+
+        workflows.signal(UpgradeFlow.NAME, id, new UpgradeFlow.Go("ops"));
+        awaitCompletedInView(UpgradeFlow.NAME, id);
+
+        assertThat(fullLoads.streams).isEmpty();
+        List<String> keys = jdbi.withHandle(h -> h.createQuery("SELECT detail FROM effects WHERE workflow_id = :id ORDER BY detail")
+                                                  .bind("id", id.toString()).mapTo(String.class).list());
+        assertThat(keys).containsExactly("UpgradeFlow:" + id + ":reserve-stock", "UpgradeFlow:" + id + ":reserve-stock:2");
     }
 
     static final class HistoryViewResult {
