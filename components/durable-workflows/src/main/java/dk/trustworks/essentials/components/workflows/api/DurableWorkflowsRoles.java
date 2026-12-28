@@ -22,7 +22,9 @@ package dk.trustworks.essentials.components.workflows.api;
  * <p>
  * {@link #WORKFLOW_PAYLOAD_READER} gates no operation. Like the queues' {@code QUEUE_PAYLOAD_READER}, it decides whether
  * a read returns application payloads: without it (or {@code ESSENTIALS_ADMIN}) the instance detail's timeline and a
- * shadow run's result and trace come back with the payload redacted, and the payload type name kept.
+ * shadow run's result and trace come back with the payload redacted, and the payload type name kept; the error text of the
+ * instance's dead letters is left out, and its exception type kept, which is {@code null} unless the text starts with a
+ * package-qualified class name ending in {@code Exception} or {@code Error} ({@link ApiWorkflowDeadLetters}).
  * <p>
  * Plain role names rather than {@code EssentialsSecurityRoles} entries, because the durable workflows admin surface
  * lives in unreleased modules until durable workflows ship (maintainer decision QP-0ce9f12906). Folding it into the

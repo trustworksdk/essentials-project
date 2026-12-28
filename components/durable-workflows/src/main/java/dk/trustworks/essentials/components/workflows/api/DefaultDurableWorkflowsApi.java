@@ -24,6 +24,7 @@ import dk.trustworks.essentials.components.workflows.persistence.*;
 import dk.trustworks.essentials.components.workflows.shadow.*;
 import dk.trustworks.essentials.components.workflows.upgrade.WorkflowUpgrade;
 import dk.trustworks.essentials.shared.security.*;
+import org.slf4j.*;
 import tools.jackson.databind.JsonNode;
 
 import java.util.*;
@@ -37,6 +38,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
     /** The largest page of instances served; a larger ask is clamped */
     public static final int MAX_PAGE_SIZE = 1_000;
+
+    private static final Logger log = LoggerFactory.getLogger(DefaultDurableWorkflowsApi.class);
 
     private final EssentialsSecurityProvider securityProvider;
     private final DurableWorkflows           workflows;
@@ -100,7 +103,22 @@ public final class DefaultDurableWorkflowsApi implements DurableWorkflowsApi {
             return Optional.empty();
         }
         var history = workflows.history(type, id);
-        return Optional.of(new ApiWorkflowInstanceDetail(ApiWorkflowInstance.from(status.get()), timeline(history, payloadReader(principal)), steps(history)));
+        var payloads = payloadReader(principal);
+        return Optional.of(new ApiWorkflowInstanceDetail(ApiWorkflowInstance.from(status.get()), timeline(history, payloads), steps(history), deadLetters(type, id, payloads)));
+    }
+
+    /**
+     * @return null when the dead letters cannot be read: one dead letter whose stored payload no longer deserializes
+     * fails the read of its queue, and must not make {@link #getInstance} fail. {@link #getInstances} does not read or
+     * show dead letters
+     */
+    private ApiWorkflowDeadLetters deadLetters(WorkflowName type, WorkflowId id, boolean payloads) {
+        try {
+            return ApiWorkflowDeadLetters.from(workflows.deadLetters(type, id), payloads);
+        } catch (RuntimeException e) {
+            log.warn("Reading the dead letters of workflow {}/{} failed; the instance is returned without them", type, id, e);
+            return null;
+        }
     }
 
     @Override

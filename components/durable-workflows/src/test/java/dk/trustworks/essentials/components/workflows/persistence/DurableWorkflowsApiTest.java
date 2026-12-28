@@ -48,6 +48,8 @@ class DurableWorkflowsApiTest {
     private final List<String>       calls   = new ArrayList<>();
     private       WorkflowInstanceStatus status = WorkflowInstanceStatus.WAITING_SIGNAL;
     private       List<HistoryEvent>  history = history();
+    /** null: reading them fails */
+    private       WorkflowDeadLetters deadLetters = new WorkflowDeadLetters(0, null, false);
     private       DurableWorkflowsApi api;
     private       EssentialsSecurityProvider security;
     private       DurableWorkflows engine;
@@ -79,6 +81,12 @@ class DurableWorkflowsApiTest {
                                                        : Optional.empty();
                 case "history" -> history;
                 case "resume" -> true;
+                case "deadLetters" -> {
+                    if (deadLetters == null) {
+                        throw new IllegalStateException("a stored payload does not deserialize");
+                    }
+                    yield deadLetters;
+                }
                 case "upgrade" -> WorkflowType.of(NAME.toString(), (Integer) args[2]);
                 case "shadowUpgrade" -> ShadowRun.fromHistory(UpgradeFlow.V2, KNOWN, 0, history()).upgrade(UpgradeFlow.V1_TO_V2);
                 case "shadow" -> args.length == 3 && args[2] instanceof Integer ? ShadowRun.fromHistory(UpgradeFlow.V2, KNOWN, 0, history())
@@ -524,6 +532,39 @@ class DurableWorkflowsApiTest {
         var lines = shadowLines(shadow);
         assertThat(lines).noneMatch(line -> line.contains("<redacted"));
         assertThat(lines).anyMatch(line -> line.contains("reserve:")).anyMatch(line -> line.contains("by=ops"));
+    }
+
+    @Test
+    void the_error_text_of_a_dead_letter_goes_to_a_payload_reader_only_and_its_exception_type_to_every_reader() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        var trace = "java.lang.IllegalStateException: card 4111\n\tat com.acme.Card.charge(Card.java:1)";
+        assertThat(deadLettersReturnedFor(new WorkflowDeadLetters(2, trace, true)))
+                .isEqualTo(new ApiWorkflowDeadLetters(2, "java.lang.IllegalStateException", null, true));
+
+        assertThat(deadLettersReturnedFor(new WorkflowDeadLetters(1, "Root cause: com.acme.Card$DeclinedException\n" + trace, false)).lastErrorType())
+                .isEqualTo("com.acme.Card$DeclinedException");
+        // a text that does not start with an exception's class name may be anything, so no part of it is shown
+        assertThat(deadLettersReturnedFor(new WorkflowDeadLetters(1, "card 4111: java.lang.IllegalStateException", false)))
+                .isEqualTo(new ApiWorkflowDeadLetters(1, null, null, false));
+
+        granted.add(DurableWorkflowsRoles.WORKFLOW_PAYLOAD_READER);
+        assertThat(deadLettersReturnedFor(new WorkflowDeadLetters(2, trace, true)).lastError()).isEqualTo(trace);
+    }
+
+    private ApiWorkflowDeadLetters deadLettersReturnedFor(WorkflowDeadLetters ofEngine) {
+        deadLetters = ofEngine;
+        return api.getInstance("p", NAME, KNOWN).orElseThrow().deadLetters();
+    }
+
+    @Test
+    void an_instance_is_returned_without_its_dead_letters_when_they_cannot_be_read() {
+        granted.add(DurableWorkflowsRoles.WORKFLOW_READER);
+        deadLetters = null;
+
+        var detail = api.getInstance("p", NAME, KNOWN).orElseThrow();
+
+        assertThat(detail.deadLetters()).isNull();
+        assertThat(detail.timeline()).hasSize(4);
     }
 
     @Test

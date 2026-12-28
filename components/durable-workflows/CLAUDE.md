@@ -70,6 +70,10 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   `EventLogDurableWorkflows.waitForVersion` acknowledges it and queues an identical copy delayed by the redelivery
   policy's capped schedule (metadata `versionMissingWaits`), so it never dead-letters (G153, test
   `WorkflowUpgradeIT.a_message_of_a_missing_version_waits_beyond_the_redelivery_cap_and_never_dead_letters`).
+- Dead letters per instance (G155): `DurableWorkflows.deadLetters(type, id)` reads one page (`MAX_DEAD_LETTERS_EXAMINED`)
+  of `wf:<name>`'s dead letters, matches current generation; never page further (`PostgresqlDurableQueues` returns them
+  unordered). `getInstance` returns null `deadLetters` when read fails; `getInstances` does not show them. New queue message type: add to
+  `EventLogDurableWorkflows.addresses`. Tests `EventLogDurableWorkflowsTest`, `DurableWorkflowsApiTest`, `WorkflowLimits*IT`.
 - A rollback-only attempt holds a second pooled connection while it runs (its own unit of work on a virtual thread):
   size test pools for two connections per parallel consumer.
 - A closed step's lease row is **closed, not deleted** (`ActivityLeases.close`, column `closed`): it stays until the
@@ -132,6 +136,8 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   for changes, and `essentials_workflow_payload_reader` (G124), which gates no operation but decides whether
   `getInstance`'s timeline payloads and `shadow`'s result and trace payloads come back (as the queues'
   `QUEUE_PAYLOAD_READER` does); without it they are null or `<redacted TypeName>`, the type names kept.
+  Also gates `getInstance`'s `deadLetters.lastError` (G155): null without it, `lastErrorType` stays (null unless the text
+  starts with a package-qualified class name ending in `Exception` or `Error`).
   `essentials_admin` has all three. Reasons and timeline summaries go to every reader: name steps and payload types in
   them, never concatenate a `Fact`, an `Effect` or a payload. Exception: an ignored fact's summary shows the fact to a
   payload reader and `redacted(Fact)` to others. A shadow stub may name `exceptionType` (G125): `shadow.StubFailure` writes it into

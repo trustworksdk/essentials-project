@@ -33,7 +33,9 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * ({@code 400}/{@code 401}/{@code 403}/{@code 404}); {@link DurableWorkflowsExceptionHandler} adds {@code 409} for a
  * refused upgrade. Role checks happen in the SPI: the controller only passes the caller's principal. So does payload
  * redaction: without {@code essentials_workflow_payload_reader} the instance detail and a shadow run come back with their
- * payload JSON null (redacted in a shadow trace) and the payload type names kept.
+ * payload JSON null (redacted in a shadow trace) and the payload type names kept. The error text of the instance's
+ * dead letters is null as well and its exception type kept, which is null unless the text starts with a package-qualified
+ * class name ending in {@code Exception} or {@code Error}.
  * <p>
  * The contract is the hand-written OpenAPI fragment {@code META-INF/essentials/durable-workflows-admin-openapi.json},
  * kept in step with this class by {@code DurableWorkflowsAdminOpenApiFragmentTest}.

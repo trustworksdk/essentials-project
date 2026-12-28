@@ -20,7 +20,9 @@ import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.workflows.*;
 import dk.trustworks.essentials.components.workflows.engine.HistoryEvent.*;
 import dk.trustworks.essentials.components.workflows.activity.ActivityToken;
+import dk.trustworks.essentials.components.workflows.api.DefaultDurableWorkflowsApi;
 import dk.trustworks.essentials.components.workflows.engine.HistoryView;
+import dk.trustworks.essentials.shared.security.EssentialsSecurityProvider;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
@@ -82,6 +84,16 @@ class WorkflowLimitsIT extends AbstractWorkflowIT {
         assertThat(HistoryView.of(history).status()).isEqualTo(WorkflowInstanceStatus.RUNNING);
         // the breaching transition rolled back as a whole, step a's effect row with it
         assertThat(effects(id)).isEmpty();
+        // the history shows nothing of it, so the admin API reports the instance's dead letters beside its status (G155)
+        durableQueues.queueMessageAsDeadLetterMessage(EventLogDurableWorkflows.queueName(NAME), Message.of(new Resume(id, 1)), new IllegalStateException("another generation"));
+        var api = new DefaultDurableWorkflowsApi(new EssentialsSecurityProvider.AllAccessSecurityProvider(), workflows, workflows.queries(), PhaseFiveFlow.registry());
+        var detail = api.getInstance("admin", NAME, id).orElseThrow();
+        assertThat(detail.instance().status()).isEqualTo("RUNNING");
+        assertThat(detail.deadLetters().count()).isEqualTo(1);
+        assertThat(detail.deadLetters().lastErrorType()).isEqualTo(WorkflowLimitExceededException.class.getName());
+        assertThat(detail.deadLetters().lastError()).contains("maxScheduledPerTransition");
+        assertThat(detail.deadLetters().truncated()).isFalse();
+        assertThat(workflows.deadLetters(NAME, WorkflowId.of("nobody"))).isEqualTo(new WorkflowDeadLetters(0, null, false));
     }
 
     /**

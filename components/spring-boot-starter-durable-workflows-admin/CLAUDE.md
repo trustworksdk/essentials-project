@@ -16,6 +16,8 @@ Never edit those modules for workflow work; this module exists so they need no c
   `AdminApiPrincipalResolver`. `essentials_admin` satisfies every operation. Payload redaction happens there too:
   without `essentials_workflow_payload_reader` (or `essentials_admin`) `getInstance`'s timeline payloads and `shadow`'s
   result are null and its trace payloads read `<redacted TypeName>`; payload type names always stay (G124).
+  Same role gates `getInstance`'s `deadLetters.lastError`; `lastErrorType` goes to every reader, null unless the
+  text starts with a package-qualified class name ending in `Exception` or `Error` (G155).
 - `DurableWorkflowsAdminAutoConfiguration` runs after `EssentialsAdminApiAutoConfiguration` (it needs the principal
   resolver) and on the same `essentials.admin-api.enabled` switch. It builds a `DefaultDurableWorkflowsApi` when
   `EventLogDurableWorkflows`, `WorkflowRegistry` and `EssentialsSecurityProvider` are beans and none is defined, then the

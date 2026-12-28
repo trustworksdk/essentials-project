@@ -152,7 +152,7 @@
         "tags": [
           "durable-workflows"
         ],
-        "summary": "One workflow instance with its history timeline and per-step attempts.",
+        "summary": "One workflow instance with its history timeline, per-step attempts and dead-lettered queue messages.",
         "operationId": "getWorkflowInstance",
         "parameters": [
           {
@@ -176,7 +176,7 @@
         ],
         "responses": {
           "200": {
-            "description": "200 \u2014 The instance, its timeline and its steps.",
+            "description": "200 \u2014 The instance, its timeline, its steps and its dead letters.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1584,9 +1584,43 @@
             "items": {
               "$ref": "#/components/schemas/ApiWorkflowStep"
             }
+          },
+          "deadLetters": {
+            "$ref": "#/components/schemas/ApiWorkflowDeadLetters",
+            "nullable": true,
+            "description": "Null when the queue's dead letters could not be read."
           }
         },
-        "description": "A workflow instance with its timeline and steps."
+        "description": "A workflow instance with its timeline, its steps and its dead-lettered queue messages."
+      },
+      "ApiWorkflowDeadLetters": {
+        "required": [
+          "count",
+          "truncated"
+        ],
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The examined dead letters that address the instance's current generation. One counts until it is resurrected or deleted, also when its work has been done since."
+          },
+          "lastErrorType": {
+            "type": "string",
+            "nullable": true,
+            "description": "The exception type of the last error; null unless its text starts with a package-qualified class name ending in Exception or Error."
+          },
+          "lastError": {
+            "type": "string",
+            "nullable": true,
+            "description": "The error stored with the counted dead letter queued at the latest history position (of several at that position, the one added last); null without one of the x-payload-roles."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when the workflow type's queue holds more dead letters than were examined, so count may be too low."
+          }
+        },
+        "description": "The dead-lettered queue messages of a workflow instance. Its status does not show them."
       },
       "ApiSignalRequest": {
         "required": [

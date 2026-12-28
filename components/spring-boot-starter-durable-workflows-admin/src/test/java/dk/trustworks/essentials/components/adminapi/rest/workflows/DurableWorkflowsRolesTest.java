@@ -109,6 +109,7 @@ class DurableWorkflowsRolesTest {
                 case "status" -> known ? Optional.of(status) : Optional.empty();
                 case "history" -> known ? List.of(new HistoryEvent.WorkflowStarted(WorkflowType.of("orders", 1), SECRET, Instant.parse("2026-12-01T10:00:00Z")))
                                         : List.of();
+                case "deadLetters" -> new WorkflowDeadLetters(1, "java.lang.IllegalStateException: " + SECRET, false);
                 case "cancel", "terminate" -> null;
                 case "resume" -> known;
                 case "upgrade" -> WorkflowType.of("orders", (Integer) args[2]);
@@ -276,6 +277,8 @@ class DurableWorkflowsRolesTest {
         getInstance().andExpect(status().isOk())
                      .andExpect(jsonPath("$.timeline[0].payloadType").value(String.class.getName()))
                      .andExpect(jsonPath("$.timeline[0].payload").doesNotExist())
+                     .andExpect(jsonPath("$.deadLetters.lastErrorType").value("java.lang.IllegalStateException"))
+                     .andExpect(jsonPath("$.deadLetters.lastError").doesNotExist())
                      .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString(SECRET))));
     }
 

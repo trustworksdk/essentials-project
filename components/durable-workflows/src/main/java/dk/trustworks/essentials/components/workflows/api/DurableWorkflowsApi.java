@@ -33,7 +33,7 @@ import java.util.*;
  * Application payloads in a response need {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER} (or
  * {@code ESSENTIALS_ADMIN}), like the queues' {@code QUEUE_PAYLOAD_READER}. Without it the payload JSON is
  * {@code null} and the payload type name stays: in {@link #getInstance} each timeline entry's {@code payload}
- * (and the payload in an ignored fact's summary, written as {@code <redacted TypeName>}), in {@link #shadow} the
+ * (and the payload in an ignored fact's summary, written as {@code <redacted TypeName>}) and the dead letters' {@code lastError}, in {@link #shadow} the
  * {@code result} and each trace line's payloads (written as {@code <redacted TypeName>}).
  */
 public interface DurableWorkflowsApi {
@@ -47,8 +47,11 @@ public interface DurableWorkflowsApi {
                                           long offset, int limit);
 
     /**
-     * An instance read from its history, with its timeline and steps; empty when it does not exist. The timeline's
-     * payloads are {@code null} unless the caller holds {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER}
+     * An instance read from its history, with its timeline and steps, and its dead letters read from the queue; empty when
+     * it does not exist. The timeline's payloads and the dead letters' error text are {@code null} unless the caller holds
+     * {@link DurableWorkflowsRoles#WORKFLOW_PAYLOAD_READER}. The error's exception type is given to every
+     * reader; it is {@code null} unless the text starts with a package-qualified class name ending in {@code Exception} or
+     * {@code Error} ({@link ApiWorkflowDeadLetters}). {@link #getInstances} does not show dead letters
      */
     Optional<ApiWorkflowInstanceDetail> getInstance(Object principal, WorkflowName type, WorkflowId id);
 
@@ -63,7 +66,8 @@ public interface DurableWorkflowsApi {
 
     /**
      * Runs the instance's open steps now, a step waiting for its retry backoff included, and re-queues its pending
-     * timers (a queued {@code Resume}). Refused for a stopped or diverged instance
+     * timers (a queued {@code Resume}), also when their messages were dead-lettered. The dead letters themselves stay in
+     * the queue. Refused for a stopped or diverged instance
      *
      * @return false when the instance does not exist
      */

@@ -16,11 +16,13 @@
 
 package dk.trustworks.essentials.components.workflows.persistence;
 
+import dk.trustworks.essentials.components.foundation.messaging.queue.*;
+import dk.trustworks.essentials.components.queue.shardowned.adapter.ShardOwnedQueuedMessage;
 import dk.trustworks.essentials.components.workflows.*;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
-import java.util.Set;
+import java.time.*;
+import java.util.*;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -41,6 +43,66 @@ class EventLogDurableWorkflowsTest {
                                                                                         .hasMessageContaining("Busy");
         assertThatThrownBy(() -> builder.setParallelConsumers(null, 2)).hasMessageContaining("No type provided");
         assertThat(builder.setParallelConsumers(WorkflowName.of("Busy"), 16)).isSameAs(builder);
+    }
+
+    private static final WorkflowId STUCK = WorkflowId.of("stuck");
+
+    private static final Instant    ADDED = Instant.parse("2026-12-11T10:00:00Z");
+
+    private static QueuedMessage deadLetter(Object payload, long historyOrder, String error) {
+        return deadLetter(payload, historyOrder, ADDED, error);
+    }
+
+    /** @param addedAt null as the shard-owned queues return it for a dead letter; hence their message type, which allows it */
+    private static QueuedMessage deadLetter(Object payload, long historyOrder, Instant addedAt, String error) {
+        return ShardOwnedQueuedMessage.read(QueueEntryId.random(), QueueName.of("wf:Test"),
+                                            Message.of(payload, MessageMetaData.of(EventLogDurableWorkflows.HISTORY_ORDER_METADATA_KEY, String.valueOf(historyOrder))),
+                                            1, addedAt, null, true, error);
+    }
+
+    @Test
+    void of_dead_letters_at_the_same_history_position_the_one_with_the_latest_added_timestamp_gives_the_last_error() {
+        var before = deadLetter(new Resume(STUCK, 1), 4, ADDED, "before the retry");
+        var after  = deadLetter(new Resume(STUCK, 1), 4, ADDED.plusSeconds(60), "after the retry");
+
+        // PostgresqlDurableQueues returns dead letters in no fixed order
+        assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 1, List.of(before, after)).lastError()).isEqualTo("after the retry");
+        assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 1, List.of(after, before)).lastError()).isEqualTo("after the retry");
+    }
+
+    @Test
+    void of_dead_letters_at_the_same_history_position_without_added_timestamps_the_last_returned_gives_the_last_error() {
+        // the shard-owned queues return dead letters oldest first
+        var page = List.of(deadLetter(new Resume(STUCK, 1), 4, null, "before the retry"),
+                           deadLetter(new Resume(STUCK, 1), 4, null, "after the retry"),
+                           deadLetter(new Resume(STUCK, 1), 3, null, "an earlier position"));
+
+        assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 1, page).lastError()).isEqualTo("after the retry");
+    }
+
+    @Test
+    void the_dead_letters_of_an_instance_are_those_of_its_current_generation_with_the_error_at_the_latest_history_position() {
+        var step = StepId.of("a");
+        var page = List.of(deadLetter(new RunActivity(STUCK, 1, step, 1), 5, "latest"),
+                           deadLetter(new FireTimer(STUCK, 1, TimerId.of("t"), Instant.EPOCH), 3, "earlier"),
+                           deadLetter(new ActivityDeadline(STUCK, 1, step, 1), 2, "earlier"),
+                           deadLetter(new Resume(STUCK, 1), 1, "earlier"),
+                           deadLetter(new RunActivity(STUCK, 0, step, 1), 9, "an older generation"),
+                           deadLetter(new Resume(WorkflowId.of("other"), 1), 9, "another instance"),
+                           deadLetter("not a workflow message", 9, "foreign"));
+
+        assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 1, page)).isEqualTo(new WorkflowDeadLetters(4, "latest", false));
+        assertThat(EventLogDurableWorkflows.deadLettersOf(WorkflowId.of("healthy"), 1, page)).isEqualTo(new WorkflowDeadLetters(0, null, false));
+    }
+
+    @Test
+    void more_dead_letters_than_one_read_examines_are_reported_as_truncated() {
+        var full = Collections.nCopies(EventLogDurableWorkflows.MAX_DEAD_LETTERS_EXAMINED, deadLetter(new Resume(WorkflowId.of("other"), 0), 1, "x"));
+        var beyond = new ArrayList<>(full);
+        beyond.add(deadLetter(new Resume(STUCK, 0), 1, "not examined"));
+
+        assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 0, full)).isEqualTo(new WorkflowDeadLetters(0, null, false));
+        assertThat(EventLogDurableWorkflows.deadLettersOf(STUCK, 0, beyond)).isEqualTo(new WorkflowDeadLetters(0, null, true));
     }
 
     @Test

@@ -130,7 +130,8 @@ class DurableWorkflowsControllerTest {
         var detail = new ApiWorkflowInstanceDetail(instance(),
                                                    List.of(new ApiTimelineEntry(0, STARTED, "fact", "WorkflowStarted", null, null, "started", "com.acme.OrderInput", payload)),
                                                    List.of(new ApiWorkflowStep("reserve", "reserve-stock", "com.acme.Reserve", "COMPLETED", STARTED,
-                                                                               List.of(new ApiStepAttempt(1, STARTED, "node-1", "COMPLETED", null, null)), "reserve-stock")));
+                                                                               List.of(new ApiStepAttempt(1, STARTED, "node-1", "COMPLETED", null, null)), "reserve-stock")),
+                                                   new ApiWorkflowDeadLetters(2, "java.lang.IllegalStateException", null, true));
         when(api.getInstance("test-principal", WorkflowName.of("orders"), WorkflowId.of("w-1"))).thenReturn(Optional.of(detail));
 
         mockMvc.perform(get(INSTANCE))
@@ -144,7 +145,10 @@ class DurableWorkflowsControllerTest {
                .andExpect(jsonPath("$.steps[0].state").value("COMPLETED"))
                .andExpect(jsonPath("$.steps[0].scheduledAs").value("reserve-stock"))
                .andExpect(jsonPath("$.steps[0].attempts[0].attempt").value(1))
-               .andExpect(jsonPath("$.steps[0].attempts[0].worker").value("node-1"));
+               .andExpect(jsonPath("$.steps[0].attempts[0].worker").value("node-1"))
+               .andExpect(jsonPath("$.deadLetters.count").value(2))
+               .andExpect(jsonPath("$.deadLetters.lastErrorType").value("java.lang.IllegalStateException"))
+               .andExpect(jsonPath("$.deadLetters.truncated").value(true));
     }
 
     @Test

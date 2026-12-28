@@ -100,6 +100,16 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      */
     public static final String VERSION_MISSING_WAITS_METADATA_KEY = "versionMissingWaits";
 
+    /** The most dead letters of a workflow type's queue {@link #deadLetters} examines */
+    static final int MAX_DEAD_LETTERS_EXAMINED = 500;
+
+    /**
+     * By history order, then by added timestamp: a dead-lettered transition leaves the history as it was, so messages queued
+     * by repeated resumes share their history order. The shard-owned queues return no added timestamp for a dead letter
+     */
+    private static final Comparator<QueuedMessage> QUEUED_LATER = Comparator.comparingLong(EventLogDurableWorkflows::historyOrder)
+                                                                            .thenComparing(QueuedMessage::getAddedTimestamp, Comparator.nullsFirst(Comparator.naturalOrder()));
+
     private static final String TRANSITION_SAVEPOINT = "wf_transition";
     private static final String ACTIVITY_SAVEPOINT   = "wf_activity";
 
@@ -559,6 +569,46 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
             log.debug("Purged {} stopped instance(s) of {} with no history entry after {} (at most {})", purged, type, stoppedBefore, maxInstances);
             return purged;
         });
+    }
+
+    /**
+     * {@inheritDoc}
+     * <p>
+     * Examines up to {@value #MAX_DEAD_LETTERS_EXAMINED} dead letters in one page: {@code PostgresqlDurableQueues} reads
+     * them in no fixed order, so further pages could repeat or skip some. The queue is read after the generation, in no
+     * unit of work of this engine unless the caller has one: the shard-owned queues read on a connection of their own.
+     */
+    @Override
+    public WorkflowDeadLetters deadLetters(WorkflowName type, WorkflowId id) {
+        requireNonNull(type, "No type provided");
+        requireNonNull(id, "No id provided");
+        var generation = inUnitOfWork(() -> readGeneration(type, id, false));
+        if (generation.isEmpty()) {
+            return new WorkflowDeadLetters(0, null, false);
+        }
+        // one more than is examined, to tell whether the queue holds more
+        return deadLettersOf(id, generation.get(),
+                             durableQueues.getDeadLetterMessages(queueName(type), DurableQueues.QueueingSortOrder.ASC, 0, MAX_DEAD_LETTERS_EXAMINED + 1L));
+    }
+
+    static WorkflowDeadLetters deadLettersOf(WorkflowId id, int generation, List<QueuedMessage> page) {
+        var ofInstance = page.stream()
+                             .limit(MAX_DEAD_LETTERS_EXAMINED)
+                             .filter(message -> addresses(message.getPayload(), id, generation))
+                             .toList();
+        // on a full tie the later one of the page: the shard-owned queues return dead letters oldest first
+        var latest = ofInstance.stream().reduce((a, b) -> QUEUED_LATER.compare(b, a) >= 0 ? b : a);
+        return new WorkflowDeadLetters(ofInstance.size(), latest.map(QueuedMessage::getLastDeliveryError).orElse(null), page.size() > MAX_DEAD_LETTERS_EXAMINED);
+    }
+
+    private static boolean addresses(Object payload, WorkflowId id, int generation) {
+        return switch (payload) {
+            case RunActivity run -> run.generation() == generation && run.workflowId().equals(id);
+            case FireTimer fire -> fire.generation() == generation && fire.workflowId().equals(id);
+            case ActivityDeadline deadline -> deadline.generation() == generation && deadline.workflowId().equals(id);
+            case Resume resume -> resume.generation() == generation && resume.workflowId().equals(id);
+            case null, default -> false;
+        };
     }
 
     /**

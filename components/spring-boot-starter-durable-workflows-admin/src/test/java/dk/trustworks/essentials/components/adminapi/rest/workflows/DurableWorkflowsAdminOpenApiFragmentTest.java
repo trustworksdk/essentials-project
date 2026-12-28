@@ -71,6 +71,7 @@ class DurableWorkflowsAdminOpenApiFragmentTest {
             Map.entry("ApiStepAttempt", Set.of()),
             Map.entry("ApiWorkflowStep", Set.of("step", "state", "attempts")),
             Map.entry("ApiWorkflowInstanceDetail", Set.of("instance", "timeline", "steps")),
+            Map.entry("ApiWorkflowDeadLetters", Set.of()),
             Map.entry("ApiSignalRequest", Set.of("payloadType", "payload")),
             Map.entry("ApiReasonRequest", Set.of()),
             Map.entry("DurableWorkflowsActionResult", Set.of()),

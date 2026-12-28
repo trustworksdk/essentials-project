@@ -150,6 +150,16 @@ public interface DurableWorkflows {
     List<HistoryEvent> history(WorkflowName type, WorkflowId id);
 
     /**
+     * Reads which dead letters of the workflow type's queue ({@code wf:<name>}) address the instance's current
+     * generation (G155): work that was given up with nothing recorded in the history, which {@link #status} therefore
+     * does not show. One bounded read of the queue's dead letters; {@link WorkflowDeadLetters#truncated()} tells when
+     * the queue held more.
+     *
+     * @return the count and the last error; a count of 0 when none is found or the instance does not exist
+     */
+    WorkflowDeadLetters deadLetters(WorkflowName type, WorkflowId id);
+
+    /**
      * Permanently deletes the bookkeeping rows of up to {@code maxInstances} stopped instances of {@code type}, those
      * with the oldest last history entry first (decision G154). The engine never purges on its own: nothing is deleted
      * unless this is called.

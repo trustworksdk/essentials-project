@@ -472,7 +472,7 @@ class WorkflowsUiContractParityTest {
         }
         assertThat(applicable).as("the condition each action button of the detail is enabled under")
                               .containsOnly(Map.entry("signal", "!stopped"),
-                                            Map.entry("retry", "!stopped && !!i.currentStep"),
+                                            Map.entry("retry", "!stopped && hasOpenWork(i)"),
                                             Map.entry("resume", "diverged"),
                                             Map.entry("upgrade", "!ended"),
                                             Map.entry("cancel", "!stopped"),

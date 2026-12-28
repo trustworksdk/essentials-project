@@ -304,6 +304,36 @@
             'GET /workflows/instances', true);
     }
 
+    /* What Retry queues again: the open steps (the first is currentStep) and the pending timers. */
+    const hasOpenWork = (i) => !!i.currentStep || !!i.nextTimer;
+
+    /* The instance's dead-lettered queue messages. The history, and so the status, shows nothing of them. */
+    function deadLetterBanner(i, dead) {
+        const banner = (kind, title, body) => `<div class="banner banner-${kind}"><span aria-hidden="true">▲</span><div><strong>${title}</strong><br>${body}</div></div>`;
+        if (!dead) {
+            return banner('warning', 'Dead letters unknown', `The dead letters of queue <span class="mono">wf:${esc(i.type)}</span> could not be read; the server log says why.`);
+        }
+        const more = `Queue <span class="mono">wf:${esc(i.type)}</span> holds more dead letters than were examined, so there may be more of this instance.`;
+        if (!dead.count) {
+            return dead.truncated ? banner('warning', 'No dead letter found, but not all were examined', more) : '';
+        }
+        let next = `Fix the cause first (deploy a fix or raise the limit), then press <em>Retry step now</em>: it queues the open steps and pending timers again.`;
+        if (ENDED.has(i.status)) {
+            next = 'The instance has ended and waits for none of them.';
+        } else if (i.status === 'DIVERGED') {
+            next = 'The instance has diverged: deploy a definition that replays its history, then press <em>Resume</em>.';
+        } else if (!hasOpenWork(i)) {
+            next = 'The instance has no open step or pending timer, so it waits for none of them.';
+        }
+        const error = dead.lastError
+            ? `<details class="wf-payload"><summary><span class="mono">${esc(dead.lastErrorType ?? 'last error')}</span></summary><pre class="code wf-pre">${esc(dead.lastError)}</pre></details>`
+            : dead.lastErrorType ? `<br>Last error: <span class="mono">${esc(dead.lastErrorType)}</span>` : '';
+        return banner(ENDED.has(i.status) ? 'warning' : 'critical', `${num(dead.count)} dead-lettered message${dead.count === 1 ? '' : 's'}`,
+            `The queue gave up on work of this instance; the status does not show it. ${next}
+             A dead letter stays counted until it is resurrected or deleted in queue <span class="mono">wf:${esc(i.type)}</span>, also when its work has been done since.
+             ${dead.truncated ? more : ''}${error}`);
+    }
+
     async function detailCard() {
         const { type, workflowId } = wf.selected;
         /* The flash belongs to this render of this instance: read and clear it before the load, so a failed load
@@ -330,7 +360,7 @@
 
         const actions = `<div class="toolbar wf-actions" data-type="${esc(i.type)}" data-id="${esc(i.workflowId)}" data-version="${esc(i.version)}">
             <button class="btn btn-sm" data-wf-action="signal" ${writeAttrs(!stopped, stoppedWhy)}>Signal…</button>
-            <button class="btn btn-sm" data-wf-action="retry" ${writeAttrs(!stopped && !!i.currentStep, diverged ? divergedWhy : 'No step to retry')}>Retry step now</button>
+            <button class="btn btn-sm" data-wf-action="retry" ${writeAttrs(!stopped && hasOpenWork(i), diverged ? divergedWhy : 'No open step or pending timer to queue again')}>Retry step now</button>
             <button class="btn btn-sm" data-wf-action="resume" ${writeAttrs(diverged,'Only a diverged instance resumes')}>Resume</button>
             <button class="btn btn-sm" data-wf-action="upgrade" ${writeAttrs(!ended, 'The instance has ended')}>Upgrade…</button>
             <button class="btn btn-sm" data-wf-shadow-this title="Fill in the shadow run below for this instance, under the newest version when there is one">Shadow run…</button>
@@ -346,7 +376,8 @@
             ${tile('Started', ts(i.startedAt), `updated ${ts(i.updatedAt)}`)}
           </div>
           ${i.lastError ? `<div class="banner banner-critical"><span aria-hidden="true">■</span><div><strong>Last error</strong><br>
-             <span class="mono">${esc(i.lastError)}</span></div></div>` : ''}`;
+             <span class="mono">${esc(i.lastError)}</span></div></div>` : ''}
+          ${deadLetterBanner(i, detail.deadLetters)}`;
 
         const stepRows = detail.steps.flatMap((s) => {
             const current = s.step === i.currentStep && s.state !== 'DROPPED';
@@ -585,8 +616,9 @@
                     body: JSON.stringify({ payloadType: field('wfSignalType'), payload: parseJson(field('wfSignalPayload'), 'The payload') }) })
             },
             retry: {
-                title: 'Retry the current step now?', confirmLabel: 'Retry now', danger: false,
-                body: `<p>Starts the next attempt of the current step of ${who} at once, instead of waiting for its back-off.</p>`,
+                title: 'Retry the open work now?', confirmLabel: 'Retry now', danger: false,
+                body: `<p>Queues the open steps of ${who} again at once, instead of waiting for a back-off, and its pending timers for
+                       their due time. This also restarts work whose queue message was dead-lettered.</p>`,
                 run: () => api(`/workflows/instances/${enc(type)}/${enc(id)}/retry`, { method: 'POST' })
             },
             resume: {

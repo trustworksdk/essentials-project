@@ -33,7 +33,8 @@ List (type, version, status chips, paging of 25; running counts per version with
 instance (summary tiles, last error, actions, steps with their attempts and the current step marked, the timeline of
 facts, effects and engine records), and a shadow form (type, version, optional workflow id for a live shadow, input,
 stubs and signals as JSON, mode, clock start as a local date-time picker sent as an instant) showing outcome, replayed, unstubbed, the result (or its type when
-redacted) and the trace, plus "Previewed the upgrade from version N" when `upgradeFromVersion` is set. An instance's detail has *Shadow run…*, which fills that form for the instance
+redacted) and the trace, plus "Previewed the upgrade from version N" when `upgradeFromVersion` is set. A banner in an instance's detail shows its dead letters (`deadLetterBanner`, G155) with the action for its status (the list does not show them);
+*Retry step now* is enabled for an open step or a pending timer. The detail also has *Shadow run…*, which fills that form for the instance
 (newest registered version above its own, `LENIENT`) without running it. An `input` listener copies each edited field of the form into `wf.shadow` (`SHADOW_FIELDS`), so a re-render keeps it. *Check upgrade*
 is the read-only dry run of *Upgrade all* (`GET …/upgrade-check`, reader role only, so not gated on `write`): asks for
 the target version, then lists would upgrade / would be refused (with reasons) / retry later (each a collapsed, scrolling list with its count, so hundreds of ids keep the buttons on screen) and says
