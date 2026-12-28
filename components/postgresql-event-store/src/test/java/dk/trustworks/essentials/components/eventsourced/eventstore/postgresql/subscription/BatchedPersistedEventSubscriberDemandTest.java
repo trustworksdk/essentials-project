@@ -55,6 +55,18 @@ class BatchedPersistedEventSubscriberDemandTest {
      * Run once, after the subscriber took the collected events for a batch and before it has updated their count
      */
     private final AtomicReference<Runnable> onceEventsAreTaken = new AtomicReference<>();
+    /**
+     * What the error handler does after it has requested its 1 event
+     */
+    private final AtomicReference<Runnable> onSkip             = new AtomicReference<>(() -> { });
+    /**
+     * Every {@link EventStoreSubscription#request(long)}, also one made after the subscriber was stopped
+     */
+    private final List<Long>                requestCalls       = new CopyOnWriteArrayList<>();
+    private final SubscriptionResumePoint   resumePoint        = new SubscriptionResumePoint(SUBSCRIBER_ID,
+                                                                                             ORDERS,
+                                                                                             GlobalEventOrder.FIRST_GLOBAL_EVENT_ORDER,
+                                                                                             OffsetDateTime.now());
     private long                            delivered;
     private BatchedPersistedEventSubscriber subscriber;
 
@@ -127,6 +139,44 @@ class BatchedPersistedEventSubscriberDemandTest {
         deliver(1);
         awaitHandledBatches(1);
         Awaitility.await().untilAsserted(() -> assertThat(outstanding()).isEqualTo(10));
+    }
+
+    @Test
+    void a_skipped_batch_requests_as_many_events_as_it_held_so_the_next_batch_can_be_full() {
+        var failing = new AtomicBoolean(true);
+        // Longer than the test: only a full batch is handled
+        subscribe(100, 100, Duration.ofMinutes(1), events -> {
+            if (failing.get()) {
+                throw new IllegalStateException("Intentional failure");
+            }
+            handledBatches.add(events.size());
+            return events.size();
+        });
+
+        deliver(100);
+        Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(outstanding()).isEqualTo(100));
+        assertThat(skipped).hasValue(1);
+
+        failing.set(false);
+        deliver(100);
+        awaitHandledBatches(1);
+        assertThat(handledBatches).containsExactly(100);
+    }
+
+    @Test
+    void a_skipped_batch_requests_nothing_more_once_the_error_handler_has_stopped_the_subscriber() {
+        onSkip.set(() -> subscriber.dispose());
+        subscribe(100, 100, Duration.ofMinutes(1), events -> {
+            throw new IllegalStateException("Intentional failure");
+        });
+
+        deliver(100);
+
+        // The resume point moves past the batch after everything the subscriber requests for it
+        Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> assertThat(resumePoint.getResumeFromAndIncluding()).isEqualTo(GlobalEventOrder.of(101)));
+        assertThat(skipped).hasValue(1);
+        // On subscribe, and by the error handler
+        assertThat(requestCalls).containsExactly(100L, 1L);
     }
 
     @Test
@@ -288,12 +338,10 @@ class BatchedPersistedEventSubscriberDemandTest {
         var subscription = mock(EventStoreSubscription.class);
         when(subscription.subscriberId()).thenReturn(SUBSCRIBER_ID);
         when(subscription.aggregateType()).thenReturn(ORDERS);
-        when(subscription.currentResumePoint()).thenReturn(Optional.of(new SubscriptionResumePoint(SUBSCRIBER_ID,
-                                                                                                    ORDERS,
-                                                                                                    GlobalEventOrder.FIRST_GLOBAL_EVENT_ORDER,
-                                                                                                    OffsetDateTime.now())));
+        when(subscription.currentResumePoint()).thenReturn(Optional.of(resumePoint));
         // What the subscriptions of the EventStoreSubscriptionManager do
         doAnswer(invocation -> {
+            requestCalls.add(invocation.getArgument(0));
             subscriber.requestEvents(invocation.getArgument(0));
             return null;
         }).when(subscription).request(anyLong());
@@ -308,6 +356,7 @@ class BatchedPersistedEventSubscriberDemandTest {
                                                          subscription,
                                                          (event, failure) -> {
                                                              subscription.request(1);
+                                                             onSkip.get().run();
                                                              skipped.incrementAndGet();
                                                          },
                                                          Retry.backoff(Long.MAX_VALUE, Duration.ofMinutes(1)).filter(IOExceptionUtil::isIOException),

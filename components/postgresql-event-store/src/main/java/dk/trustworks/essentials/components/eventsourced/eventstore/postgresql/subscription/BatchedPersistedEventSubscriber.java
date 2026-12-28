@@ -781,8 +781,13 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                                acknowledgeGivenUp(immutableBatch);
                                noLongerOutstanding(immutableBatch);
                                movedPast(lastEvent);
-                               // Requests the next event(s) itself
+                               // Requests 1 event itself, unless it is a custom one that requests another number
                                onErrorHandler.accept(lastEvent, failure.getCause());
+                               // The rest of what the batch held: an event handler that returns the size of the batch it was
+                               // given never wins lost demand back. Nothing if the error handler stopped the subscriber
+                               if (immutableBatch.size() > 1 && !isStopped()) {
+                                   requestUpToMaxOutstanding(immutableBatch.size() - 1, lastEvent);
+                               }
                            }
                        });
     }
