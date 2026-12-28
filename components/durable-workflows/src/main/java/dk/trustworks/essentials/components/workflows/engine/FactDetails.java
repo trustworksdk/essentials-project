@@ -33,9 +33,12 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * @param signalAccepted    for a signal: true when the engine has accepted this very signal before, so its id being
  *                          known already does not make it a redelivery: a signal carried over by a
  *                          {@code continueAsNew}, or a recorded one that is replayed
+ * @param answeredAttempt   for a step's result given from outside ({@code completeActivity} or {@code failActivity}): the
+ *                          attempt its token names, recorded as {@link FactIgnored#attempt()} when the result is
+ *                          ignored; {@code null} otherwise
  */
-public record FactDetails(String businessKey, List<String> previousSignalIds, String signalId, boolean signalAccepted) {
-    private static final FactDetails NONE = new FactDetails(null, List.of(), null, false);
+public record FactDetails(String businessKey, List<String> previousSignalIds, String signalId, boolean signalAccepted, Integer answeredAttempt) {
+    private static final FactDetails NONE = new FactDetails(null, List.of(), null, false, null);
 
     public FactDetails {
         previousSignalIds = List.copyOf(requireNonNull(previousSignalIds, "No previousSignalIds provided"));
@@ -50,7 +53,7 @@ public record FactDetails(String businessKey, List<String> previousSignalIds, St
      * @param businessKey the optional business key, or {@code null}
      */
     public static FactDetails ofStart(String businessKey) {
-        return businessKey == null ? NONE : new FactDetails(businessKey, List.of(), null, false);
+        return businessKey == null ? NONE : new FactDetails(businessKey, List.of(), null, false, null);
     }
 
     /**
@@ -59,7 +62,16 @@ public record FactDetails(String businessKey, List<String> previousSignalIds, St
      * @param signalId the optional signal id, or {@code null}
      */
     public static FactDetails ofSignal(String signalId) {
-        return signalId == null ? NONE : new FactDetails(null, List.of(), signalId, false);
+        return signalId == null ? NONE : new FactDetails(null, List.of(), signalId, false, null);
+    }
+
+    /**
+     * A step's result given from outside.
+     *
+     * @param attempt the attempt the answer's token names
+     */
+    public static FactDetails ofOutsideAnswer(int attempt) {
+        return new FactDetails(null, List.of(), null, false, attempt);
     }
 
     /**
@@ -68,8 +80,8 @@ public record FactDetails(String businessKey, List<String> previousSignalIds, St
      */
     public static FactDetails of(FactEvent event) {
         return switch (requireNonNull(event, "No event provided")) {
-            case WorkflowStarted started -> new FactDetails(started.businessKey(), started.previousSignalIds(), null, false);
-            case SignalReceived signal -> new FactDetails(null, List.of(), signal.signalId(), true);
+            case WorkflowStarted started -> new FactDetails(started.businessKey(), started.previousSignalIds(), null, false, null);
+            case SignalReceived signal -> new FactDetails(null, List.of(), signal.signalId(), true, null);
             default -> NONE;
         };
     }

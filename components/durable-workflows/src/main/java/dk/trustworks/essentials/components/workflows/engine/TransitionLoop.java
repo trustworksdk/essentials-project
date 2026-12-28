@@ -167,7 +167,7 @@ public final class TransitionLoop {
             var next = generation(continued.nextGeneration());
             var history = new ArrayList<>(next.store.load(type, id));
             var last = next.transition(definition, id, new Fact.Started(continued.input()), continued.at(), history,
-                                       new FactDetails(businessKey, List.copyOf(receivedIds), null, false));
+                                       new FactDetails(businessKey, List.copyOf(receivedIds), null, false, null));
             if (continuedAsNew(last).isPresent()) {
                 throw new IllegalStateException("Workflow " + definition.type() + "/" + id + " asked for ContinueAsNew again in the first decide of generation " +
                                                 continued.nextGeneration() + "; a generation must do something before it continues as new");
@@ -301,9 +301,11 @@ public final class TransitionLoop {
 
     /**
      * {@link #transition(WorkflowDefinition, WorkflowId, Fact, Instant, List)} that records {@code details} with a
-     * {@link Fact.Started} or a {@link Fact.SignalReceived}; ignored for any other fact. A signal whose id the instance
+     * {@link Fact.Started}, a {@link Fact.SignalReceived} or an ignored step result
+     * ({@link FactDetails#answeredAttempt()}); ignored for any other fact. A signal whose id the instance
      * has already received ({@link HistoryView#hasReceivedSignal}) is recorded as {@link FactIgnored}, unless
-     * {@link FactDetails#signalAccepted()}.
+     * {@link FactDetails#signalAccepted()}. A repeated answer from outside is recorded each time here: the caller checks
+     * {@link HistoryView#hasIgnoredAnswer} first.
      */
     @SuppressWarnings("unchecked")
     public <STATE> TransitionResult<STATE> transition(WorkflowDefinition<?, STATE> definition, WorkflowId id, Fact fact, Instant at,
@@ -341,7 +343,7 @@ public final class TransitionLoop {
             state = fold(definition, id, history);
             var ignoreReason = ignoreReason(view, fact, details);
             if (ignoreReason != null) {
-                var ignored = new FactIgnored(fact, ignoreReason, at);
+                var ignored = new FactIgnored(fact, ignoreReason, at, details.answeredAttempt());
                 limits.checkHistorySize(type.name(), id, history.size(), 1);
                 store.append(type.name(), id, history.size(), List.of(ignored));
                 view.apply(ignored);

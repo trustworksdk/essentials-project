@@ -57,6 +57,8 @@ public final class HistoryView {
     private final Map<StepId, Integer>               openStepOrders     = new LinkedHashMap<>();
     /** The stored position of each pending timer's {@code TimerStarted} */
     private final Map<TimerId, Integer>              pendingTimerOrders = new HashMap<>();
+    /** The attempts with an ignored answer from outside, in the order recorded */
+    private final Set<IgnoredAnswer>                 ignoredAnswers     = new LinkedHashSet<>();
 
     private HistoryView() {
     }
@@ -129,6 +131,7 @@ public final class HistoryView {
      * @param signalIds       the ids of the signals received, in the order they arrived
      * @param previousSignalIds the signal ids this generation was started with ({@link WorkflowStarted#previousSignalIds()})
      * @param openStepOrders  per open step, the position in the stored history of its {@code ActivityScheduled}
+     * @param ignoredAnswers  the attempts with an ignored answer from outside ({@link #hasIgnoredAnswer})
      */
     public record Memento(WorkflowType type,
                           List<ActivityScheduled> scheduled,
@@ -147,7 +150,8 @@ public final class HistoryView {
                           boolean cancelRequested,
                           List<String> signalIds,
                           List<String> previousSignalIds,
-                          List<StepOrder> openStepOrders) {
+                          List<StepOrder> openStepOrders,
+                          List<IgnoredAnswer> ignoredAnswers) {
         public Memento {
             scheduled = List.copyOf(requireNonNull(scheduled, "No scheduled provided"));
             closedSteps = List.copyOf(requireNonNull(closedSteps, "No closedSteps provided"));
@@ -158,7 +162,16 @@ public final class HistoryView {
             signalIds = List.copyOf(requireNonNull(signalIds, "No signalIds provided"));
             previousSignalIds = List.copyOf(requireNonNull(previousSignalIds, "No previousSignalIds provided"));
             openStepOrders = List.copyOf(requireNonNull(openStepOrders, "No openStepOrders provided"));
+            ignoredAnswers = List.copyOf(requireNonNull(ignoredAnswers, "No ignoredAnswers provided"));
         }
+    }
+
+    /**
+     * An attempt with an ignored answer from outside, in a {@link Memento}
+     *
+     * @param step the step id the answer's token names, also when an upgrade has renamed the step since
+     */
+    public record IgnoredAnswer(StepId step, int attempt) {
     }
 
     /**
@@ -203,7 +216,8 @@ public final class HistoryView {
                            cancelRequested,
                            List.copyOf(signalIds),
                            List.copyOf(previousSignalIds),
-                           openStepOrders.entrySet().stream().map(e -> new StepOrder(e.getKey(), e.getValue())).toList());
+                           openStepOrders.entrySet().stream().map(e -> new StepOrder(e.getKey(), e.getValue())).toList(),
+                           List.copyOf(ignoredAnswers));
     }
 
     /**
@@ -233,6 +247,7 @@ public final class HistoryView {
         view.cancelRequested = memento.cancelRequested();
         view.signalIds.addAll(memento.signalIds());
         view.previousSignalIds.addAll(memento.previousSignalIds());
+        view.ignoredAnswers.addAll(memento.ignoredAnswers());
         return view;
     }
 
@@ -257,6 +272,7 @@ public final class HistoryView {
         copy.previousSignalIds.addAll(previousSignalIds);
         copy.openStepOrders.putAll(openStepOrders);
         copy.pendingTimerOrders.putAll(pendingTimerOrders);
+        copy.ignoredAnswers.addAll(ignoredAnswers);
         return copy;
     }
 
@@ -334,6 +350,14 @@ public final class HistoryView {
             }
             case WorkflowContinuedAsNew ignored -> status = WorkflowInstanceStatus.COMPLETED;
             case FactIgnored ignored -> {
+                if (ignored.attempt() != null) {
+                    switch (ignored.fact()) {
+                        case Fact.ActivityCompleted completed -> ignoredAnswers.add(new IgnoredAnswer(completed.step(), ignored.attempt()));
+                        case Fact.ActivityFailed failed -> ignoredAnswers.add(new IgnoredAnswer(failed.step(), ignored.attempt()));
+                        default -> {
+                        }
+                    }
+                }
             }
             case WorkflowUpgraded upgraded -> {
                 type = upgraded.to();
@@ -516,6 +540,16 @@ public final class HistoryView {
      */
     public boolean hasReceivedSignal(String signalId) {
         return signalId != null && (signalIds.contains(signalId) || previousSignalIds.contains(signalId));
+    }
+
+    /**
+     * @param step    the step id the answer's token names
+     * @param attempt the attempt the answer's token names
+     * @return true when this generation's history holds a {@link FactIgnored} for an answer from outside
+     * ({@code completeActivity} or {@code failActivity}) to that attempt, so a further ignored one is not recorded
+     */
+    public boolean hasIgnoredAnswer(StepId step, int attempt) {
+        return ignoredAnswers.contains(new IgnoredAnswer(requireNonNull(step, "No step provided"), attempt));
     }
 
     /**

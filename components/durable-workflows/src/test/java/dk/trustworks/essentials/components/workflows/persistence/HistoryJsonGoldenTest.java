@@ -97,6 +97,8 @@ class HistoryJsonGoldenTest {
         records.put("WorkflowResumed", new HistoryEvent.WorkflowResumed("resumed", AT));
         records.put("FactIgnored-Started", new FactIgnored(new Fact.Started(new GoldenPayloads.PlaceOrder("o-1", BigDecimal.ONE, 1)), "instance is COMPLETED", AT));
         records.put("FactIgnored-ActivityCompleted", new FactIgnored(new Fact.ActivityCompleted(STEP, new GoldenPayloads.Reserved("r-1")), "step 'reserve' has already completed or failed", AT));
+        records.put("FactIgnored-ActivityCompleted-attempt", new FactIgnored(new Fact.ActivityCompleted(STEP, new GoldenPayloads.Reserved("r-1")),
+                                                                             "step 'reserve' has already completed or failed", AT, 2));
         records.put("FactIgnored-ActivityFailed", new FactIgnored(new Fact.ActivityFailed(STEP, new Failure("java.lang.IllegalStateException", "boom", false)), "instance is FAILED", AT));
         records.put("FactIgnored-TimerFired", new FactIgnored(new Fact.TimerFired(TIMER), "timer 'day-close' is not pending", AT));
         records.put("FactIgnored-SignalReceived", new FactIgnored(new Fact.SignalReceived(new GoldenPayloads.Fill("f-2", 1)), "instance is COMPLETED", AT));

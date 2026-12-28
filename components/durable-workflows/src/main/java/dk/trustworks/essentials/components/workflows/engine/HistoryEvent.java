@@ -278,10 +278,17 @@ public sealed interface HistoryEvent {
 
     /**
      * A fact that arrived when the instance could not take it: after it stopped, for a step that is not open, for a
-     * timer that is not pending, or a signal whose id was already received. Recorded, so nothing is lost, but neither
-     * folded nor decided.
+     * timer that is not pending, or a signal whose id was already received. Recorded, but neither folded nor decided. Of
+     * the answers given from outside for one attempt of a step only the first ignored one is recorded (G105).
+     *
+     * @param attempt for an answer given from outside ({@code completeActivity} or {@code failActivity}): the attempt
+     *                its token names, else {@code null}; written only when present
      */
-    record FactIgnored(Fact fact, String reason, Instant at) implements HistoryEvent {
+    record FactIgnored(Fact fact, String reason, Instant at, @JsonInclude(JsonInclude.Include.NON_NULL) Integer attempt) implements HistoryEvent {
+        /** An ignored fact that is not an answer from outside */
+        public FactIgnored(Fact fact, String reason, Instant at) {
+            this(fact, reason, at, null);
+        }
     }
 
     /**

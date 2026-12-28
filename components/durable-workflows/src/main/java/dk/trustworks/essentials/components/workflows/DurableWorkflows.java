@@ -242,13 +242,15 @@ public interface DurableWorkflows {
      *     <li>a late activity outcome that is recorded as ignored restores that instance's {@code wf_instances} row,
      *     whether it comes from {@link #completeActivity} or {@link #failActivity}, or from an external activity attempt
      *     that was still running when the instance stopped. Where the engine takes snapshots, it can also write a new
-     *     {@code wf_snapshots} row. A later call purges both once the instance qualifies again</li>
+     *     {@code wf_snapshots} row. A later call purges both once the instance qualifies again. Of the answers given
+     *     through {@link #completeActivity} or {@link #failActivity} to one attempt only the first ignored one is
+     *     recorded, so a further one restores nothing</li>
      *     <li>a signal redelivered with a signal id the instance already received does the same, because it is recorded
      *     as ignored too</li>
      *     <li>the exception is a late {@link #completeActivity} or {@link #failActivity} for a generation that had
      *     continued as new: the restored {@code wf_instances} row names that older generation, so a later call does not
-     *     purge it until a rebuild of the view, or a late outcome of the current generation, has replaced it with the
-     *     current generation's row</li>
+     *     purge it until a rebuild of the view, or a late outcome recorded in the current generation, has replaced it
+     *     with the current generation's row</li>
      * </ul>
      * The candidates are read from the instances view, which follows the history asynchronously; where no engine runs the
      * view, nothing is found. The call joins the caller's unit of work, or a new one, and holds its locks until that
@@ -266,7 +268,9 @@ public interface DurableWorkflows {
     /**
      * Delivers the result of an {@code AsyncActivity} attempt, named by the token its {@code ActivityContext.token()}
      * gave (G105). A result for an attempt that is no longer current, or for an older generation of the instance, is
-     * recorded as ignored.
+     * recorded as ignored; so is one for a step that has closed or an instance that has stopped. Only the first ignored
+     * answer to an attempt is recorded, whether a result or a failure: a further one is logged at DEBUG, and the call
+     * returns normally.
      */
     void completeActivity(ActivityToken token, Object result);
 

@@ -49,7 +49,9 @@ earlier sections). Plan and phase status: `docs/plans/durable-workflows-implemen
   carried signal continues as new again. Tests `ContinueAsNewIT`, `StepWorkflowTest`, `TransitionLoopTest`. Fixes after 8B: an async result is delivered with the
   attempt's `activity.ActivityToken` (`ctx.token()`; type, id, generation, step, attempt; URL-safe `toString()` /
   `parse`), so a late answer of a closed generation is recorded as `FactIgnored` in that generation's stream, never
-  taken by the next one, which reuses step ids and attempts (G105, `ActivityAttempts.staleGeneration`); `start` also
+  taken by the next one, which reuses step ids and attempts (G105, `ActivityAttempts.staleGeneration`); ignored answers from
+  outside recorded once per step + attempt (`FactIgnored.attempt`, `HistoryView.hasIgnoredAnswer`; any new path that
+  ignores one must check it before appending); `start` also
   accepts the generation 0 input (G101); a continue is exempt from `maxHistoryEvents` (G104).
   Phase 8 part C (done): `shadow(type, id)` from a live instance (G106-G110). `EventLogDurableWorkflows.liveShadow`
   reads the head generation's history without a lock and hands it to `ShadowRun.fromHistory`; `DefaultShadowRun`

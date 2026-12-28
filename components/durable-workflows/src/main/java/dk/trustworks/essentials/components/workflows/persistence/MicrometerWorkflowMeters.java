@@ -53,7 +53,7 @@ public final class MicrometerWorkflowMeters implements WorkflowMetrics {
 
     /** The transition appended history (counted after its commit) */
     public static final String TRANSITION_APPLIED  = "applied";
-    /** The fact was recorded as ignored, or the message was for another generation */
+    /** The fact was recorded as ignored, was a repeated answer to an attempt that is only logged, or the message was for another generation */
     public static final String TRANSITION_IGNORED  = "ignored";
     /** The transition recorded {@code WorkflowDiverged} */
     public static final String TRANSITION_DIVERGED = "diverged";

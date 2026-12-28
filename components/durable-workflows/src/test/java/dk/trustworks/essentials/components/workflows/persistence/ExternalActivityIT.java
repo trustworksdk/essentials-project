@@ -284,9 +284,47 @@ class ExternalActivityIT extends AbstractWorkflowIT {
         workflows.completeActivity(new ActivityToken(NAME, id, 0, STEP, 1), "again");
         assertThat(history(NAME, id)).hasSize(size + 1).last().isInstanceOf(FactIgnored.class);
         workflows.failActivity(new ActivityToken(NAME, id, 0, STEP, 1), Failure.of(new IllegalStateException("late")));
-        assertThat(history(NAME, id)).hasSize(size + 2).last().isInstanceOf(FactIgnored.class);
+        assertThat(history(NAME, id)).as("one ignored answer per step and attempt").hasSize(size + 1);
         assertThat(workflows.status(NAME, id).orElseThrow().status()).isEqualTo(WorkflowInstanceStatus.WAITING_SIGNAL);
         assertThat(leaseClosed(id)).contains(true);
+    }
+
+    /** One token posted many times must not fill the history up to maxHistoryEvents, which would block the instance */
+    @Test
+    void an_answer_posted_many_times_is_recorded_as_ignored_once_per_attempt() throws Exception {
+        startWorkflows(ExternalFlow.registry(), b -> b.setSnapshotEvery(1));
+        var begun = new LinkedBlockingQueue<Integer>();
+        var id = startAsync(new Input(newKey("async-replayed"), true, 60_000, 60_000, 3), (request, ctx) -> begun.add(ctx.attempt()));
+        assertThat(begun.poll(WAIT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(1);
+        awaitHistory(id, has(ActivityStarted.class, 1));
+        var current = new ActivityToken(NAME, id, 0, STEP, 1);
+        var early = new ActivityToken(NAME, id, 0, STEP, 2);
+
+        // the step is open, attempt 2 is not the current one
+        for (int i = 0; i < 5; i++) {
+            workflows.completeActivity(early, "early " + i);
+        }
+        assertThat(history(NAME, id)).filteredOn(FactIgnored.class::isInstance).hasSize(1);
+
+        workflows.failActivity(current, new Failure(RuntimeException.class.getName(), "declined", false));
+        assertThat(begun.poll(WAIT.toSeconds(), TimeUnit.SECONDS)).isEqualTo(2);
+        awaitHistory(id, has(ActivityStarted.class, 2));
+        workflows.completeActivity(early, WAIT_FOR_SIGNAL);
+        assertThat(history(NAME, id)).as("attempt 2 is current now: its ignored early answer does not block the real one")
+                                     .filteredOn(ActivityCompleted.class::isInstance).hasSize(1);
+
+        // the step is closed: attempt 1 gets its one record, attempt 2 has its already
+        for (int i = 0; i < 5; i++) {
+            workflows.completeActivity(current, "late " + i);
+            workflows.completeActivity(early, "late " + i);
+        }
+        assertThat(history(NAME, id)).filteredOn(FactIgnored.class::isInstance).hasSize(2);
+
+        // the instance has stopped
+        workflows.signal(NAME, id, "done");
+        awaitStatus(NAME, id, WorkflowInstanceStatus.COMPLETED);
+        workflows.completeActivity(current, "after the end");
+        assertThat(history(NAME, id)).filteredOn(FactIgnored.class::isInstance).hasSize(2);
     }
 
     @Test

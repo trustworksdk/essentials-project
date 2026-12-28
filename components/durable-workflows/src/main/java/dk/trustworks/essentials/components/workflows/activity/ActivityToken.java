@@ -33,7 +33,8 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * The generation is what fences a late answer across {@code continueAsNew}: a polling workflow that continues as new
  * schedules the same step ids again from attempt 1, so a late result of generation n with the same step and attempt
  * must not be taken by generation n+1. A token of an older generation is recorded as ignored in that generation's
- * history; a stale attempt follows the attempt fencing of G37.
+ * history; a stale attempt follows the attempt fencing of G37. A token stays valid after its attempt has ended, but of
+ * the answers it brings that are ignored only the first is recorded.
  * <p>
  * Two string forms, both URL-safe (no escaping in a URL path or query), with the type name, workflow id and step id in
  * unpadded URL-safe Base64 (RFC 4648 section 5) of their UTF-8 bytes:

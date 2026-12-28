@@ -305,6 +305,10 @@ class ContinueAsNewIT extends AbstractWorkflowIT {
         workflows.completeActivity(ActivityToken.parse(token0.toString()), "late");
         assertThat(history(ASYNC_NAME, id, 0)).hasSize(closed + 1).last()
                                               .isInstanceOfSatisfying(HistoryEvent.FactIgnored.class, f -> assertThat(f.reason()).contains("generation 0 continued as new"));
+        for (int i = 0; i < 5; i++) {
+            workflows.completeActivity(ActivityToken.parse(token0.toString()), "late again " + i);
+        }
+        assertThat(history(ASYNC_NAME, id, 0)).as("one ignored answer per step and attempt").hasSize(closed + 1);
         assertThat(history(ASYNC_NAME, id, 1)).hasSize(open).noneMatch(HistoryEvent.ActivityCompleted.class::isInstance);
         assertThat(workflows.status(ASYNC_NAME, id).orElseThrow().status()).isNotEqualTo(WorkflowInstanceStatus.COMPLETED);
         assertThatThrownBy(() -> workflows.completeActivity(new ActivityToken(ASYNC_NAME, id, 2, StepId.of("poll"), 1), "from the future"))

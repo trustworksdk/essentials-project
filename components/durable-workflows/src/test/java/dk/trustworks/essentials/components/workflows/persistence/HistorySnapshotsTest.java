@@ -158,6 +158,23 @@ class HistorySnapshotsTest {
     }
 
     @Test
+    void a_snapshot_keeps_which_attempts_have_an_ignored_answer_from_outside() {
+        var step = StepId.of("pay");
+        var history = List.<HistoryEvent>of(new HistoryEvent.WorkflowStarted(WorkflowType.of("LongFlow", 1), 8, START),
+                                            new HistoryEvent.FactIgnored(new Fact.ActivityCompleted(step, "late"), "closed", START, 1),
+                                            new HistoryEvent.FactIgnored(new Fact.ActivityFailed(step, new Failure("x.Y", "late", false)), "closed", START, 2),
+                                            new HistoryEvent.FactIgnored(new Fact.ActivityCompleted(step, "the engine's own"), "closed", START));
+        var encoded = WorkflowSnapshots.encode(new LongFlow(), HistoryView.of(history), runTo(1, 8).state(new LongFlow(), ID).orElseThrow(), List.of())
+                                       .orElseThrow();
+
+        var restored = HistoryView.restore(WorkflowSnapshots.decode(encoded).orElseThrow().view());
+
+        assertThat(restored.memento().ignoredAnswers()).containsExactly(new HistoryView.IgnoredAnswer(step, 1), new HistoryView.IgnoredAnswer(step, 2));
+        assertThat(restored.hasIgnoredAnswer(step, 2)).isTrue();
+        assertThat(restored.hasIgnoredAnswer(step, 3)).isFalse();
+    }
+
+    @Test
     void a_snapshot_knows_where_open_steps_and_pending_timers_were_recorded_also_after_an_upgrade_renamed_them() {
         var options = ActivityOptions.defaults();
         var v1 = WorkflowType.of("LongFlow", 1);

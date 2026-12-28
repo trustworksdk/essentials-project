@@ -78,7 +78,7 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * an {@link ActivityDeadline}; once the claim commits, the attempt runs on a virtual thread of the engine's executor
  * (G36), bounded by a global and a per-activity-type permit count. A heartbeat renews the lease and stores a checkpoint
  * (G38). The outcome is recorded by a transition of its own, fenced by attempt (G37): a result of an attempt that is no
- * longer current is recorded as ignored. An attempt whose lease or start-to-close timeout runs out times out at its
+ * longer current is recorded as ignored (from outside only once per attempt, G105). An attempt whose lease or start-to-close timeout runs out times out at its
  * deadline (G39). An {@link AsyncActivity}'s attempt ends with {@link #completeActivity} or {@link #failActivity}.
  * Every activity's failures follow its {@code RetrySchedule} ({@code ActivityAttemptFailed}, the next attempt queued
  * with the backoff as delivery delay). A rollback-only activity runs in a unit of work of its own that is always rolled
@@ -671,7 +671,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     /**
      * Records the result of the asynchronous activity attempt {@code token} names (G41, G105), in the caller's unit of
      * work or a new one. A result for an attempt that is not the current, claimed one, for a closed step or a stopped
-     * instance, or for an older generation of the instance (one that continued as new) is recorded as ignored.
+     * instance, or for an older generation of the instance (one that continued as new) is recorded as ignored, once per
+     * step and attempt: a further one, whether a result or a failure, is only logged and the call returns normally.
      *
      * @throws IllegalStateException          when the instance does not exist, or the step's activity is not an
      *                                        {@code AsyncActivity} (G44)
@@ -684,7 +685,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         requireNonNull(token, "No token provided");
         tokenSigner.verify(token);
         limits.checkPayload("result of step '" + token.stepId() + "'", token.workflowType(), token.workflowId(), result);
-        settleFromOutside(token, view -> new Outcome(new Fact.ActivityCompleted(token.stepId(), result), false));
+        settleFromOutside(token, view -> new Outcome(new Fact.ActivityCompleted(token.stepId(), result), false, true));
     }
 
     /**
@@ -704,7 +705,7 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         var step = token.stepId();
         settleFromOutside(token, view -> new Outcome(new Fact.ActivityFailed(step, failure),
                                                      view.scheduled(step).map(s -> ActivityAttempts.isNonRetryable(s.options().retry(), failure))
-                                                         .orElse(false)));
+                                                         .orElse(false), true));
     }
 
     private void settleFromOutside(ActivityToken token, Function<HistoryView, Outcome> outcome) {
@@ -732,7 +733,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
      * generation's own history (under the head row lock, so it cannot race the generation's other appends), never
      * applied to the current generation, which may have scheduled the same step id and attempt again. When the closed
      * generation's history is at {@code maxHistoryEvents} (it may have continued at the limit, G104) the result is only
-     * logged, so a late webhook never fails on a limit of a generation that is over.
+     * logged, so a late webhook never fails on a limit of a generation that is over. So is an answer to an attempt that
+     * already has an ignored one there.
      */
     private void ignoreForClosedGeneration(ActivityToken token, Tx tx, Function<HistoryView, Outcome> outcome) {
         var type = token.workflowType();
@@ -743,14 +745,23 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         requireAsyncActivity(type, id, view, token.stepId());
         var reason = ActivityAttempts.staleGeneration(token, tx.generation).orElseThrow();
         tx.outcome = MicrometerWorkflowMeters.TRANSITION_IGNORED;
+        if (view.hasIgnoredAnswer(token.stepId(), token.attempt())) {
+            logRepeatedAnswer(type, id, token.stepId(), token.attempt());
+            return;
+        }
         if (history.size() >= limits.maxHistoryEvents()) {
             log.debug("Ignoring the outcome of {}/{} step '{}' without recording it (generation {} is at maxHistoryEvents): {}", type, id, token.stepId(),
                       token.generation(), reason);
             return;
         }
         log.debug("Ignoring the outcome of {}/{} step '{}': {}", type, id, token.stepId(), reason);
-        store.append(type, id, history.size(), List.of(new FactIgnored(outcome.apply(view).fact(), reason, tx.at)));
+        store.append(type, id, history.size(), List.of(new FactIgnored(outcome.apply(view).fact(), reason, tx.at, token.attempt())));
         seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
+    }
+
+    private static void logRepeatedAnswer(WorkflowName type, WorkflowId id, StepId step, int attempt) {
+        log.debug("Ignoring an answer to attempt {} of {}/{} step '{}' without recording it: the history already holds an ignored answer to that attempt", attempt,
+                  type, id, step);
     }
 
     /**
@@ -1186,8 +1197,8 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
         }
         var retry = claim.scheduled().options().retry();
         var outcome = failure == null
-                      ? new Outcome(new Fact.ActivityCompleted(key.step(), result), false)
-                      : new Outcome(new Fact.ActivityFailed(key.step(), Failure.of(failure)), ActivityAttempts.isNonRetryable(retry, failure));
+                      ? new Outcome(new Fact.ActivityCompleted(key.step(), result), false, false)
+                      : new Outcome(new Fact.ActivityFailed(key.step(), Failure.of(failure)), ActivityAttempts.isNonRetryable(retry, failure), false);
         if (failure != null) {
             log.debug("Step '{}' of {}/{} failed at attempt {}: {}", key.step(), key.type(), key.workflowId(), claim.attempt(), failure.toString());
             if (failure instanceof dk.trustworks.essentials.components.workflows.activity.ActivityLeaseLostException) {
@@ -1236,20 +1247,29 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
     /**
      * Records the outcome of {@code attempt} of {@code step}, fenced by attempt (G37): a result for an attempt that
      * is not the current, claimed one is recorded as {@link FactIgnored}, and so is one for a closed step or a stopped
-     * instance (by the transition loop). A failure follows the step's retry schedule.
+     * instance (by the transition loop). Of the answers from outside to one attempt only the first ignored one is
+     * recorded (G105), so a token that is posted again and again cannot fill the history up to {@code maxHistoryEvents}.
+     * A failure follows the step's retry schedule.
      */
     private void settle(WorkflowName name, WorkflowId id, Tx tx, StepId step, int attempt, Outcome outcome, String pendingCheckpoint) {
         var view = tx.view;
         var definition = definitionOf(name, id, view);
-        if (view.isStopped() || !view.isOpen(step)) {
-            tx.appended(tx.loop.transition(definition, id, outcome.fact(), tx.at, tx.history));
+        var closed = view.isStopped() || !view.isOpen(step);
+        var stale = closed ? Optional.<String>empty() : ActivityAttempts.staleAttempt(view, step, attempt);
+        if (outcome.fromOutside() && (closed || stale.isPresent()) && view.hasIgnoredAnswer(step, attempt)) {
+            logRepeatedAnswer(name, id, step, attempt);
+            tx.outcome = MicrometerWorkflowMeters.TRANSITION_IGNORED;
             return;
         }
-        var stale = ActivityAttempts.staleAttempt(view, step, attempt);
+        if (closed) {
+            tx.appended(tx.loop.transition(definition, id, outcome.fact(), tx.at, tx.history,
+                                           outcome.fromOutside() ? FactDetails.ofOutsideAnswer(attempt) : FactDetails.none()));
+            return;
+        }
         if (stale.isPresent()) {
             log.debug("Ignoring the outcome of {}/{} step '{}': {}", name, id, step, stale.get());
             limits.checkHistorySize(name, id, tx.history.size(), 1);
-            tx.store.append(name, id, tx.history.size(), List.of(new FactIgnored(outcome.fact(), stale.get(), tx.at)));
+            tx.store.append(name, id, tx.history.size(), List.of(new FactIgnored(outcome.fact(), stale.get(), tx.at, outcome.fromOutside() ? attempt : null)));
             seams.reached(TransitionSeams.Point.HISTORY_APPENDED);
             tx.outcome = MicrometerWorkflowMeters.TRANSITION_IGNORED;
             return;
@@ -1936,8 +1956,10 @@ public final class EventLogDurableWorkflows implements DurableWorkflows, Lifecyc
 
     /**
      * An attempt's outcome: {@code Fact.ActivityCompleted} or {@code Fact.ActivityFailed}.
+     *
+     * @param fromOutside given through {@code completeActivity} or {@code failActivity}, not by the engine's own executor
      */
-    private record Outcome(Fact fact, boolean nonRetryable) {
+    private record Outcome(Fact fact, boolean nonRetryable, boolean fromOutside) {
     }
 
     /** A transition's counts, recorded by {@link MetersCallback} after the commit */

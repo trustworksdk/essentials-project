@@ -44,7 +44,7 @@ public final class WorkflowSnapshots {
     private static final Logger log = LoggerFactory.getLogger(WorkflowSnapshots.class);
 
     /** The snapshot format; a row of another format is ignored and replaced by the next snapshot */
-    public static final int FORMAT                  = 3;
+    public static final int FORMAT                  = 4;
     /** Default number of history entries between two snapshots */
     public static final int DEFAULT_SNAPSHOT_EVERY  = 100;
 
