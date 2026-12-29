@@ -104,7 +104,7 @@
              release a generated project starts on. -->
         <springdoc.version>3.1.1</springdoc.version>
         <objenesis.version>3.6</objenesis.version>
-        <postgresql.version>42.7.14</postgresql.version>
+        <postgresql.version>42.7.15</postgresql.version>
         <slf4j.version>2.0.20</slf4j.version>
         <awaitility.version>4.3.0</awaitility.version>
         <assertj.version>3.27.7</assertj.version>
@@ -124,7 +124,7 @@
         <junit-bom.version>6.0.3</junit-bom.version>
         <testcontainers-bom.version>2.0.5</testcontainers-bom.version>
         <jdbi3-bom.version>3.55.0</jdbi3-bom.version>
-        <jackson3-bom.version>3.1.7</jackson3-bom.version>
+        <jackson3-bom.version>3.1.10</jackson3-bom.version>
         <!-- Jackson 2, for the third-party code that still runs on it (swagger, avro, the generated admin client);
              no Essentials persistence path uses it. See the import in dependencyManagement. -->
         <jackson2-bom.version>2.22.4</jackson2-bom.version>
@@ -135,7 +135,7 @@
         <!-- Newest release; the floor is assertj-core's own 1.18.3, which is what Spring Boot's management
              was pulling back down. Take the plain version, never the `-jdk5` line Central reports as
              <latest> — that is the legacy Java 5 build, not a newer release. -->
-        <byte-buddy.version>1.18.16</byte-buddy.version>
+        <byte-buddy.version>1.18.17</byte-buddy.version>
         <!-- Deliberately held one patch back. 1.12.2 adds org.apache.avro.util.ClassSecurityValidator, which
              refuses to reflect any class not named in org.apache.avro.SERIALIZABLE_CLASSES /
              SERIALIZABLE_PACKAGES - a behaviour change, not a patch, and one that lands on consumers of
@@ -147,7 +147,7 @@
         <commons-lang3.version>3.21.0</commons-lang3.version>
         <commons-configuration2.version>2.15.1</commons-configuration2.version>
         <kafka-clients.version>4.4.0</kafka-clients.version>
-        <xmlunit-core.version>2.14.0</xmlunit-core.version>
+        <xmlunit-core.version>2.14.1</xmlunit-core.version>
         <archunit-junit5.version>1.5.1</archunit-junit5.version>
         <java-uuid-generator.version>5.1.1</java-uuid-generator.version>
         <jmh.version>1.37</jmh.version>
@@ -261,7 +261,7 @@
                  asks for a coherent 2.22.x set. Used only where ban-jackson-2 is lifted (types-avro,
                  admin-api-spec, admin-api-client-java) and at test scope by the admin starters.
                  Must sit BELOW the tools.jackson import: jackson-annotations is shared by both majors, and the
-                 first import wins, so Jackson 3 keeps owning it (2.21 at 3.1.7). See the matching
+                 first import wins, so Jackson 3 keeps owning it (2.21 at 3.1.10). See the matching
                  requireUpperBoundDeps exclude. -->
             <dependency>
                 <groupId>com.fasterxml.jackson</groupId>
@@ -785,7 +785,7 @@
 
                                       jackson-annotations is excluded because both Jackson majors share it and
                                       Jackson 3 owns it (see the com.fasterxml.jackson:jackson-bom import):
-                                      tools.jackson 3.1.7 pins 2.21, while swagger-core-jakarta asks for the 2.22
+                                      tools.jackson 3.1.10 pins 2.21, while swagger-core-jakarta asks for the 2.22
                                       that pairs with its Jackson 2.22.x. Raising it would move every module's
                                       Jackson 3 runtime onto an annotations release Jackson 3.1 does not ship
                                       with. Drop this exclude when jackson3-bom.version moves to 3.2.x, which

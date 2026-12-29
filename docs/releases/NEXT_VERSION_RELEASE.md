@@ -1247,3 +1247,8 @@ Not published; listed because they are the reference for how to use the framewor
   in 5.15.0, and CVE-2026-141347 (POJO decoding loads a class named by the document, fixed in 5.16.0). The driver is
   `provided` scope, so **this does not change the version your application runs**: with Spring Boot, set the
   `mongodb.version` property to 5.16.0 or later.
+- **Dependency patches.** Essentials builds and tests against the PostgreSQL JDBC driver 42.7.15 (was 42.7.14) and
+  Jackson 3.1.10 (was 3.1.7); the persisted JSON format is unchanged. Both are `provided` scope, so your application
+  keeps the versions it declares or Spring Boot manages. The other patches are test, contract-check and example
+  dependencies: Byte Buddy 1.18.17, XMLUnit 2.14.1, swagger-parser 2.1.49, openapi-diff 2.1.8, snappy-java 1.1.10.13
+  and loki-logback-appender 2.1.1.
