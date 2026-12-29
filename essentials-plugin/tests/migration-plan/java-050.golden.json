@@ -43,7 +43,7 @@
       "pin": "spring-boot-starter-parent",
       "current": "4.0.8",
       "at": "pom.xml:4",
-      "target": "4.1.2",
+      "target": "4.1.4",
       "status": "move",
       "fix": {
         "mechanical": true,
@@ -55,7 +55,7 @@
             "groupId": "org.springframework.boot",
             "artifactId": "spring-boot-starter-parent",
             "from": "4.0.8",
-            "to": "4.1.2"
+            "to": "4.1.4"
           }
         ]
       },

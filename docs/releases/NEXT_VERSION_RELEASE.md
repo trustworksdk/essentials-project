@@ -1011,6 +1011,8 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-25** — new projects start on Spring Boot 4.1.4, and `/essentials:upgrade` suggests it to a project on an
+  earlier 4.1.x patch (§7).
 - **0.61.1-24** — the Kafka publisher samples in the event-store and foundation references wait for the broker (§6).
 - **0.61.1-23** — the event-store reference gives the new key of the messages the classic event processors queue, and what
   to do before upgrading (§1.1.5).
@@ -1252,3 +1254,6 @@ Not published; listed because they are the reference for how to use the framewor
   keeps the versions it declares or Spring Boot manages. The other patches are test, contract-check and example
   dependencies: Byte Buddy 1.18.17, XMLUnit 2.14.1, swagger-parser 2.1.49, openapi-diff 2.1.8, snappy-java 1.1.10.13
   and loki-logback-appender 2.1.1.
+- **Spring Boot 4.1.4** (was 4.1.2) is what Essentials builds and tests against. It manages Spring Framework 7.0.12,
+  Spring Security 7.1.4, Tomcat 11.0.30 and Netty 4.2.22.Final, among others. The supported line is still 4.1.x, and
+  your application keeps the Spring Boot version it declares; moving to 4.1.4 is recommended, not required.

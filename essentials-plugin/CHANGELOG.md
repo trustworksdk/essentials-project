@@ -3,6 +3,13 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-25 — targets Essentials 0.61.1
+
+- **Spring Boot 4.1.4.** `stack-pins.md` moves `spring-boot-starter-parent` 4.1.2 → 4.1.4, the version the Essentials
+  repository now builds and tests with, so `/essentials:init` renders it and `s1-boot-patch` (Advisory) also reports a
+  project on 4.1.2 or 4.1.3. Among others it manages Spring Framework 7.0.12, Spring Security 7.1.4, Tomcat 11.0.30
+  and Netty 4.2.22.Final.
+
 ## 0.61.1-24 — targets Essentials 0.61.1
 
 - **Docs** — the Kafka publisher samples in `LLM-postgresql-event-store.md` (`EventProcessor`) and `LLM-foundation.md`
