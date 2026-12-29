@@ -1011,6 +1011,7 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-24** — the Kafka publisher samples in the event-store and foundation references wait for the broker (§6).
 - **0.61.1-23** — the event-store reference gives the new key of the messages the classic event processors queue, and what
   to do before upgrading (§1.1.5).
 - **0.61.1-22** — the components reference lists the new event store engine's three modules and its Spring Boot starter,
@@ -1229,6 +1230,12 @@ Not published; listed because they are the reference for how to use the framewor
   `EventStoreInterceptor`s, so a wrapper around that serializer is the supported shared place for a conversion that is
   the same for every reader; a conversion that differs per subscriber belongs in the handler. The known limits now say
   that there is no upcasting. The plugin ships it (§4).
+- **The documented Kafka publishers wait for the broker.** The `EventProcessor` sample (`LLM-postgresql-event-store.md`
+  and the `postgresql-event-store` README) and the `Outbox` sample (`LLM-foundation.md` and the `foundation` README)
+  ignored the future `KafkaTemplate.send` returns, so a failed send went unnoticed and its message was lost. They now
+  wait up to 12 seconds for the result, and the text names the producer timeouts to set with that wait: `max.block.ms`,
+  `delivery.timeout.ms` and `request.timeout.ms`. If you copied one of these samples, add the wait and the timeouts. The
+  example applications got the same correction (§5). The plugin ships the two LLM references (§4).
 
 ---
 

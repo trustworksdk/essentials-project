@@ -983,9 +983,10 @@ Outbox kafkaOutbox = outboxes.getOrCreateOutbox(
         .setMessageConsumptionMode(MessageConsumptionMode.SingleGlobalConsumer)
         .setNumberOfParallelMessageConsumers(1)
         .build(),
-    message -> {
-        kafkaTemplate.send("order-events", message.getPayload());
-    });
+    // dk.trustworks.essentials.shared.functional.CheckedConsumer: rethrows the checked exceptions of get(...) unchecked
+    CheckedConsumer.safe("Kafka did not confirm the record",
+                         message -> kafkaTemplate.send("order-events", message.getPayload())
+                                                 .get(12, TimeUnit.SECONDS)));  // wait until the broker has accepted it
 
 // Atomic with database update
 unitOfWorkFactory.usingUnitOfWork(() -> {
@@ -993,6 +994,19 @@ unitOfWorkFactory.usingUnitOfWork(() -> {
     kafkaOutbox.sendMessage(new OrderCreatedEvent(order.getId()));
 });
 ```
+
+**Wait for the send result.** `KafkaTemplate.send` returns before the broker has the record, and the outbox deletes its
+message when the consumer returns. Without the wait, a failed send goes unnoticed and the message is lost. With it, a
+failed send throws and the `RedeliveryPolicy` applies. Set the producer's timeouts to fit the wait:
+
+- `max.block.ms` (how long `send` itself can block) plus the wait stays below the queue's `message-handling-timeout`
+  (30 s by default), and `delivery.timeout.ms` stays below the wait. For the 12 s wait above, 10 s for each.
+- `request.timeout.ms`, for example 4 s. With its default of 30 s the producer refuses to start when
+  `delivery.timeout.ms` is set to 10 s: it must be at least `linger.ms` plus `request.timeout.ms`.
+
+An `Outbox` runs its consumer inside a `UnitOfWork` and does not support `UnitOfWorkMode.NONE`, so on PostgreSQL each
+parallel consumer holds a database connection while it waits: size the pool for that. The record can be sent more than
+once, so its consumers must tolerate duplicates.
 
 ### Message Consumption Modes
 

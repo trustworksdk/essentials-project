@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-24 — targets Essentials 0.61.1
+
+- **Docs** — the Kafka publisher samples in `LLM-postgresql-event-store.md` (`EventProcessor`) and `LLM-foundation.md`
+  (`Outbox`) wait for the broker to accept the record, and the text names the producer timeouts that wait needs. The
+  earlier samples ignored the result of the send, so a failed send lost the message.
+
 ## 0.61.1-23 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-store.md` gives the key `EventProcessor`, `PartitionedEventProcessor` and

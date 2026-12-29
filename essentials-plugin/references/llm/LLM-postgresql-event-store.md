@@ -531,7 +531,9 @@ Only supports exclusive processing.
 
 ```java
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.processor.EventProcessor;
+import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
+import dk.trustworks.essentials.components.foundation.messaging.UnitOfWorkMode;
 
 public class ShippingKafkaPublisher extends EventProcessor {
     @Override
@@ -542,9 +544,10 @@ public class ShippingKafkaPublisher extends EventProcessor {
         return List.of(AggregateType.of("ShippingOrders"));
     }
 
-    @MessageHandler
-    void handle(OrderShipped event) {
-        kafkaTemplate.send("shipping", event);
+    @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)       // no database connection held during the wait
+    void handle(OrderShipped event) throws Exception {
+        kafkaTemplate.send("shipping", event)
+                     .get(12, TimeUnit.SECONDS);            // wait until the broker has accepted the record
     }
 
     @Override
@@ -558,6 +561,18 @@ public class ShippingKafkaPublisher extends EventProcessor {
     }
 }
 ```
+
+**Wait for the send result.** `KafkaTemplate.send` returns before the broker has the record, and the inbox deletes its
+message when the handler returns. Without the wait, a failed send goes unnoticed and the event is lost. With it, a
+failed send throws and the `RedeliveryPolicy` applies. Set the producer's timeouts to fit the wait:
+
+- `max.block.ms` (how long `send` itself can block) plus the wait stays below the queue's `message-handling-timeout`
+  (30 s by default), and `delivery.timeout.ms` stays below the wait. For the 12 s wait above, 10 s for each.
+- `request.timeout.ms`, for example 4 s. With its default of 30 s the producer refuses to start when
+  `delivery.timeout.ms` is set to 10 s: it must be at least `linger.ms` plus `request.timeout.ms`.
+
+The record can be sent more than once, so its consumers must tolerate duplicates. See
+[Blocking I/O in a handler](#blocking-io-in-a-handler-unitofworkmodenone).
 
 **Features**: Exclusive (`FencedLock`), ordered per-aggregate (`OrderedMessage` via `Inbox`), redelivery (`RedeliveryPolicy`), command handling (`@CmdHandler` via `DurableLocalCommandBus`).
 

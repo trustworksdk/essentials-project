@@ -1746,10 +1746,12 @@ public class ShippingEventKafkaPublisher extends EventProcessor {
         return List.of(AggregateType.of("ShippingOrders"));
     }
 
-    @MessageHandler
-    void handle(OrderShipped event) {
+    // UnitOfWorkMode.NONE: no database connection is held during the wait
+    @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
+    void handle(OrderShipped event) throws Exception {
         kafkaTemplate.send("shipping-events", event.orderId().toString(),
-            new ExternalOrderShipped(event.orderId()));
+                           new ExternalOrderShipped(event.orderId()))
+                     .get(12, TimeUnit.SECONDS); // wait until the broker has accepted the record
     }
 
     @Override
@@ -1763,6 +1765,13 @@ public class ShippingEventKafkaPublisher extends EventProcessor {
     }
 }
 ```
+
+The handler waits because `KafkaTemplate.send` returns before the broker has the record, and the Inbox deletes its message when the handler returns. Without the wait, a failed send goes unnoticed and the event is lost. With it, a failed send throws and the `RedeliveryPolicy` applies. Set the producer's timeouts to fit the wait:
+
+- `max.block.ms` (how long `send` itself can block) plus the wait must stay below the queue's `message-handling-timeout` (30 seconds by default), and `delivery.timeout.ms` below the wait. For the 12-second wait above, use 10 seconds for each.
+- `request.timeout.ms` must be lowered too, for example to 4 seconds. With its default of 30 seconds the producer refuses to start when `delivery.timeout.ms` is set to 10 seconds, because that must be at least `linger.ms` plus `request.timeout.ms`.
+
+The record can be sent more than once, so its consumers must tolerate duplicates. See [Blocking I/O in a handler](../../LLM/LLM-postgresql-event-store.md#blocking-io-in-a-handler-unitofworkmodenone).
 
 #### Key Features
 
