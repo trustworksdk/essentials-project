@@ -1,7 +1,7 @@
 # spring-boot-starter-durable-workflows
 
 Spring Boot auto-configuration for durable workflows (`components/durable-workflows`) on the event log. **Unreleased**
-(`skipPublishing`, plan decision P4); consumer docs (`LLM/`) and ESS traps are deferred to the release that ships it.
+(`skipPublishing`, plan decision P4); consumer docs: `LLM/LLM-durable-workflows.md`. ESS traps are deferred to the release that ships it.
 
 ## What it does
 

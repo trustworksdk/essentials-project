@@ -1222,6 +1222,10 @@ Not published; listed because they are the reference for how to use the framewor
   porting section states plainly what each port keeps: `EventLogInboxProcessor` forwards exactly once, `onRebuild` runs
   once per rebuild with no aggregate type, and `EventLogReactor` is at least once like the classic `EventProcessor`. A contributor reference, `docs/design/event-log.md`, describes the engine as built; its plan documents
   moved to `docs/archive/`. The plugin ships the new reference (§4).
+- A new LLM reference, `LLM/LLM-durable-workflows.md`, and a module README, `components/durable-workflows/README.md`,
+  cover durable workflows on the event log. Both say that the modules are unreleased. *Preparing a release: leave this
+  entry out of the published notes until the durable workflows modules ship (decision P4 in
+  `docs/plans/durable-workflows-implementation-plan.md`).*
 - The queue LLM docs describe dead-lettering on shard-owned queues (§1.1.2), including the remaining difference from
   `PostgresqlDurableQueues` for a payload that fails to deserialize, and no longer list `NoClassDefFoundError` as a
   permanent error that is dead-lettered: every consumer rethrows it as a critical error. The plugin ships them (§4).

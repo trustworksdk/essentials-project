@@ -78,6 +78,7 @@ Consolidated view of all component modules [LLM-components.md](LLM-components.md
 | **spring-postgresql-event-store** | Spring transaction integration for `EventStore` | [LLM-spring-postgresql-event-store.md](LLM-spring-postgresql-event-store.md) |
 | **postgresql-distributed-fenced-lock** | Distributed locking via PostgreSQL | [LLM-postgresql-distributed-fenced-lock.md](LLM-postgresql-distributed-fenced-lock.md) |
 | **postgresql-event-log** / **postgresql-event-log-processor** | New event store engine (preview, 0.62.0): `CONTIGUOUS`/`FRESH` subscriptions, `EventLogViewProcessor`/`EventLogReactor`/`EventLogInboxProcessor`/`EventLogPartitionedViewProcessor`, `EventLogEventStore` adapter, migration tool | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md) |
+| **durable-workflows** | Unreleased, not on Maven Central: durable, versioned processes on the event log (`StepWorkflow`, `Activity`, `ShadowRun`), with a Spring Boot starter | [LLM-durable-workflows.md](LLM-durable-workflows.md) |
 | **postgresql-queue** | Durable queues with PostgreSQL | [LLM-postgresql-queue.md](LLM-postgresql-queue.md) |
 | **postgresql-queue-shard-owned** | Experimental shard-owned queue engine — no claim write, cross-process ordering. Not published | [LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md) |
 | **postgresql-document-db** | Document database using PostgreSQL | [LLM-postgresql-document-db.md](LLM-postgresql-document-db.md) |

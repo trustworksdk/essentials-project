@@ -329,7 +329,7 @@ strongest to weakest:
    engine runs `decide` twice per transition on two independently folded states. It fails the transition if the two
    effect lists differ. This catches non-determinism wherever it hides (helpers, libraries, hash-ordering of
    collections), *as long as a test exercises that path*. In production it can be turned on per workflow type with
-   `essentials.workflows.verify-determinism=true`, at the cost of a second `decide`.
+   `essentials.workflows.verify-determinism=<WorkflowName>` (`*` for every type), at the cost of a second `decide`.
 4. **Divergence in production (always on).** A re-run that asks for a different step at a position the history has
    already recorded, or with a different request, appends `WorkflowDiverged` and stops the instance. Non-determinism
    that slipped through the other three layers therefore stops one instance visibly. It never silently corrupts the

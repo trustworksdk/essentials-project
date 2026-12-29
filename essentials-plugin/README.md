@@ -222,7 +222,7 @@ essentials-plugin/
 │                                 references/stack/, or a citation of a slice-law section
 │                                 that rules/slice-design.md does not have)
 ├── references/
-│   ├── llm/                     (31 docs — the framework docs, LLM.md plus 30 LLM-*.md incl.
+│   ├── llm/                     (33 docs — the framework docs, LLM.md plus 32 LLM-*.md incl.
 │   │                             LLM-traps.md. Generated from the repository's LLM/ by
 │   │                             scripts/sync-plugin-llm.sh, with links out of LLM/
 │   │                             rewritten to GitHub URLs; never edited here)

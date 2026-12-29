@@ -44,6 +44,7 @@
 | | `postgresql-event-log` | Preview: new event store engine, subscriptions without CDC or a gap handler. Runs instead of `postgresql-event-store`, never beside it on the same aggregate types | PostgreSQL | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md) |
 | | `postgresql-event-log-processor` | Preview: processors for the new engine and its `EventStore` adapter (`EventLogEventStore`) | PostgreSQL | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md#processors) |
 | | `postgresql-event-log-migration` | Preview: moves aggregate types one way from the classic event store's tables to the new engine's, in the same database | PostgreSQL | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md#migrating-existing-data) |
+| | `durable-workflows` | Unreleased, not on Maven Central: durable, versioned processes on the event log | PostgreSQL | [LLM-durable-workflows.md](LLM-durable-workflows.md) |
 | | `postgresql-queue` | Durable queues implementation                                                                | PostgreSQL | [LLM-postgresql-queue.md](LLM-postgresql-queue.md) |
 | | `postgresql-distributed-fenced-lock` | Distributed locking                                                                          | PostgreSQL | [LLM-postgresql-distributed-fenced-lock.md](LLM-postgresql-distributed-fenced-lock.md) |
 | | `postgresql-document-db` | Document database (Kotlin-first, Java interop surface)                                       | PostgreSQL | [LLM-postgresql-document-db.md](LLM-postgresql-document-db.md) |
@@ -51,6 +52,7 @@
 | | `spring-boot-starter-postgresql` | Auto-config for PostgreSQL components                                                        | PostgreSQL | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md) |
 | | `spring-boot-starter-postgresql-event-store` | Auto-config for EventStore  + Postgresql components                                          | PostgreSQL | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md) |
 | | `spring-boot-starter-postgresql-event-log` | Preview: auto-config for PostgreSQL components + the new event store engine, the engine only with `essentials.event-log.enabled=true` | PostgreSQL | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md#event-log-starter-preview) |
+| | `spring-boot-starter-durable-workflows` | Unreleased, not on Maven Central: auto-config for the workflow engine on top of the event-log starter, with `essentials.workflows.enabled=true` | PostgreSQL | [LLM-durable-workflows.md](LLM-durable-workflows.md#enabling-it-with-the-starter) |
 | | `spring-boot-starter-mongodb` | Auto-config for MongoDB components                                                           | MongoDB | [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md) |
 | | `spring-boot-starter-admin-api` | HTTP admin API for EventStore, locks, queues, scheduler                                     | PostgreSQL | [LLM-admin-api.md](LLM-admin-api.md) |
 | **MongoDB** | `springdata-mongo-queue` | Durable queues implementation                                                                | MongoDB | [LLM-springdata-mongo-queue.md](LLM-springdata-mongo-queue.md) |
@@ -654,6 +656,7 @@ Package: `dk.trustworks.essentials.components.adminapi.rest`
 - [LLM-foundation-test.md](LLM-foundation-test.md) - Test utilities
 - [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md) - Event Store
 - [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md) - New event store engine (preview)
+- [LLM-durable-workflows.md](LLM-durable-workflows.md) - Durable workflows on the event log (unreleased)
 - [LLM-postgresql-queue.md](LLM-postgresql-queue.md) - PostgreSQL queues
 - [LLM-postgresql-distributed-fenced-lock.md](LLM-postgresql-distributed-fenced-lock.md) - PostgreSQL locks
 - [LLM-postgresql-document-db.md](LLM-postgresql-document-db.md) - Document DB

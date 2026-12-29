@@ -3,6 +3,12 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
+## 0.61.1-26 — targets Essentials 0.61.1
+
+- **Docs** — new `LLM-durable-workflows.md`, the reference for durable workflows on the event log: the step DSL,
+  activities, signals, compensation, versioning, shadow runs, settings and gotchas. The modules are unreleased and not on
+  Maven Central; the doc and the module index say so.
+
 ## 0.61.1-25 — targets Essentials 0.61.1
 
 - **Spring Boot 4.1.4.** `stack-pins.md` moves `spring-boot-starter-parent` 4.1.2 → 4.1.4, the version the Essentials

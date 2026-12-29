@@ -3,9 +3,9 @@
 **Status:** phases 0-11, E3's rewrite step and the 2026-12-17 review feedback are done on branch
 `design/durable-workflows`; the modules are not released. E3's expand step (step 2 of E3 in the design) is not done and
 is not part of the release work. What remains is the release work, which waits for the event log to leave preview (decision
-P4): fold the admin modules into the published ones (the steps under phase 9), write `LLM/LLM-durable-workflows.md` and
-the ESS trap entries, update the plugin's references and version, add its skill support (phase 10), write the release
-notes, and remove `skipPublishing`.
+P4): fold the admin modules into the published ones (the steps under phase 9), write the ESS trap entries,
+add the plugin's skill support (phase 10), write the release notes, remove `skipPublishing`, and take the unreleased
+markings out of the docs. `LLM/LLM-durable-workflows.md` and `components/durable-workflows/README.md` are written.
 Design: [`../design/durable-workflows.md`](../design/durable-workflows.md) (decisions D1-D5 there are taken as given).
 
 This plan replaces the nine-step sketch at the end of the design document. It keeps the sketch's intent (examples first,
@@ -450,8 +450,10 @@ uploaded twice; a 1 M line file with `maxConcurrent` 4 under a fixed pool size.
 - **10B follow-ups (maintainer decision):** E1 gets the workflows admin page through the admin UI's contributed-view
   extension point (once that lands), and a small Thymeleaf + vanilla JS page of its own: upload a generated file, list
   imports with their status, approve or reject at step 6, view the report.
-- **Deferred to the release:** `LLM/LLM-durable-workflows.md`, the ESS trap entries, the plugin's references and
-  version, and the plugin skill support above.
+- **Written ahead of the release (2026-12-29, maintainer request):** `LLM/LLM-durable-workflows.md` and
+  `components/durable-workflows/README.md`, both marked unreleased, with their rows in the module indexes.
+- **Deferred to the release:** the ESS trap entries, the plugin skill support above, and taking the unreleased markings
+  out of those docs and index rows.
 
 ## Phase 11: performance gate
 
@@ -633,9 +635,9 @@ Also checked and dropped as a fix: the hole-chase statement (`seq = ANY(...)`) u
 **Phase 11's gate is passed.** All gated phases (0-11) and E3's rewrite step are done.
 
 **Resume here:** what remains is the release work, which waits for the event log to leave preview (decision P4):
-fold the admin modules into the published ones (the steps under phase 9), write `LLM/LLM-durable-workflows.md`, the
-ESS trap entries, the plugin's references and version, and the release notes, and remove `skipPublishing` (phase 10,
-"Deferred to the release"). The branches `design/durable-workflows` and `feature/phase11-round-trips` are not pushed;
+fold the admin modules into the published ones (the steps under phase 9), write the ESS trap entries, the
+plugin's skill support and the release notes, take the unreleased markings out of the docs, and remove `skipPublishing`
+(phase 10, "Deferred to the release"). The branches `design/durable-workflows` and `feature/phase11-round-trips` are not pushed;
 the maintainer pushes them. After the push the worktree `.claude/worktrees/phase11-round-trips` can be removed.
 
 ## Review feedback (2026-12-17)
