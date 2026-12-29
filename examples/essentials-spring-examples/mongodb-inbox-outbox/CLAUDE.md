@@ -52,6 +52,7 @@ is a wire-format change. Touching any of them means running both Jackson profile
 | Test | Scope |
 |---|---|
 | `shipping/entities/ShippingOrderTest` | unit — the BC's only invariant, no Spring, no container |
+| `shipping/external_systems/order_management/outgoing/ShippingEventKafkaPublisherTest` | unit — the outbox consumer returns only once the broker has accepted the record |
 | `shipping/ShippingFlowIT` | the whole flow: register → Kafka `OrderAccepted` → `Inbox` → ship → `Outbox` → Kafka |
 | `shipping/views/order_status/OrderStatusIT` | the view slice, asserting strong consistency with no `Awaitility` |
 

@@ -1156,21 +1156,24 @@ Not published; listed because they are the reference for how to use the framewor
   workflow runs, the repeat is now recorded as ignored instead of being a second signal. *Preparing a release: leave
   the part of this entry about the `workflow` profile, not the rest of it, out of the published notes until the durable
   workflows modules ship (decision P4 in `docs/plans/durable-workflows-implementation-plan.md`).*
-- **The Kafka publishers of the `postgresql-cqrs` and `postgresql-inbox-outbox` examples wait for the broker.** In both,
-  `ShippingEventKafkaPublisher` ignored the future `KafkaTemplate.send` returns, so the inbox (`postgresql-cqrs`) or
-  outbox (`postgresql-inbox-outbox`) deleted its message while the record was only in the producer's memory, and an
-  outage longer than the producer's delivery timeout, or a stop of the application, could lose it. The publisher now
-  returns only once the broker has accepted the record. A failed send goes through the redelivery policy and is then
-  kept as a dead letter: after about three and a half minutes of outage in `postgresql-cqrs`, and after almost two
-  minutes in `postgresql-inbox-outbox`. In `postgresql-cqrs`, a record that cannot be serialized, is too large or is
-  refused as invalid becomes a dead letter at once, and the handler is `UnitOfWorkMode.NONE`, so it holds no database
-  connection while it waits. An `Outbox` does not support that mode, so the single outbox consumer in
-  `postgresql-inbox-outbox` holds one connection while it waits. Both wait at most 12 seconds for the result, and
-  `KafkaConfiguration` sets the producer's `max.block.ms` and `delivery.timeout.ms` to 10 seconds, so an attempt ends
-  before the queue's 30-second `message-handling-timeout`. `KafkaConfiguration` also sets `request.timeout.ms` to
-  4 seconds: Kafka's producer refuses to start when `delivery.timeout.ms` is set lower than `linger.ms` plus
-  `request.timeout.ms`, which is 30 seconds by default. If you copied either publisher, add the same wait and all three
-  timeouts.
+- **The Kafka publishers of the `postgresql-cqrs`, `postgresql-inbox-outbox` and `mongodb-inbox-outbox` examples wait for
+  the broker.** In all three, `ShippingEventKafkaPublisher` ignored the future `KafkaTemplate.send` returns, so the inbox
+  (`postgresql-cqrs`) or outbox (the other two) deleted its message while the record was only in the producer's memory,
+  and an outage longer than the producer's delivery timeout, or a stop of the application, could lose it. The publisher
+  now returns only once the broker has accepted the record. A failed send goes through the redelivery policy and is then
+  kept as a dead letter: after about three and a half minutes of outage in `postgresql-cqrs`, after almost two minutes in
+  `postgresql-inbox-outbox`, and after about two minutes in `mongodb-inbox-outbox`. In `postgresql-cqrs`, a record that
+  cannot be serialized, is too large or is refused as invalid becomes a dead letter at once, and the handler is
+  `UnitOfWorkMode.NONE`, so it holds no database connection while it waits. An `Outbox` does not support that mode, so
+  the single outbox consumer in `postgresql-inbox-outbox` holds one connection while it waits. The one in
+  `mongodb-inbox-outbox` holds none, because it does nothing in MongoDB. All three wait at most 12 seconds for the
+  result, and `KafkaConfiguration` sets the producer's `max.block.ms` and `delivery.timeout.ms` to 10 seconds, so an
+  attempt ends before the queue's 30-second `message-handling-timeout`. `mongodb-inbox-outbox` had set that timeout to
+  5 seconds, and now sets it to 30, so a message whose instance died also takes longer to be delivered again.
+  `KafkaConfiguration` also sets `request.timeout.ms` to 4 seconds: Kafka's producer refuses to start when
+  `delivery.timeout.ms` is set lower than `linger.ms` plus `request.timeout.ms`, which is 30 seconds by default. If you
+  copied one of these publishers, add the same wait and all three producer timeouts, and check that your
+  `message-handling-timeout` is longer than an attempt can take.
 - **The trading demo's `run-instance.sh` and `run-faults.sh` start on macOS again.** macOS ships bash 3.2, which treats
   an empty array as unbound under `set -u`: `run-instance.sh` stopped with `COMPOSE_FLAGS[@]: unbound variable` whenever
   neither `simulators` nor `observability` was among its profiles, and `run-faults.sh` would stop the same way with a
