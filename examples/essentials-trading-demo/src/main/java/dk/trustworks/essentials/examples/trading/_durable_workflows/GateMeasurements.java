@@ -82,6 +82,11 @@ public class GateMeasurements {
                                                                    new BigDecimal("100.00"), FAR, Duration.ofSeconds(1))));
         awaitCount(() -> stepCount(mode, prefix, "settle"), orders, timeout, mode + " burst " + runId);
         var started = startedTable(mode);
+        // wf_instances is a view that trails the journal: wait for every start time, or the wall time has no start and the
+        // percentiles silently miss samples
+        Supplier<Long> startTimes = () -> jdbc.queryForObject("SELECT count(*) FROM " + started + " s WHERE s.id LIKE ?", Long.class, prefix + "%");
+        log.info("Gate burst {} {}: {} of {} start times visible when the last order settled", runId, mode, startTimes.get(), orders);
+        awaitCount(startTimes, orders, timeout, mode + " start times " + runId);
         var wallMs = jdbc.queryForObject("SELECT extract(epoch FROM (SELECT max(at) FROM " + StepJournal.TABLE + " WHERE mode = ? AND step = 'settle' AND order_id LIKE ?)" +
                                          " - (SELECT min(started_at) FROM " + started + " s WHERE s.id LIKE ?))*1000",
                                          Double.class, mode.name(), prefix + "%", prefix + "%").longValue();
