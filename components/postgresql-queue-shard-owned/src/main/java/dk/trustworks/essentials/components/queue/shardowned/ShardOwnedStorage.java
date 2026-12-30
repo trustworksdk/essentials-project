@@ -3110,10 +3110,19 @@ public final class ShardOwnedStorage {
      * Remove one message by id. Returns false if it was already gone.
      */
     public boolean deleteMessage(int shard, long seq, boolean ordered) throws SQLException {
+        try (var connection = open()) {
+            return deleteMessage(connection, shard, seq, ordered);
+        }
+    }
+
+    /**
+     * As {@link #deleteMessage(int, long, boolean)}, on the caller's connection and transaction, which is neither committed
+     * nor rolled back here.
+     */
+    public boolean deleteMessage(Connection connection, int shard, long seq, boolean ordered) throws SQLException {
         var table = ordered ? ORDERED_TABLE : UNORDERED_TABLE;
-        try (var connection = open();
-             var statement = connection.prepareStatement(
-                     "DELETE FROM " + table + " WHERE queue_id = ? AND shard = ? AND seq = ?")) {
+        try (var statement = connection.prepareStatement(
+                "DELETE FROM " + table + " WHERE queue_id = ? AND shard = ? AND seq = ?")) {
             statement.setShort(1, queueId);
             statement.setInt(2, shard);
             statement.setLong(3, seq);
@@ -3131,9 +3140,18 @@ public final class ShardOwnedStorage {
      * @return false if there was no such dead letter
      */
     public boolean deleteDeadLetter(int shard, long seq, boolean ordered) throws SQLException {
-        try (var connection = open();
-             var statement = connection.prepareStatement(
-                     "DELETE FROM " + DLQ_TABLE + " WHERE queue_id = ? AND shard = ? AND seq = ? AND source_lane = ?")) {
+        try (var connection = open()) {
+            return deleteDeadLetter(connection, shard, seq, ordered);
+        }
+    }
+
+    /**
+     * As {@link #deleteDeadLetter(int, long, boolean)}, on the caller's connection and transaction, which is neither
+     * committed nor rolled back here.
+     */
+    public boolean deleteDeadLetter(Connection connection, int shard, long seq, boolean ordered) throws SQLException {
+        try (var statement = connection.prepareStatement(
+                "DELETE FROM " + DLQ_TABLE + " WHERE queue_id = ? AND shard = ? AND seq = ? AND source_lane = ?")) {
             statement.setShort(1, queueId);
             statement.setInt(2, shard);
             statement.setLong(3, seq);

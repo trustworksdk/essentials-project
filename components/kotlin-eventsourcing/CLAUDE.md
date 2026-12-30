@@ -8,6 +8,7 @@ Kotlin-native functional event sourcing using Decider/Evolver patterns. Maven: `
 |---------|----------|
 | `dk.trustworks.essentials.components.kotlin.eventsourcing` | Core interfaces: `Decider`, `Evolver`, `AggregateTypeConfiguration`, `EventOutOfOrderException` |
 | `dk.trustworks.essentials.components.kotlin.eventsourcing.adapters` | Spring/infrastructure wiring: `DeciderCommandHandlerAdapter`, `DeciderAndAggregateTypeConfigurator` |
+| `dk.trustworks.essentials.components.kotlin.eventsourcing.closingbooks` | Closing books for Kotlin deciders: `ClosingBooksDeciderCommandHandlerAdapter`, `eventListGenerationStreams()`. Only package touching `eventsourced-aggregates` (optional dep) |
 | `dk.trustworks.essentials.components.kotlin.eventsourcing.test` | In-module test harness: `GivenWhenThenScenario` and assertion exceptions |
 
 ## Key Classes
@@ -20,6 +21,7 @@ Kotlin-native functional event sourcing using Decider/Evolver patterns. Maven: `
 | `DeciderSupportsAggregateTypeChecker` | `fun interface` deciding if a `Decider` works with a given `AggregateType`. Concrete impl: `HandlesCommandsThatInheritsFromCommandType` — uses `GenericType.resolveGenericTypeForInterface` to introspect Decider's CMD type arg. |
 | `DeciderCommandHandlerAdapter` | Bridges `Decider` → `CommandHandler`. On `handle`: loads event stream via `eventStore.fetchStream`, deserializes events, calls `decider.handle`, appends resulting event. Resolves aggregate-id from command first, falls back to event if null. |
 | `DeciderAndAggregateTypeConfigurator` | Spring init bean: registers all `AggregateTypeConfiguration`s with `ConfigurableEventStore`, wraps all `Decider`s in `DeciderCommandHandlerAdapter` and registers on `CommandBus`. Fails fast if decider matches 0 or >1 aggregate types. |
+| `ClosingBooksDeciderCommandHandlerAdapter` | One per decider; all deciders of a type share one `ClosingBooksGenerationStreams` (Java core in `eventsourced-aggregates`) from `eventListGenerationStreams()`. Registered on `CommandBus` directly, not via the configurator. Command type via `GenericType.resolveGenericTypeForInterface` - does not walk superclasses, so a decider must implement `Decider` directly (same as `DeciderCommandHandlerAdapter`) |
 | `EventOutOfOrderException` | Thrown by view/processor code when event arrives with unexpected `eventOrder`. |
 | `GivenWhenThenScenario<CMD, EVENT>` | Pure in-memory test harness for `Decider`s. Chainable: `given(...).when_(cmd).then_(event)` / `thenExpectNoEvent()` / `thenAssert { }` / `thenFailsWithException` / `thenFailsWithExceptionType`. No EventStore, no Spring. |
 | `CommandAggregateIdResolver` | Typealias `(cmd: Any) -> Any?`. May return null for create-style commands (id extracted from emitted event instead). |
@@ -27,7 +29,8 @@ Kotlin-native functional event sourcing using Decider/Evolver patterns. Maven: `
 
 ## Test Structure
 
-- One test file: `GivenWhenThenScenarioTest` — pure unit tests, no Docker, no DB.
+- `GivenWhenThenScenarioTest` — pure unit tests, no Docker, no DB.
+- `closingbooks/ClosingBooksDeciderCommandHandlerAdapterIT` — Testcontainers PostgreSQL. Test compile adds `-java-parameters` (Jackson 3 creators by param name for the test's data-class events); test deps `jackson-databind`, `jdbi3-postgres`. Keep Micrometer off the test class path: its absence is what catches unguarded Micrometer lambdas in closing books
 - Pattern: instantiate `GivenWhenThenScenario(MyDecider())`, chain `given/when_/then_`.
 - `GivenWhenThenScenario` lives in `src/main` (package `...test`) so consumers can use it in their own test suites without a test-scoped dep.
 - All assertion failures are subclasses of `AssertionException` (not JUnit-specific).

@@ -15,7 +15,8 @@ remove it, instead of keeping it because nobody can tell.*
 
 **So far:**
 
-- Shard-owned queues: `purgeQueue` inside a unit of work commits or rolls back with it (§1.1.1).
+- Shard-owned queues: `deleteMessage`, `acknowledgeMessageAsHandled` and `purgeQueue` inside a unit of work or
+  Spring transaction commit or roll back with it (§1.1.1).
 - Shard-owned queues: an `IllegalArgumentException` or another permanent error is dead-lettered on its first
   delivery, as on `PostgresqlDurableQueues`, instead of being retried until the policy runs out (§1.1.2).
 - Durable queues: the Micrometer queue-size gauges are read when the meter registry reads them, at most once a second
@@ -36,9 +37,10 @@ remove it, instead of keeping it because nobody can tell.*
 - Admin console: another jar can add a view with a `ContributedAdminView` bean and `EssentialsAdmin.registerView(...)`, without replacing the console's controller (§2.17).
 - Examples: a new Kotlin webshop demo on the new event store engine, `essentials-webshop-demo` (§5).
 - New event store engine: every processor base class can start a new subscription at the head instead of the beginning, with `startFrom()` (§2.18).
-- Closing the books now works for typed `Decider`s, with `ClosingBooksDeciderCommandHandler` (§2.19); the old
+- Closing the books now works for typed `Decider`s, `EventStreamDecider`s and Kotlin deciders (§2.19); the old
   `ClosingBooksCommandHandlers.deciderBasedCommandHandler` is deprecated, because its first command for a new aggregate
   wrote to the wrong stream (§3).
+- Closing books no longer fails with `NoClassDefFoundError` for Micrometer when Micrometer is not on the class path (§3).
 - Closing books: `DefaultClosingBooksScheduledScanProcessor.builder()` no longer requires `setClock` and
   `setScanRetryDelay` (§3).
 - Durable queues: a stopping consumer lets its running message handlers finish (new `consumerStopTimeout`, default 10 s, Spring `essentials.durable-queues.consumer-stop-timeout`) instead of interrupting them at once (§3).
@@ -68,7 +70,7 @@ remove it, instead of keeping it because nobody can tell.*
    - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
    - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
    - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
-   - [2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-a-typed-decider-eventsourced-aggregates-spring-boot-starter-postgresql-event-store)
+   - [2.19 Closing the books for deciders (`eventsourced-aggregates`, `kotlin-eventsourcing`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-deciders-eventsourced-aggregates-kotlin-eventsourcing-spring-boot-starter-postgresql-event-store)
    - [2.20 Order the synchronous subscribers of an event bus (`reactive`)](#220-order-the-synchronous-subscribers-of-an-event-bus-reactive)
    - [2.21 Savepoints on the unit of work (`foundation`, `postgresql-event-store`, `spring-postgresql-event-store`)](#221-savepoints-on-the-unit-of-work-foundation-postgresql-event-store-spring-postgresql-event-store)
    - [2.22 Durable workflows: purge stopped instances (`durable-workflows`, unreleased)](#222-durable-workflows-purge-stopped-instances-durable-workflows-unreleased)
@@ -86,24 +88,38 @@ None so far.
 
 ### 1.1 ⚠️ Silent behaviour changes
 
-#### 1.1.1 A shard-owned `purgeQueue` inside a unit of work commits or rolls back with it (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
+#### 1.1.1 Shard-owned `deleteMessage`, `acknowledgeMessageAsHandled` and `purgeQueue` commit or roll back with the caller's transaction (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
 
-`ShardOwnedDurableQueues.purgeQueue` used to delete the queue's messages on a connection of its own, committed at once,
-even when called inside a `UnitOfWork`. Now, inside a unit of work that carries a JDBC connection (a
-`HandleAwareUnitOfWork`, such as the JDBI and Spring-aware factories' units of work), it deletes them on that unit of
-work's connection, so the purge commits with the caller's work, or is undone when that work rolls back - as
-`PostgresqlDurableQueues.purgeQueue` and the shard-owned enqueue already do. Outside a unit of work nothing changes: the
-purge commits on its own connection. The shard-owned admin API (`ShardOwnedQueuesApi.purgeQueue`) is unaffected. The
-engine SPI gains `MessageQueue.purge(Connection)` (`PostgresqlMessageQueue` implements it; the default throws
-`UnsupportedOperationException`).
+`ShardOwnedDurableQueues` used to remove messages on a connection of its own, committed at once, even when called
+inside a `UnitOfWork` or a Spring transaction. That applied to `deleteMessage`, to `acknowledgeMessageAsHandled` (which
+on this engine deletes the message by id) and to `purgeQueue`. Now each joins a unit of work or plain Spring
+transaction (`@Transactional`, `TransactionTemplate`) in progress, the way the shard-owned enqueue already does. The
+removal runs on that unit of work's connection (a `HandleAwareUnitOfWork`, such as the JDBI and Spring-aware
+factories' units of work), so it commits with the caller's work, or is undone when that work rolls back - as on
+`PostgresqlDurableQueues`.
 
-**What changes for you:** a purge you call inside a unit of work - `Inbox.deleteAllMessages()`,
-`Outbox.deleteAllMessages()`, a classic processor reset that purges its queue, your own code - is no longer kept if
-that unit of work then rolls back, and its rows stay locked until the unit of work ends. This is what made
+Outside any transaction the end state does not change: a unit of work is started for the removal and committed. A
+`ShardOwnedDurableQueues` built without a `UnitOfWorkFactory`, or with one whose unit of work carries no JDBC
+connection, still commits each removal on its own connection. Unlike `PostgresqlDurableQueues.deleteMessage`, which
+throws when no unit of work is active, the shard-owned delete never requires one. Acknowledgements a consumer makes
+while delivering are unaffected; they are flushed on the owning consumer's connection, as before. The shard-owned admin
+API (`ShardOwnedQueuesApi.deleteMessage`, `purgeQueue`) is unaffected. The engine SPI gains
+`MessageQueue.deleteMessage(Connection, MessageId)` and `MessageQueue.purge(Connection)` (`PostgresqlMessageQueue`
+implements both; the defaults throw `UnsupportedOperationException`).
+
+**How to observe it:** in `unitOfWorkFactory.usingUnitOfWork(uow -> { durableQueues.deleteMessage(id); throw new
+RuntimeException(); })`, before this change `durableQueues.getQueuedMessage(id)` returned empty afterwards and the
+message was never delivered; now it still returns the message, and the message is delivered.
+
+**What changes for you:** a removal you make inside a unit of work or Spring transaction - `deleteMessage`,
+`acknowledgeMessageAsHandled`, `Inbox.deleteAllMessages()`, `Outbox.deleteAllMessages()`, a classic processor reset
+that purges its queue, your own code - is no longer kept if that work then rolls back. The removed rows stay locked
+until the transaction ends, so a consumer acknowledging the same message waits for it. This is what made
 `EventLogPartitionedViewProcessor.rebuild()` atomic (§2.5).
 
-**What to do:** nothing, unless you relied on a purge inside a unit of work surviving that unit of work's rollback;
-then call it outside the unit of work.
+**What to do:** nothing, unless you relied on such a removal surviving a rollback; then make it outside the
+transaction. If you deleted messages in a separate transaction to work around this, you can now delete them in the
+transaction that decides to.
 
 #### 1.1.2 Shard-owned queues dead-letter permanent errors on the first delivery, as `PostgresqlDurableQueues` does (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`)
 
@@ -898,7 +914,7 @@ view or partitioned view started at the head replays from global order 1.
 **What changes for you:** nothing; the default is still `StartFrom.beginning()`. When porting a classic processor that
 returned `true` from `isStartSubscriptionFromLatestEvent()`, override `startFrom()` to return `StartFrom.head()`.
 
-### 2.19 Closing the books for a typed `Decider` (`eventsourced-aggregates`, `spring-boot-starter-postgresql-event-store`)
+### 2.19 Closing the books for deciders (`eventsourced-aggregates`, `kotlin-eventsourcing`, `spring-boot-starter-postgresql-event-store`)
 
 Closing the books used to be usable only from a `StatefulAggregate`. The new `ClosingBooksDeciderCommandHandler` is a
 `CommandHandler` for a typed `Decider` whose aggregate closes its books. You build it from your `ClosingBooksSetup`
@@ -924,9 +940,28 @@ The Spring Boot starter's lifecycle validator accepts a `ClosingBooksRolloverPro
 `TypedClosingBooksNextGenerationFactory`. The handler is one, so registering it as a bean satisfies the check for a
 decider state class declared with `@AggregateClosingBooksPolicy`.
 
+The same works for the other two decider styles. All three share one implementation of the generation handling,
+`ClosingBooksGenerationStreams`, which you can also use directly for a decider of another shape.
+
+- **`EventStreamDecider`s:** `ClosingBooksEventStreamDeciderCommandHandler` holds all the deciders of one aggregate type,
+  and each command goes to exactly one of them. A decider receives only the open generation's events, and those events,
+  as a `List`, are also the state that policies and the rollover see. Register the handler on the command bus with
+  `commandBus.addCommandHandler(handler)`, not through `EventStreamDeciderAndAggregateTypeConfigurator`: the configurator
+  registers the aggregate type on the event store with the logical id type, while a closing-books aggregate type's
+  streams are named by generation stream ids.
+- **Kotlin deciders:** `ClosingBooksDeciderCommandHandlerAdapter` (package
+  `dk.trustworks.essentials.components.kotlin.eventsourcing.closingbooks`), one per decider. All the deciders of one
+  aggregate type share the `ClosingBooksGenerationStreams` that `eventListGenerationStreams(...)` builds. Register the
+  adapters on the command bus directly, for the same reason. `kotlin-eventsourcing` declares `eventsourced-aggregates` as
+  an **optional** dependency, so your class path doesn't change unless you add `eventsourced-aggregates` yourself, which
+  closing the books requires.
+
+These deciders only ever see the open generation's events, opening events first. A check such as `events.isEmpty()`
+meaning "never created" is no longer true after a rollover, so the opening events must carry whatever the aggregate
+type's deciders check in their history.
+
 **What changes for you:** nothing, unless you used `ClosingBooksCommandHandlers.deciderBasedCommandHandler`. It is now
-deprecated (§3); move to `ClosingBooksDeciderCommandHandler`. `EventStreamDecider` and Kotlin deciders are not covered
-yet.
+deprecated (§3); move to `ClosingBooksDeciderCommandHandler`.
 
 ### 2.20 Order the synchronous subscribers of an event bus (`reactive`)
 
@@ -997,6 +1032,7 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 | Durable queues (`foundation`, `postgresql-queue`, `springdata-mongo-queue`, `spring-boot-starter-postgresql`) | A queue consumer that stopped - on application shutdown, on `DurableQueues.stop()` or on `DurableQueueConsumer.cancel()` - shut its delivery threads down with `shutdownNow()` and returned at once. Handlers in the middle of their unit of work were interrupted, and the application went on to close the event store and the connection pool under them, so they failed with errors such as `HikariDataSource ... has been closed`, `Socket closed`, `EventLog is not started` or `ClosedByInterruptException` and rolled back. Exactly-once held (the message was redelivered), but a handler caught while committing appends had already drawn its `global_order` identity values, so every rolling restart left `global_order` holes that stalled `CONTIGUOUS` event-log subscriptions until the tail reader retired them. Now a stopping consumer takes no new message, waits for the running handlers to finish and only then returns, so they commit before anything is closed. The wait is bounded by the new `DurableQueues.consumerStopTimeout()` (default `DEFAULT_CONSUMER_STOP_TIMEOUT`, 10 s; `PostgresqlDurableQueuesBuilder.setConsumerStopTimeout` / `PostgresqlDurableQueues.setConsumerStopTimeout`, Spring `essentials.durable-queues.consumer-stop-timeout`); a handler still running after it is interrupted as before, with a WARN naming the queue and consumer. During a Spring shutdown the wait never exceeds what is left of `essentials.life-cycles.shutdown-timeout` (also 10 s by default), so raise both to give long handlers more time. `0` restores the old behaviour. A handler that cancels its own consumer is still interrupted at once. To observe it: before, closing the application context while a handler ran logged those errors and the handler's message was redelivered; now the handler completes, its message is acknowledged, and stop returns after it. Application shutdown can take up to the stop timeout longer while handlers finish. MongoDB queues get the 10 s default (no property yet). | this change `MongoDurableQueues.setConsumerStopTimeout` sets it on MongoDB (no Spring property there). |
 | Closing books (`eventsourced-aggregates`) | `ClosingBooksCommandHandlers.deciderBasedCommandHandler` never opened a generation. For a new logical aggregate, `CommandHandler` took the stream id from the decider's first event, which carries the logical id, so the events were appended to the un-numbered stream (e.g. `C-1` instead of `C-1#1`) and no generation row was written. Later commands then found no open generation, and so landed on the same stream. To observe it: after the first successful command, `coordinator.resolveCurrentGeneration(id)` returned empty and `eventStore.fetchStream(type, "<logical id>")` held the events. The method is now deprecated for removal, and its replacement, `ClosingBooksDeciderCommandHandler` (§2.19), opens generation 1. Events already written to an un-numbered stream are not moved: migrate them yourself, or leave them out of the closing-books aggregate. | this change |
 | Closing books (`eventsourced-aggregates`) | `DefaultClosingBooksScheduledScanProcessor.builder()` had no default for the clock or the scan retry delay, so `build()` threw `IllegalArgumentException: No clock provided` unless `setClock(...)` and `setScanRetryDelay(...)` were both called. The scan example in the docs called neither. They now default to `Clock.systemUTC()` and `DEFAULT_SCAN_RETRY_DELAY` (5 minutes), as the constructor's documentation implied. Explicit calls can stay. | this change |
+| Closing books (`eventsourced-aggregates`) | Closing the books needed Micrometer on the class path even with no `MeterRegistry` configured, although Micrometer is an optional dependency. Each metric call was written as `meterRegistryOptional.ifPresent(meterRegistry -> ...)`, and creating that lambda links the Micrometer types before `ifPresent` looks at the `Optional`. To observe it: in an application without `micrometer-core`, the first call that opens a generation (e.g. `ClosingBooksCoordinator.resolveOrOpenCurrentGeneration`) threw `NoClassDefFoundError: io/micrometer/core/instrument/MeterRegistry`; now it opens the generation. Spring Boot applications normally have Micrometer and saw nothing. If you added `micrometer-core` only to work around this, you can remove it. | this change |
 | Batched subscriptions (`postgresql-event-store`) | A batched subscription requested the full number of events its `BatchedPersistedEventHandler.handleBatch` returned after every batch, also after a partial one, so with a handler that returns the maximum batch size (as `EventProcessor`, `ViewEventProcessor` and `PartitionedViewEventProcessor` do when they handle in batches) every partial batch raised the number of events requested and not yet handled. When a batch then waited for its I/O retry, up to that many events were read into memory. The number returned is now an upper limit: after a batch the subscription requests at most what brings the events requested and not yet handled up to `max(eventStorePollingBatchSize, 2 * maxBatchSize)`. Returning 0 now requests 1 event, as the Javadoc has always said; before, it requested none, and the subscription stopped receiving events once the first `eventStorePollingBatchSize` events were handled. To observe it: `EventStoreSubscriptionObserver.requestingEvents` reports smaller numbers after partial batches on a quiet stream. A `BatchedPersistedEventSubscriber` built directly with your own `EventStoreSubscription` implementation has only each single request limited. Nothing to do on upgrade. | `9288ad79a` |
 | Unit of work callbacks after a failed commit (`foundation`, `spring-postgresql-event-store`) | When the database commit itself failed, for example because the connection was lost, no `UnitOfWorkLifecycleCallback.afterRollback` ran, so what a callback held for the unit of work was never given back. In the durable workflow engine (unreleased) each failed commit of an activity's claim kept its concurrency permits until the process restarted; an activity type with `maxConcurrent = 1` then never ran again on that instance. *Preparing a release: leave the previous sentence, not the rest of this entry, out of the published notes until the durable workflows modules ship (decision P4 in `docs/plans/durable-workflows-implementation-plan.md`).* `afterRollback` now runs once after a failed commit: with the JDBI unit of work when the commit throws, and in a Spring transaction when it completes with `STATUS_UNKNOWN`. In the Spring case `PersistedEventsCommitLifecycleCallback.afterRollback` and the `AfterRollback` stage of `EventStoreEventBus` now run too, as they already did with the JDBI unit of work when `usingUnitOfWork` or `withUnitOfWork` made the commit. To observe it: register a callback and let the commit fail; `afterRollback` is called, before the fix it was not. With the JDBI unit of work the failed commit now leaves the status `RolledBack`, `beforeRollback` callbacks are not called, and a `rollback()` after it does nothing. **What to check:** the database can have committed a transaction whose commit failed, so an `afterRollback` that writes a compensating change must first check whether the original was written. | `07789b77a` |
 | Batched subscriptions (`postgresql-event-store`) | The maximum latency of a batched subscription (`maxLatency`, or `getForwardMaxLatency()` / `getDirectHandlingMaxLatency()` of a processor that handles in batches) was counted from the last event collected, so every new event restarted the wait. With events arriving more often than the maximum latency, a partial batch waited until it was full or the subscription had received all the events it had requested: with `maxBatchSize` 100, `maxLatency` 5 s and one event every 4 s, the first event waited more than 6 minutes, and the resume point did not move meanwhile. It is now counted from the first event of the batch. While a batch is being handled, its retries included, events are collected into the next batch, which is handled when that one ends if its maximum latency has passed by then; before, they could be split into several smaller batches. To observe it: append events steadily, less than `maxLatency` apart; `BatchedPersistedEventHandler.handleBatch` is called about `maxLatency` after the first of them, unless another batch is still being handled. **What to check:** such a stream is now handled in smaller and more frequent batches, each with its own unit of work; raise the maximum latency if you prefer larger batches. | `1b2235180` |
@@ -1011,31 +1047,35 @@ in `docs/plans/durable-workflows-implementation-plan.md`).*
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
-- **0.61.1-25** — new projects start on Spring Boot 4.1.4, and `/essentials:upgrade` suggests it to a project on an
+- **0.61.1-26** — new projects start on Spring Boot 4.1.4, and `/essentials:upgrade` suggests it to a project on an
   earlier 4.1.x patch (§7).
-- **0.61.1-24** — the Kafka publisher samples in the event-store and foundation references wait for the broker (§6).
-- **0.61.1-23** — the event-store reference gives the new key of the messages the classic event processors queue, and what
+- **0.61.1-25** — the Kafka publisher samples in the event-store and foundation references wait for the broker (§6).
+- **0.61.1-24** — the event-store reference gives the new key of the messages the classic event processors queue, and what
   to do before upgrading (§1.1.5).
-- **0.61.1-22** — the components reference lists the new event store engine's three modules and its Spring Boot starter,
+- **0.61.1-23** — the components reference lists the new event store engine's three modules and its Spring Boot starter,
   marked as preview (§2.3, §2.7).
-- **0.61.1-21** — the event-log reference says that a message an `EventLogInboxProcessor` queues also carries its event's
+- **0.61.1-22** — the event-log reference says that a message an `EventLogInboxProcessor` queues also carries its event's
   id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key (§2.5).
-- **0.61.1-20** — the event-log reference says that the event-log migration also refuses while a session has
+- **0.61.1-21** — the event-log reference says that the event-log migration also refuses while a session has
   `track_activities` off (§2.7).
-- **0.61.1-19** — the spring-postgresql-event-store reference says that `afterRollback` is also called after a commit
+- **0.61.1-20** — the spring-postgresql-event-store reference says that `afterRollback` is also called after a commit
   that failed (§3).
-- **0.61.1-18** — the foundation reference says that a rollback to a savepoint also takes back a rollback-only mark made
+- **0.61.1-19** — the foundation reference says that a rollback to a savepoint also takes back a rollback-only mark made
   since it (§2.21).
-- **0.61.1-17** — the event-log reference names the grant that shows the event-log migration every session's
+- **0.61.1-18** — the event-log reference names the grant that shows the event-log migration every session's
   transactions, `pg_read_all_stats` (§2.7).
-- **0.61.1-16** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5);
+- **0.61.1-17** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5);
   Markdown formatting of the plugin changelog and several references.
-- **0.61.1-15** — the event-log reference names a shared `JSONEventSerializer` wrapper as the place to convert old
+- **0.61.1-16** — the event-log reference names a shared `JSONEventSerializer` wrapper as the place to convert old
   event shapes (§6).
-- **0.61.1-14** — the foundation reference documents the unit of work's savepoints (§2.21).
-- **0.61.1-13** — the `mongodb.version` stack pin moves to 5.17.0 (§7).
-- **0.61.1-12** — the reactive reference documents `@EventHandlerOrder` (§2.20), and the postgresql-event-store reference
+- **0.61.1-15** — the foundation reference documents the unit of work's savepoints (§2.21).
+- **0.61.1-14** — the `mongodb.version` stack pin moves to 5.17.0 (§7).
+- **0.61.1-13** — the reactive reference documents `@EventHandlerOrder` (§2.20), and the postgresql-event-store reference
   what `BeforeCommit` subscribers receive when a subscriber appends events (§1.1.4).
+- **0.61.1-12** — the postgresql-queue-shard-owned reference says that a shard-owned `deleteMessage`,
+  `acknowledgeMessageAsHandled` and `purgeQueue` join the caller's transaction (§1.1.1).
+- **0.61.1-11** — the eventsourced-aggregates and Kotlin event-sourcing references document closing the books for
+  `EventStreamDecider`s and Kotlin deciders (§2.19).
 - **0.61.1-10** — the event-log reference and trap `ESS-152`: a view fed by several aggregate types can lose writes
   when its handlers read and save whole rows (§5).
 - **0.61.1-9** — the eventsourced-aggregates reference documents closing the books with a typed `Decider` (§2.19).

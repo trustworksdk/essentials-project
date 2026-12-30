@@ -3,63 +3,63 @@
 Each entry is a release, headed by its `plugin.json` version: the Essentials release the plugin
 targets, with a `-N` suffix for plugin-only releases.
 
-## 0.61.1-26 — targets Essentials 0.61.1
+## 0.61.1-27 — targets Essentials 0.61.1
 
 - **Docs** — new `LLM-durable-workflows.md`, the reference for durable workflows on the event log: the step DSL,
   activities, signals, compensation, versioning, shadow runs, settings and gotchas. The modules are unreleased and not on
   Maven Central; the doc and the module index say so.
 
-## 0.61.1-25 — targets Essentials 0.61.1
+## 0.61.1-26 — targets Essentials 0.61.1
 
 - **Spring Boot 4.1.4.** `stack-pins.md` moves `spring-boot-starter-parent` 4.1.2 → 4.1.4, the version the Essentials
   repository now builds and tests with, so `/essentials:init` renders it and `s1-boot-patch` (Advisory) also reports a
   project on 4.1.2 or 4.1.3. Among others it manages Spring Framework 7.0.12, Spring Security 7.1.4, Tomcat 11.0.30
   and Netty 4.2.22.Final.
 
-## 0.61.1-24 — targets Essentials 0.61.1
+## 0.61.1-25 — targets Essentials 0.61.1
 
 - **Docs** — the Kafka publisher samples in `LLM-postgresql-event-store.md` (`EventProcessor`) and `LLM-foundation.md`
   (`Outbox`) wait for the broker to accept the record, and the text names the producer timeouts that wait needs. The
   earlier samples ignored the result of the send, so a failed send lost the message.
 
-## 0.61.1-23 — targets Essentials 0.61.1
+## 0.61.1-24 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-store.md` gives the key `EventProcessor`, `PartitionedEventProcessor` and
   `ViewEventProcessor` queue an event under after 0.61.1, `<aggregateType>|<aggregateId>`, and what to do with the queues
   and the old instances before upgrading.
 
-## 0.61.1-22 — targets Essentials 0.61.1
+## 0.61.1-23 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-components.md` lists the modules of the new event store engine (`postgresql-event-log`,
   `postgresql-event-log-processor`, `postgresql-event-log-migration`) and `spring-boot-starter-postgresql-event-log`
   in its module, use-case and starter tables, marked as preview.
 
-## 0.61.1-21 — targets Essentials 0.61.1
+## 0.61.1-22 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` says that a message an `EventLogInboxProcessor` queues also carries its
   event's id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key.
 
-## 0.61.1-20 — targets Essentials 0.61.1
+## 0.61.1-21 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` says that the event-log migration also refuses while a session has the
   PostgreSQL setting `track_activities` off, and what to do about it.
 
-## 0.61.1-19 — targets Essentials 0.61.1
+## 0.61.1-20 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-spring-postgresql-event-store.md` says that `PersistedEventsCommitLifecycleCallback.afterRollback` is
   also called after a commit that failed, which the database can still have committed.
 
-## 0.61.1-18 — targets Essentials 0.61.1
+## 0.61.1-19 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-foundation.md` says that `HandleAwareUnitOfWork.rollbackToSavepoint` also takes back a
   `markAsRollbackOnly` made since the savepoint, and which rollback-only marks stay.
 
-## 0.61.1-17 — targets Essentials 0.61.1
+## 0.61.1-18 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` names the grant the event-log migration's role needs when sessions of any
   other role are hidden from it (`pg_read_all_stats`), and what `preflight()` and `copyEpoch()` do while they are.
 
-## 0.61.1-16 — targets Essentials 0.61.1
+## 0.61.1-17 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` gives the new key of the messages an `EventLogInboxProcessor` queues,
   `<aggregateType>|<aggregateId>`: handlers still see the plain aggregate id, and events of two aggregate types sharing an
@@ -68,30 +68,44 @@ targets, with a `-N` suffix for plugin-only releases.
   and the starter reference's second "Event Log Starter (preview)" heading, the one over the dependencies, is now "Event
   Log Starter (preview) dependencies". No skill, rule or script changed.
 
-## 0.61.1-15 — targets Essentials 0.61.1
+## 0.61.1-16 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-postgresql-event-log.md` names a wrapper around the shared `JSONEventSerializer` as the supported
   place to convert old event shapes on the event log: the starter gives one serializer bean to the event store and to
   the processors, which do not run `EventStoreInterceptor`s.
 
-## 0.61.1-14 — targets Essentials 0.61.1
+## 0.61.1-15 — targets Essentials 0.61.1
 
 - **Docs** — `LLM-foundation.md` documents the unit of work's savepoints (`HandleAwareUnitOfWork.savepoint`,
   `rollbackToSavepoint`, `releaseSavepoint`): a rollback to one also unregisters the resources registered and drops
   the events persisted since, which a savepoint on the JDBI `Handle` does not.
 
-## 0.61.1-13 — targets Essentials 0.61.1
+## 0.61.1-14 — targets Essentials 0.61.1
 
 - **Stack pins** — `mongodb.version` 5.17.0 (was 5.13.0), the MongoDB Java driver Essentials now builds and tests
   against. Driver releases before 5.16.0 are affected by CVE-2026-141347, and those before 5.15.0 also by
   CVE-2026-129931 and CVE-2026-129933; 5.8.0 up to 5.14.0 by CVE-2026-118581. New Mongo projects start on 5.17.0.
 
-## 0.61.1-12 — targets Essentials 0.61.1
+## 0.61.1-13 — targets Essentials 0.61.1
 
 - **Event bus subscribers** — the reactive reference documents `@EventHandlerOrder`, which orders synchronous event
   handlers. The postgresql-event-store reference corrects its `EventStoreEventBus` example (every subscriber receives
   every commit stage), and says that events a `BeforeCommit` subscriber appends are published at `BeforeCommit` in a
   further round. No skill, rule or script changed.
+
+## 0.61.1-12 — targets Essentials 0.61.1
+
+- **Shard-owned queues: removals join the caller's transaction** — the postgresql-queue-shard-owned reference says that
+  `ShardOwnedDurableQueues.deleteMessage`, `acknowledgeMessageAsHandled` and `purgeQueue` run on the caller's
+  `UnitOfWork` or Spring transaction and roll back with it, and that the removed row stays locked until it ends.
+
+## 0.61.1-11 — targets Essentials 0.61.1
+
+- **Closing the books for EventStreamDeciders and Kotlin deciders** — the eventsourced-aggregates reference documents
+  `ClosingBooksEventStreamDeciderCommandHandler` and the shared `ClosingBooksGenerationStreams`; the Kotlin event-sourcing
+  reference gains a Closing the Books section: `ClosingBooksDeciderCommandHandlerAdapter`, `eventListGenerationStreams`,
+  the optional `eventsourced-aggregates` dependency, and why the adapters are registered on the command bus directly.
+  No skill, rule or script changed.
 
 ## 0.61.1-10 — targets Essentials 0.61.1
 

@@ -1682,6 +1682,15 @@ public final class PostgresqlMessageQueue implements MessageQueue {
     }
 
     @Override
+    public boolean deleteMessage(Connection connection, MessageId messageId) throws SQLException {
+        requireNonNull(connection, "No connection provided");
+        requireNonNull(messageId, "No messageId provided");
+        // As deleteMessage(MessageId): the live lane first, then the dead letters - both on the caller's transaction.
+        return storage.deleteMessage(connection, messageId.shard(), messageId.sequence(), isOrdered(messageId))
+                || storage.deleteDeadLetter(connection, messageId.shard(), messageId.sequence(), isOrdered(messageId));
+    }
+
+    @Override
     public boolean retryMessage(MessageId messageId, Duration delay) throws SQLException {
         requireNonNull(messageId, "No messageId provided");
         requireNonNull(delay, "No delay provided");

@@ -91,6 +91,13 @@ survived the rollback. Built without `setUnitOfWorkFactory(...)`, every enqueue 
 `essentials.durable-queues.require-active-unit-of-work-for-enqueue=true` (or the builder's
 `setRequireActiveUnitOfWorkForEnqueue(true)`, which then needs a factory) makes it throw `NoActiveUnitOfWorkException`.
 
+**`deleteMessage`, `acknowledgeMessageAsHandled` and `purgeQueue` join the caller's transaction too.** Inside a
+`UnitOfWork` or Spring transaction they run on its connection and roll back with it; outside one they commit on their
+own, and they never throw for the lack of one (`PostgresqlDurableQueues.deleteMessage` does). Up to 0.61.1 each
+committed on its own connection, so a message deleted in work that then rolled back stayed deleted. The removed row
+stays locked until the transaction ends, so a consumer acknowledging the same message waits: keep such a transaction
+short.
+
 **The lane is chosen by the message, not by the consumer.** `Message.of` is unordered,
 `Message.ordered` carries a key, and one `consume` serves both. A *second* `consume` on the same
 queue is therefore a separate competing consumer with its own instance identity — not "the other

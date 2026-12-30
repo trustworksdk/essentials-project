@@ -55,7 +55,9 @@ import static org.assertj.core.api.Assertions.*;
  * {@code getCurrentUnitOfWork()} committed the enqueue on its own connection, and the Outbox kept a message for
  * work that had rolled back (N-15).
  * <p>
- * A purge joins a unit of work in progress the same way, and commits on its own outside one.
+ * The removals - {@code deleteMessage}, {@code acknowledgeMessageAsHandled} (a delete on this engine) and
+ * {@code purgeQueue} - join a unit of work or plain Spring transaction in progress the same way, and commit on their own
+ * outside one. Before that a delete committed on its own connection, so a rolled-back caller still lost the message.
  * <p>
  * Also the opt-in guard against an enqueue outside any unit of work or transaction (RN-2): by default it commits on
  * its own and WARNs once; with {@code requireActiveUnitOfWorkForEnqueue} it fails.
@@ -192,6 +194,117 @@ class EnqueueTransactionBoundaryOnShardOwnedIT {
 
         assertThat(durableQueues.purgeQueue(PLAIN_QUEUE)).isEqualTo(1);
         assertThat(durableQueues.getTotalMessagesQueuedFor(PLAIN_QUEUE)).isZero();
+    }
+
+    @Test
+    void a_purge_rolls_back_with_a_spring_transaction_template() {
+        durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("kept", 1)));
+
+        assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(status -> {
+            assertThat(durableQueues.purgeQueue(PLAIN_QUEUE)).isEqualTo(1);
+            throw new IllegalStateException("roll back the purge");
+        })).hasMessageContaining("roll back the purge");
+
+        assertThat(durableQueues.getTotalMessagesQueuedFor(PLAIN_QUEUE)).as("the purge joined the Spring transaction").isEqualTo(1);
+    }
+
+    // --------------------------------------- deleteMessage / acknowledgeMessageAsHandled
+
+    @Test
+    void a_delete_inside_a_unit_of_work_rolls_back_with_it_and_the_message_is_still_delivered() {
+        var id = durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("kept", 1)));
+
+        assertThatThrownBy(() -> unitOfWorkFactory.usingUnitOfWork(unitOfWork -> {
+            assertThat(durableQueues.deleteMessage(id)).isTrue();
+            throw new IllegalStateException("roll back the delete");
+        })).hasRootCauseMessage("roll back the delete");
+
+        assertThat(durableQueues.getQueuedMessage(id)).as("the rolled-back delete left the message in place").isPresent();
+
+        var received = new CopyOnWriteArrayList<OrderPlaced>();
+        var consumer = durableQueues.consumeFromQueue(PLAIN_QUEUE, RedeliveryPolicy.fixedBackoff(Duration.ofMillis(200), 3), 1,
+                                                      message -> received.add((OrderPlaced) message.getPayload()));
+        try {
+            Awaitility.await().atMost(Duration.ofSeconds(30))
+                      .untilAsserted(() -> assertThat(received).extracting(OrderPlaced::id).containsExactly("kept"));
+        } finally {
+            consumer.cancel();
+        }
+    }
+
+    @Test
+    void a_delete_inside_a_unit_of_work_commits_with_it() {
+        var id = durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("deleted", 1)));
+
+        unitOfWorkFactory.usingUnitOfWork(unitOfWork -> assertThat(durableQueues.deleteMessage(id)).isTrue());
+
+        assertThat(durableQueues.getQueuedMessage(id)).isEmpty();
+        assertThat(durableQueues.getTotalMessagesQueuedFor(PLAIN_QUEUE)).isZero();
+    }
+
+    @Test
+    void a_delete_rolls_back_with_a_spring_transaction_template() {
+        var id = durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("kept", 1)));
+
+        transactionTemplate.executeWithoutResult(status -> {
+            assertThat(durableQueues.deleteMessage(id)).isTrue();
+            status.setRollbackOnly();
+        });
+
+        assertThat(durableQueues.getQueuedMessage(id)).as("the delete joined the Spring transaction").isPresent();
+    }
+
+    @Test
+    void deleting_a_dead_letter_inside_a_unit_of_work_rolls_back_with_it() {
+        var id = durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("parked", 1)));
+        durableQueues.markAsDeadLetterMessage(id, new IllegalStateException("parked by the test"));
+        assertThat(durableQueues.getDeadLetterMessage(id)).isPresent();
+
+        assertThatThrownBy(() -> unitOfWorkFactory.usingUnitOfWork(unitOfWork -> {
+            assertThat(durableQueues.deleteMessage(id)).isTrue();
+            throw new IllegalStateException("roll back the delete");
+        })).hasRootCauseMessage("roll back the delete");
+
+        assertThat(durableQueues.getDeadLetterMessage(id)).as("the rolled-back delete left the dead letter in place").isPresent();
+    }
+
+    @Test
+    void an_acknowledgement_by_id_rolls_back_with_a_spring_transaction_template() {
+        var id = durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("kept", 1)));
+
+        assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(status -> {
+            assertThat(durableQueues.acknowledgeMessageAsHandled(id)).isTrue();
+            throw new IllegalStateException("roll back the acknowledgement");
+        })).hasMessageContaining("roll back the acknowledgement");
+
+        assertThat(durableQueues.getQueuedMessage(id)).as("the acknowledgement joined the Spring transaction").isPresent();
+    }
+
+    @Test
+    void a_delete_outside_any_transaction_still_commits_on_its_own() {
+        var id = durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("deleted", 1)));
+
+        assertThat(durableQueues.deleteMessage(id)).isTrue();
+
+        assertThat(durableQueues.getQueuedMessage(id)).isEmpty();
+        assertThat(durableQueues.deleteMessage(id)).as("already gone").isFalse();
+    }
+
+    @Test
+    void a_delete_with_an_adapter_built_without_a_unit_of_work_factory_commits_on_its_own() {
+        var withoutFactory = ShardOwnedDurableQueues.builder()
+                                                    .setQueues(queues)
+                                                    .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
+                                                    .setDataSource(dataSource)
+                                                    .build();
+        var id = durableQueues.queueMessage(PLAIN_QUEUE, Message.of(new OrderPlaced("deleted", 1)));
+
+        transactionTemplate.executeWithoutResult(status -> {
+            assertThat(withoutFactory.deleteMessage(id)).isTrue();
+            status.setRollbackOnly();
+        });
+
+        assertThat(durableQueues.getQueuedMessage(id)).as("no factory: nothing to join, so the delete committed on its own").isEmpty();
     }
 
     @Test

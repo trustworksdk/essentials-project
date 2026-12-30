@@ -20,13 +20,11 @@ import dk.trustworks.essentials.components.eventsourced.aggregates.decider.*;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.ConfigurableEventStore;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.AggregateType;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.persistence.AggregateEventStreamConfiguration;
-import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.types.EventOrder;
 import org.slf4j.*;
 
 import java.util.*;
 
-import static dk.trustworks.essentials.shared.FailFast.*;
-import static dk.trustworks.essentials.shared.MessageFormatter.msg;
+import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
 
 /**
  * A {@link CommandHandler} for a typed {@link Decider} whose aggregate closes its books: commands address the stable
@@ -65,37 +63,30 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
 public final class ClosingBooksDeciderCommandHandler<LOGICAL_ID, STREAM_ID, COMMAND, EVENT, ERROR, STATE> implements CommandHandler<COMMAND, EVENT, ERROR>, ClosingBooksRolloverProvider {
     private static final Logger log = LoggerFactory.getLogger(ClosingBooksDeciderCommandHandler.class);
 
-    private final ConfigurableEventStore<? extends AggregateEventStreamConfiguration>     eventStore;
-    private final AggregateType                                                          aggregateType;
-    private final Class<?>                                                               aggregateImplementationType;
-    private final ClosingBooksCoordinator<LOGICAL_ID>                                    coordinator;
-    private final ClosingBooksGenerationRepository<LOGICAL_ID>                           generationRepository;
-    private final ClosingBooksIdSerializer<STREAM_ID>                                    streamIdSerializer;
-    private final AggregateIdResolver<COMMAND, LOGICAL_ID>                               logicalAggregateIdFromCommandResolver;
-    private final AggregateIdResolver<EVENT, LOGICAL_ID>                                 logicalAggregateIdFromEventResolver;
-    private final Decider<COMMAND, EVENT, ERROR, STATE>                                  decider;
-    private final ClosingBooksDeciderRollover<LOGICAL_ID, EVENT, STATE>                  rollover;
-    private final ClosingBooksDecisionPolicy<LOGICAL_ID, ClosingBooksDeciderState<STATE>> onAccessPolicy;
+    private final ConfigurableEventStore<? extends AggregateEventStreamConfiguration> eventStore;
+    private final ClosingBooksGenerationStreams<LOGICAL_ID, STREAM_ID, EVENT, STATE>  generationStreams;
+    private final AggregateIdResolver<COMMAND, LOGICAL_ID>                           logicalAggregateIdFromCommandResolver;
+    private final AggregateIdResolver<EVENT, LOGICAL_ID>                             logicalAggregateIdFromEventResolver;
+    private final Decider<COMMAND, EVENT, ERROR, STATE>                              decider;
 
     private ClosingBooksDeciderCommandHandler(Builder<LOGICAL_ID, STREAM_ID, COMMAND, EVENT, ERROR, STATE> builder) {
         this.eventStore = requireNonNull(builder.eventStore, "No eventStore provided");
-        var setup = requireNonNull(builder.setup, "No closingBooksSetup provided");
-        this.aggregateType = setup.aggregateType();
-        this.aggregateImplementationType = setup.aggregateImplementationType();
-        this.coordinator = setup.coordinator();
-        this.generationRepository = setup.generationRepository();
-        this.streamIdSerializer = setup.streamIdSerializer();
         this.logicalAggregateIdFromCommandResolver = requireNonNull(builder.logicalAggregateIdFromCommandResolver, "No logicalAggregateIdFromCommandResolver provided");
         this.logicalAggregateIdFromEventResolver = requireNonNull(builder.logicalAggregateIdFromEventResolver, "No logicalAggregateIdFromEventResolver provided");
         this.decider = requireNonNull(builder.decider, "No decider provided");
-        this.rollover = requireNonNull(builder.rollover, "No rollover provided");
-        this.onAccessPolicy = builder.onAccessPolicy;
-
-        if (eventStore.findAggregateEventStreamConfiguration(aggregateType).isEmpty()) {
-            requireNonNull(builder.streamIdType, msg("The event store has no configuration for aggregateType '{}': register one, or call setStreamIdType(...) so it can be registered",
-                                                     aggregateType));
-            eventStore.addAggregateEventStreamConfiguration(aggregateType, builder.streamIdType);
+        var streams = ClosingBooksGenerationStreams.<LOGICAL_ID, STREAM_ID, EVENT, STATE>builder()
+                                                   .setEventStore(eventStore)
+                                                   .setClosingBooksSetup(requireNonNull(builder.setup, "No closingBooksSetup provided"))
+                                                   .setInitialState(decider::initialState)
+                                                   .setEvolver((state, event) -> decider.applyEvent(event, state))
+                                                   .setRollover(requireNonNull(builder.rollover, "No rollover provided"));
+        if (builder.streamIdType != null) {
+            streams.setStreamIdType(builder.streamIdType);
         }
+        if (builder.onAccessPolicy != null) {
+            streams.setOnAccessPolicy(builder.onAccessPolicy);
+        }
+        this.generationStreams = streams.build();
     }
 
     /**
@@ -106,7 +97,7 @@ public final class ClosingBooksDeciderCommandHandler<LOGICAL_ID, STREAM_ID, COMM
     }
 
     public AggregateType aggregateType() {
-        return aggregateType;
+        return generationStreams.aggregateType();
     }
 
     /**
@@ -116,57 +107,21 @@ public final class ClosingBooksDeciderCommandHandler<LOGICAL_ID, STREAM_ID, COMM
      */
     @Override
     public Class<?> aggregateImplementationType() {
-        return aggregateImplementationType;
+        return generationStreams.aggregateImplementationType();
     }
 
     @Override
     public HandlerResult<ERROR, EVENT> handle(COMMAND cmd) {
         requireNonNull(cmd, "No command provided");
         var unitOfWork = eventStore.getUnitOfWorkFactory().getRequiredUnitOfWork();
-        var logicalAggregateId = logicalAggregateIdFromCommandResolver.resolveFrom(cmd).map(LogicalAggregateId::new);
-
-        var generation = logicalAggregateId.flatMap(this::openGenerationOrRefuseClosedBooks);
-        var loaded     = generation.map(g -> load(g.streamAggregateId()));
-        if (generation.isPresent() && onAccessPolicy != null) {
-            var current = coordinator.evaluatePolicy(generation.get(), loaded.get(), ClosingBooksTriggerMode.ON_ACCESS, onAccessPolicy, asScanRollover());
-            if (!current.streamAggregateId().equals(generation.get().streamAggregateId())) {
-                generation = Optional.of(requireOpen(current));
-                loaded = Optional.of(load(current.streamAggregateId()));
-            } else if (!current.isOpen()) {
-                throw closedBooks(current.logicalAggregateId());
-            }
-        }
-
-        var state  = loaded.map(ClosingBooksDeciderState::state).orElseGet(decider::initialState);
-        var result = decider.handle(cmd, state);
+        var current    = generationStreams.current(logicalAggregateIdFromCommandResolver.resolveFrom(cmd).map(LogicalAggregateId::new));
+        var result     = decider.handle(cmd, current.state());
         if (result.isError()) {
-            log.debug("[{}] Command '{}' for logical aggregate '{}' was rejected: {}", aggregateType, cmd.getClass().getName(), logicalAggregateId, result.asError().error());
+            log.debug("[{}] Command '{}' for logical aggregate '{}' was rejected: {}", aggregateType(), cmd.getClass().getName(), current.logicalAggregateId(), result.asError().error());
             unitOfWork.markAsRollbackOnly();
             return result;
         }
-        var events = result.asSuccess().events();
-        if (events.isEmpty()) {
-            return result;
-        }
-
-        if (generation.isPresent()) {
-            append(generation.get().streamAggregateId(), loaded.get().eventOrderOfLastEvent(), events);
-        } else {
-            var newLogicalAggregateId = logicalAggregateId.orElseGet(() -> logicalAggregateIdFromEventResolver.resolveFrom(events.getFirst())
-                                                                                                             .map(LogicalAggregateId::new)
-                                                                                                             .orElseThrow(() -> new IllegalStateException(msg("[{}] Neither command '{}' nor its first event '{}' resolved a logical aggregate id",
-                                                                                                                                                              aggregateType,
-                                                                                                                                                              cmd.getClass().getName(),
-                                                                                                                                                              events.getFirst().getClass().getName()))));
-            if (logicalAggregateId.isEmpty()) {
-                // Resolved from the event only, so the closed-books check above has not run for it
-                openGenerationOrRefuseClosedBooks(newLogicalAggregateId);
-            }
-            // If another caller opened generation 1 meanwhile and appended to it, appending as the stream's first
-            // events conflicts - the duplicate creation fails instead of being merged into that stream.
-            var firstGeneration = coordinator.resolveOrOpenCurrentGeneration(newLogicalAggregateId);
-            append(firstGeneration.streamAggregateId(), EventOrder.NO_EVENTS_PREVIOUSLY_PERSISTED, events);
-        }
+        generationStreams.append(current, result.asSuccess().events(), logicalAggregateIdFromEventResolver::resolveFrom);
         return result;
     }
 
@@ -178,17 +133,7 @@ public final class ClosingBooksDeciderCommandHandler<LOGICAL_ID, STREAM_ID, COMM
      * @throws IllegalStateException if the logical aggregate has no open generation
      */
     public AggregateGeneration<LOGICAL_ID> rollover(LogicalAggregateId<LOGICAL_ID> logicalAggregateId) {
-        requireNonNull(logicalAggregateId, "No logicalAggregateId provided");
-        eventStore.getUnitOfWorkFactory().getRequiredUnitOfWork();
-        return generationRepository.withGenerationLock(aggregateType, logicalAggregateId, () -> {
-            var open = coordinator.resolveCurrentGeneration(logicalAggregateId)
-                                  .orElseThrow(() -> new IllegalStateException(msg("[{}] Logical aggregate '{}' has no open generation to roll over", aggregateType, logicalAggregateId)));
-            return coordinator.evaluatePolicy(open,
-                                              load(open.streamAggregateId()),
-                                              ClosingBooksTriggerMode.EXPLICIT_COMMAND,
-                                              ClosingBooksDecisionPolicies.closeAndOpenNext(),
-                                              asScanRollover());
-        });
+        return generationStreams.rollover(logicalAggregateId);
     }
 
     /**
@@ -197,7 +142,7 @@ public final class ClosingBooksDeciderCommandHandler<LOGICAL_ID, STREAM_ID, COMM
      * {@link #aggregateLoader()}.
      */
     public ClosingBooksScanRollover<LOGICAL_ID, ClosingBooksDeciderState<STATE>> asScanRollover() {
-        return this::rollWithin;
+        return generationStreams.asScanRollover();
     }
 
     /**
@@ -206,89 +151,7 @@ public final class ClosingBooksDeciderCommandHandler<LOGICAL_ID, STREAM_ID, COMM
      * An empty stream loads as empty.
      */
     public ClosingBooksAggregateLoader<ClosingBooksDeciderState<STATE>> aggregateLoader() {
-        return streamAggregateId -> {
-            var loaded = load(streamAggregateId);
-            return loaded.eventCount() == 0 ? Optional.empty() : Optional.of(loaded);
-        };
-    }
-
-    /**
-     * Runs under the generation lock, in a unit of work, with {@code context.aggregate()} folded from
-     * {@code context.currentGeneration()}.
-     */
-    private void rollWithin(ClosingBooksEvaluationContext<LOGICAL_ID, ClosingBooksDeciderState<STATE>> context) {
-        var closing = rollover.closingEvents(context);
-        requireTrue(closing != null && !closing.isEmpty(),
-                    msg("[{}] The ClosingBooksDeciderRollover returned no closing events for '{}': at least one is required, so that a command racing the rollover conflicts instead of landing in the closed generation",
-                        aggregateType,
-                        context.currentGeneration().streamAggregateId()));
-        var closingGeneration = context.currentGeneration();
-        append(closingGeneration.streamAggregateId(), context.aggregate().eventOrderOfLastEvent(), closing);
-
-        var closedState = context.aggregate().state();
-        for (var event : closing) {
-            closedState = decider.applyEvent(event, closedState);
-        }
-
-        // Guarded: refuses if the generation was rolled by someone else since the state was folded
-        var nextGeneration = coordinator.closeAndOpenNextGeneration(closingGeneration);
-        var opening        = rollover.openingEvents(context.logicalAggregateId(), nextGeneration, closedState);
-        if (opening != null && !opening.isEmpty()) {
-            append(nextGeneration.streamAggregateId(), EventOrder.NO_EVENTS_PREVIOUSLY_PERSISTED, opening);
-        }
-        log.debug("[{}] Rolled '{}' over to '{}' with {} closing and {} opening event(s)",
-                  aggregateType,
-                  closingGeneration.streamAggregateId(),
-                  nextGeneration.streamAggregateId(),
-                  closing.size(),
-                  opening == null ? 0 : opening.size());
-    }
-
-    /**
-     * The open generation of {@code logicalAggregateId}; empty when it has none and never had one.
-     *
-     * @throws IllegalStateException when it has generations but none is open
-     */
-    private Optional<AggregateGeneration<LOGICAL_ID>> openGenerationOrRefuseClosedBooks(LogicalAggregateId<LOGICAL_ID> logicalAggregateId) {
-        var open = coordinator.resolveCurrentGeneration(logicalAggregateId);
-        if (open.isEmpty() && !coordinator.loadGenerations(logicalAggregateId).isEmpty()) {
-            throw closedBooks(logicalAggregateId);
-        }
-        return open;
-    }
-
-    private AggregateGeneration<LOGICAL_ID> requireOpen(AggregateGeneration<LOGICAL_ID> generation) {
-        if (!generation.isOpen()) {
-            throw closedBooks(generation.logicalAggregateId());
-        }
-        return generation;
-    }
-
-    private IllegalStateException closedBooks(LogicalAggregateId<LOGICAL_ID> logicalAggregateId) {
-        return new IllegalStateException(msg("[{}] The books of logical aggregate '{}' are closed: it has generations, but none is open",
-                                             aggregateType,
-                                             logicalAggregateId));
-    }
-
-    @SuppressWarnings("unchecked")
-    private ClosingBooksDeciderState<STATE> load(String streamAggregateId) {
-        var state                 = decider.initialState();
-        var eventOrderOfLastEvent = EventOrder.NO_EVENTS_PREVIOUSLY_PERSISTED;
-        var stream                = eventStore.fetchStream(aggregateType, streamIdSerializer.deserialize(streamAggregateId));
-        if (stream.isPresent()) {
-            for (var persistedEvent : stream.get().events().toList()) {
-                state = decider.applyEvent((EVENT) persistedEvent.event().deserialize(), state);
-                eventOrderOfLastEvent = persistedEvent.eventOrder();
-            }
-        }
-        return new ClosingBooksDeciderState<>(streamAggregateId, state, eventOrderOfLastEvent);
-    }
-
-    private void append(String streamAggregateId, EventOrder expectedEventOrderOfLastEvent, List<EVENT> events) {
-        eventStore.appendToStream(aggregateType,
-                                  streamIdSerializer.deserialize(streamAggregateId),
-                                  expectedEventOrderOfLastEvent,
-                                  events);
+        return generationStreams.aggregateLoader();
     }
 
     /**
