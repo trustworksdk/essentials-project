@@ -1827,6 +1827,23 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                                                                                               .one()) > 0;
     }
 
+    /**
+     * Answered in one query, on the connection of the active unit of work when there is one.
+     */
+    @Override
+    public Set<String> getKeysWithOrderedMessagesQueued(QueueName queueName, Collection<String> keys) {
+        requireNonNull(queueName, "No queueName provided");
+        requireNonNull(keys, "No keys provided");
+        if (keys.isEmpty()) {
+            return Set.of();
+        }
+        return unitOfWorkFactory.withUnitOfWork(unitOfWork -> unitOfWork.handle().createQuery(durableQueuesSql.getKeysWithOrderedMessagesQueuedSql())
+                                                                        .bind("queueName", queueName)
+                                                                        .bindArray("keys", String.class, keys)
+                                                                        .mapTo(String.class)
+                                                                        .set());
+    }
+
     @Override
     public final long getTotalMessagesQueuedFor(GetTotalMessagesQueuedFor operation) {
         requireNonNull(operation, "You must specify a GetTotalMessagesQueuedFor instance");
@@ -1991,14 +2008,21 @@ public final class PostgresqlDurableQueues implements BatchMessageFetchingCapabl
                     throw new IllegalArgumentException("Unsupported IncludeMessages value: " + includeMessages);
             }
         };
+        // Messages queued in one call share their added_ts: the id makes the order total, so that pages neither repeat nor skip a message
+        var orderBySql = switch (queueingSortOrder) {
+            case ASC -> " ORDER BY added_ts ASC, id ASC\n";
+            case DESC -> " ORDER BY added_ts DESC, id DESC\n";
+        };
 
         return unitOfWorkFactory.withUnitOfWork(handleAwareUnitOfWork -> handleAwareUnitOfWork.handle().createQuery(bind("SELECT * FROM {:tableName} \n" +
                                                                                                                                  " WHERE queue_name = :queueName\n" +
                                                                                                                                  "{:includeMessages}" +
+                                                                                                                                 "{:orderBy}" +
                                                                                                                                  " LIMIT :pageSize \n" +
                                                                                                                                  " OFFSET :offset",
                                                                                                                          arg("tableName", sharedQueueTableName),
-                                                                                                                         arg("includeMessages", resolveIncludeMessagesSql.get())))
+                                                                                                                         arg("includeMessages", resolveIncludeMessagesSql.get()),
+                                                                                                                         arg("orderBy", orderBySql)))
                                                                                               .bind("queueName", requireNonNull(queueName, "No QueueName provided"))
                                                                                               .bind("offset", startIndex)
                                                                                               .bind("pageSize", pageSize)

@@ -63,11 +63,6 @@ public class PgCronRepositoryIT {
                            postgreSQLContainer.getPassword());
     }
 
-    @AfterAll
-    static void dumpLogs() {
-        System.out.println(postgreSQLContainer.getLogs());
-    }
-
     @BeforeEach
     void beforeEach() {
         unitOfWorkFactory = new JdbiUnitOfWorkFactory(jdbi);

@@ -83,6 +83,29 @@ on the new event store engine (`postgresql-event-log`, a preview) instead; it co
 The profile is [application-event-log.yml](src/main/resources/application-event-log.yml): it sets
 `trading-demo.engine: event-log`, which picks the new engine's wrapper of each processor, and turns CDC off.
 
+### With durable workflows
+
+Add `workflows` after `event-log` (it needs the new engine) to run the order flow on the durable workflows engine:
+
+```bash
+./examples/essentials-trading-demo/run-instance.sh 1 simulators,event-log,workflows
+```
+
+The profile is [application-workflows.yml](src/main/resources/application-workflows.yml). It sets
+`trading-demo.orders.execution: workflow`, so every order a customer places runs through one `OrderExecution`
+workflow (workflow id = order id): the workflow submits the order to the exchange (the exchange-simulator under
+`simulators`, the stub otherwise), cancels it there when the customer or the end of the day asks, books each fill on
+the account and releases what is left of the hold or reservation once the order has closed. The processors that do
+this work without the profile, `ExchangeOrderRouter` and `OrderLedgerProcessor`, are then not started. Faults you
+inject - the exchange restarted or held down by `./run-faults.sh F-4`, a killed instance (`F-3`) - therefore reach
+the workflow's steps, and the admin console's *Workflows* page shows them: retries and *Retry step now*, failed
+instances, *Cancel*. A limit order is resubmitted to an unreachable exchange for about 2 minutes; a market order only
+for about 1.75 s and is then rejected `EXCHANGE_UNAVAILABLE`, because a market order submitted late fills at a price
+the customer never saw. To watch retries, place a limit order while the exchange is down. The profile also runs phase 11's performance gate beside it (`OrderLifecycle`, a stub workflow
+per order, and its hand-written baseline). Which fault produces which action on that page:
+`src/main/java/dk/trustworks/essentials/examples/trading/_durable_workflows/CLAUDE.md`, "Try the failure actions".
+How to try and test all of this - the console tour, an upgrade, faults and the automated tests: [docs/DEMO_GUIDE.md](docs/DEMO_GUIDE.md), section 5 "Testing the workflow engine".
+
 or `mvn -q -pl examples/essentials-trading-demo -Dspring-boot.run.profiles=compose spring-boot:run`. Log in as
 `operator@demo.local` / `operator-demo-password` (seeded; `alice@demo.local` / `alice-demo-password` is a customer).
 The Essentials admin console is at [http://localhost:8080/essentials/admin](http://localhost:8080/essentials/admin).

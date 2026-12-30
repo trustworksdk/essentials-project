@@ -15,6 +15,15 @@ outbound client, and both face the same neighbouring system.
   transaction that produced the event**, converts `OrderShipped` to `ExternalOrderShipped` and puts it
   in an `Outbox`. That is what makes the state change and the outgoing message atomic.
 
+## The Outbox consumer waits for the broker
+
+The outbox deletes its message when the consumer returns, so an ignored `KafkaTemplate.send` future is a
+lost event. Keep `KafkaConfiguration.DELIVERY_TIMEOUT` < `SEND_RESULT_TIMEOUT`, and `MAX_BLOCK` +
+`SEND_RESULT_TIMEOUT` < `message-handling-timeout` (30 s); `ShippingEventKafkaPublisherTest` checks both.
+An `Outbox` rejects `UnitOfWorkMode.NONE`, so the consumer holds a database connection while it waits: keep
+the wait bounded and the consumers few. Delivery is at-least-once, so `shipping-events` can carry the same
+`ExternalOrderShipped` twice.
+
 ## The Inbox is why the idempotency check exists
 The inbound `Inbox` is configured for up to 10 redeliveries, so `ShipOrder` is at-least-once. The guard
 lives on `ShippingOrder` in `entities/`, and `ship_order`'s handler must write the mutation back — see

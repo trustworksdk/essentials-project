@@ -1,6 +1,6 @@
 # Essentials 0.61.0 — Release Notes
 
-_Covers everything since `0.60.1`: 11 commits, 1,450 files, +104k/−20k lines._
+*Covers everything since `0.60.1`: 11 commits, 1,450 files, +104k/−20k lines.*
 
 0.61.0 is a minor release about what the engines cost under load: fewer statements, serializations and
 connections per message, and two lock waits removed - on the shard-owned queue engine above all, and in the event
@@ -28,7 +28,7 @@ The per-change instructions live in [`MIGRATION-0.61.md`](MIGRATION-0.61.md).
 
 ## Table of contents
 
-- [Recommended upgrade order](#recommended-upgrade-order)
+0. [Recommended upgrade order](#recommended-upgrade-order)
 1. [Breaking — what you MUST apply](#1-breaking--what-you-must-apply)
    - [1.1 ⚠️ Silent behaviour changes](#11-️-silent-behaviour-changes)
 2. [New features](#2-new-features)

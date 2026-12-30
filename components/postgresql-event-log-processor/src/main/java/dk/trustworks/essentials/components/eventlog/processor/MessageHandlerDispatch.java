@@ -78,7 +78,7 @@ final class MessageHandlerDispatch {
 
     /**
      * @return {@code event} as the message a {@link MessageHandlerInterceptor} sees: the payload keyed by the aggregate id
-     * (as stored), ordered by the event order, with the event's metadata plus its event id, as the inbox processor forwards it
+     * (as stored), ordered by the event order, with the event's metadata plus its event id
      */
     static OrderedMessage messageOf(DeliveredEvent event) {
         return OrderedMessage.of(event.payload(), event.raw().aggregateId(), event.raw().eventOrder(), EventLogInboxProcessor.messageMetaData(event));

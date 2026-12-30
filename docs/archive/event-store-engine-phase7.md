@@ -386,12 +386,12 @@ deadline arithmetic with an injected nano clock, settings validation, the zero-r
 
 `EventLogLeaseIT`.
 
-| Arm | Shape | Must-fail variants |
-|---|---|---|
-| Owner that cannot renew stops first | A periodic and an in-transaction owner; the IT blocks renewals (`LOCK TABLE el_progress IN ACCESS EXCLUSIVE MODE` from a side connection, and separately the `beforeRenewal` hook). Right after, the IT reads `lease_until - clock_timestamp()` and maps it onto `nanoTime`. Asserts: the last handler invocation and the last page start are before that instant, and the subscription is `SUSPENDED`; after the lock is released and no one claimed, it resumes with nothing replayed | `NO_LOCAL_DEADLINE` (delivery goes on while renewals fail); `DEADLINE_FROM_RENEWAL_END` (confirmation taken after the reply: with `afterRenewalBeforeConfirm` holding 1.5 s under the test settings the deadline lands after the server expiry) |
+| Arm | Shape | Asserts | Must-fail variants |
+|---|---|---|---|
+| Owner that cannot renew stops first | A periodic and an in-transaction owner; the IT blocks renewals (`LOCK TABLE el_progress IN ACCESS EXCLUSIVE MODE` from a side connection, and separately the `beforeRenewal` hook). Right after, the IT reads `lease_until - clock_timestamp()` and maps it onto `nanoTime` | The last handler invocation and the last page start are before that instant, and the subscription is `SUSPENDED`; after the lock is released and no one claimed, it resumes with nothing replayed | `NO_LOCAL_DEADLINE` (delivery goes on while renewals fail); `DEADLINE_FROM_RENEWAL_END` (confirmation taken after the reply: with `afterRenewalBeforeConfirm` holding 1.5 s under the test settings the deadline lands after the server expiry) |
 | A pass never extends a changed fence | 20 exclusive subscriptions owned by A; the IT forces one lease to lapse and B claims it; A's next pass | A's pass returns 19 keys; the 20th is `LOST` and stops; B's `lease_until` is not extended by A (the log shows only B's renewals) | `RENEW_WITHOUT_FENCE` (renewal keyed by subscription only) |
 | Renewal of many in one statement | 200 owned leases | exactly one `LEASE_RENEW` per pass (`pg_stat_statements` for the role) | `RENEW_PER_LEASE` |
-| Lost lease leaves the reader | After loss, the subscription is not attached (`ReaderLoop` member count) and holds no inbox | — |
+| Lost lease leaves the reader | — | After loss, the subscription is not attached (`ReaderLoop` member count) and holds no inbox | — |
 
 ### 9.4 Multi-JVM takeover ITs
 
@@ -421,9 +421,9 @@ lines are decided here, before the run.
 
 Default lease settings. 20 repetitions each of crash (SIGKILL), pause (SIGSTOP for 30 s) and graceful stop, forked owner
 and in-JVM standby, 100 ev/s. Measured: from the kill or stop to the standby's first handled event (`nanoTime`, shared
-across processes on Linux, as phase 6's forked check used). **Pass:** crash p100 ≤ 15 s + 4 s + 1 s; graceful p100 ≤ 4 s
-+ 1 s; pause: no landed write by the paused owner in any repetition. **Recorded:** p50/p100 per shape, events replayed
-after takeover per model.
+across processes on Linux, as phase 6's forked check used). **Pass:** crash p100 ≤ 15 s + 4 s + 1 s; graceful p100 ≤
+4 s + 1 s; pause: no landed write by the paused owner in any repetition. **Recorded:** p50/p100 per shape, events
+replayed after takeover per model.
 
 ### 10.2 Renewal cost per N leases
 

@@ -15,20 +15,24 @@
  */
 package dk.trustworks.essentials.components.eventlog.processor;
 
-import dk.trustworks.essentials.components.eventlog.ErrorSettings;
+import dk.trustworks.essentials.components.eventlog.*;
 import dk.trustworks.essentials.components.eventlog.processor.test_data.Added;
 import dk.trustworks.essentials.components.foundation.causation.CausationContext;
 import dk.trustworks.essentials.components.foundation.fencedlock.FencedLockManager;
+import dk.trustworks.essentials.components.foundation.json.EssentialsObjectMappers;
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.*;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
 import dk.trustworks.essentials.components.queue.postgresql.PostgresqlDurableQueues;
+import dk.trustworks.essentials.components.queue.shardowned.ShardOwnedSchema;
+import dk.trustworks.essentials.components.queue.shardowned.adapter.ShardOwnedDurableQueues;
 import org.junit.jupiter.api.*;
 
 import java.lang.reflect.*;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 import static org.assertj.core.api.Assertions.*;
@@ -38,7 +42,8 @@ import static org.mockito.Mockito.mock;
  * {@link EventLogInboxProcessor} on {@link PostgresqlDurableQueues} sharing the page's JDBI unit
  * of work factory: every event forwarded exactly once even when a page fails after an enqueue and is redelivered - with a
  * must-fail arm that enqueues outside the page transaction - and the payload filter, the forwarded metadata and the
- * cause bound in the handler, an unregistered aggregate type registered at start, a stop and restart.
+ * cause bound in the handler, an unregistered aggregate type registered at start, a stop and restart. On
+ * {@link ShardOwnedDurableQueues}, which keep an ordered message unique per key and order: two aggregate types sharing an id.
  */
 class EventLogInboxProcessorIT extends AbstractProcessorIT {
     private static final long   X        = 37;
@@ -72,9 +77,18 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
         final Map<Integer, Integer>       handled  = new ConcurrentHashMap<>();
         final Map<Integer, String>        causedBy = new ConcurrentHashMap<>();
         final Map<Integer, MessageMetaData> metaData = new ConcurrentHashMap<>();
+        final Map<Integer, String>        keys     = new ConcurrentHashMap<>();
+        /** Counted down by the first handler call */
+        final CountDownLatch              entered  = new CountDownLatch(1);
+        /** Holds every handler call until it reaches zero; open unless a test replaces it before the start */
+        volatile CountDownLatch           release  = new CountDownLatch(0);
 
         Forwarding(List<String> aggregateTypes, Inboxes inboxes, Set<ProcessorMutant> mutants) {
-            super("forwarding", aggregateTypes, new EventLogProcessorDependencies(eventLog, serializer, source(SourceKind.JDBI, Set.of())), inboxes, unitOfWorkFactory);
+            this(aggregateTypes, inboxes, source(SourceKind.JDBI, Set.of()), mutants);
+        }
+
+        Forwarding(List<String> aggregateTypes, Inboxes inboxes, PageTransactionSource pages, Set<ProcessorMutant> mutants) {
+            super("forwarding", aggregateTypes, new EventLogProcessorDependencies(eventLog, serializer, pages), inboxes, unitOfWorkFactory);
             seams(AbstractProcessorIT.seams(mutants, Set.of()));
         }
 
@@ -95,7 +109,10 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
         }
 
         @MessageHandler
-        void on(Added added, OrderedMessage message) {
+        void on(Added added, OrderedMessage message) throws InterruptedException {
+            entered.countDown();
+            assertThat(release.await(30, TimeUnit.SECONDS)).as("handler released").isTrue();
+            keys.put(added.amount(), message.getKey());
             handled.merge(added.amount(), 1, Integer::sum);
             CausationContext.current().ifPresent(cause -> causedBy.put(added.amount(), cause.toString()));
             metaData.put(added.amount(), message.getMetaData());
@@ -110,11 +127,8 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
         return Inboxes.durableQueueBasedInboxes(durableQueues, mock(FencedLockManager.class));
     }
 
-    /**
-     * Inboxes whose inbox fails the enqueue of amount {@link #X} once, after the message was enqueued: the page fails
-     * after its enqueues and is redelivered
-     */
-    private Inboxes failingOnceAfterEnqueueOfX(AtomicBoolean failed) {
+    /** Inboxes whose inbox notes the enqueue of a page holding amount {@link #X} */
+    private Inboxes notingEnqueueOfX(AtomicBoolean enqueuedX) {
         var real = inboxes();
         return proxy(Inboxes.class, (proxy, method, args) -> {
             var result = invoke(method, real, args);
@@ -123,13 +137,32 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
             }
             return proxy(Inbox.class, (inboxProxy, inboxMethod, inboxArgs) -> {
                 var inboxResult = invoke(inboxMethod, inbox, inboxArgs);
-                if (inboxMethod.getName().equals("addMessageReceived") && inboxArgs[0] instanceof Message message
-                        && message.getPayload() instanceof Added added && added.amount() == X && failed.compareAndSet(false, true)) {
-                    throw new IllegalStateException("fails once after the enqueue of " + X);
+                if ("addMessagesReceived".equals(inboxMethod.getName()) && inboxArgs[0] instanceof List<?> messages
+                        && messages.stream().anyMatch(message -> message instanceof Message m && m.getPayload() instanceof Added added && added.amount() == X)) {
+                    enqueuedX.set(true);
                 }
                 return inboxResult == inbox ? inboxProxy : inboxResult;
             });
         });
+    }
+
+    /**
+     * Page transactions whose commit fails once, rolled back, for the first page that enqueued amount {@link #X}: the page
+     * fails after its enqueue returned and is redelivered. Failing in the inbox call instead would also roll back an
+     * enqueue made in a unit of work of its own
+     */
+    private PageTransactionSource failingOnceAfterEnqueueOfX(AtomicBoolean enqueuedX, AtomicBoolean failed) {
+        var real = source(SourceKind.JDBI, Set.of());
+        return () -> {
+            var page = real.begin();
+            return proxy(PageTransactionSource.OpenPage.class, (proxy, method, args) -> {
+                if ("commit".equals(method.getName()) && enqueuedX.getAndSet(false) && failed.compareAndSet(false, true)) {
+                    page.rollback();
+                    throw new SQLException("fails once after the enqueue of " + X);
+                }
+                return invoke(method, page, args);
+            });
+        };
     }
 
     @Test
@@ -144,8 +177,9 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
 
     private void exactlyOnceArm(Set<ProcessorMutant> mutants) throws Exception {
         appendEvents(-1);
+        var enqueuedX = new AtomicBoolean();
         var failed    = new AtomicBoolean();
-        var processor = new Forwarding(List.of(ORDERS), failingOnceAfterEnqueueOfX(failed), mutants);
+        var processor = new Forwarding(List.of(ORDERS), notingEnqueueOfX(enqueuedX), failingOnceAfterEnqueueOfX(enqueuedX, failed), mutants);
         processor.start();
         try {
             var key = processor.projections().getFirst().key();
@@ -184,6 +218,41 @@ class EventLogInboxProcessorIT extends AbstractProcessorIT {
             assertThat(processor.handled).allSatisfy((amount, times) -> assertThat(times).as("forwarded once: " + amount).isEqualTo(1));
         } finally {
             processor.stop();
+        }
+    }
+
+    @Test
+    void two_aggregate_types_sharing_an_id_are_both_handled_on_queues_unique_per_key_and_order() throws Exception {
+        ShardOwnedSchema.recreate(pool);
+        ShardOwnedSchema.registerQueue(pool, dk.trustworks.essentials.components.queue.shardowned.spi.QueueName.of("Inbox:forwarding"), 2);
+        try (var messageQueues = new EventLogPartitionedViewProcessorIT.RegisteredMessageQueues(pool, "it-instance")) {
+            var shardOwned = ShardOwnedDurableQueues.builder()
+                                                    .setQueues(messageQueues)
+                                                    .setJsonSerializer(EssentialsObjectMappers.createJSONSerializer())
+                                                    .setUnitOfWorkFactory(unitOfWorkFactory)
+                                                    .setDataSource(pool)
+                                                    .build();
+            shardOwned.start();
+            var processor = new Forwarding(List.of(ORDERS, INVOICES), Inboxes.durableQueueBasedInboxes(shardOwned, mock(FencedLockManager.class)), Set.of());
+            processor.release = new CountDownLatch(1);
+            try {
+                processor.start();
+                appendOne(ORDERS, "shared", new Added("shared", 1));
+                assertThat(processor.entered.await(20, TimeUnit.SECONDS)).as("the order event is being handled, so still queued").isTrue();
+
+                appendOne(INVOICES, "shared", new Added("shared", 2));
+                var invoices = processor.projections().getLast().key();
+                awaitTrue("the invoice event forwarded", Duration.ofSeconds(20), () -> resumePoint(invoices) > 1);
+                processor.release.countDown();
+
+                awaitTrue("both events at event order 0 handled", Duration.ofSeconds(10), () -> processor.handled.size() == 2 && processor.undelivered() == 0);
+                assertThat(processor.handled).containsOnly(Map.entry(1, 1), Map.entry(2, 1));
+                assertThat(processor.keys).as("the handlers see the plain aggregate id").containsOnly(Map.entry(1, "shared"), Map.entry(2, "shared"));
+            } finally {
+                processor.release.countDown();
+                processor.stop();
+                shardOwned.stop();
+            }
         }
     }
 

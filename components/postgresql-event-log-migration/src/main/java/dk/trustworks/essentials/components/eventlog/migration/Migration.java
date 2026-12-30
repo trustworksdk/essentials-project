@@ -67,8 +67,10 @@ public final class Migration {
     // ------------------------------------------------------------------ pre-flight
 
     /**
-     * Read-only: the column types, identity sequences and preflight refusals of every old table (one scan per table), the
-     * event-type id space, and the target's state. Writes nothing.
+     * Read-only: the column types, identity sequences and preflight refusals of every old table (one scan per table, and one
+     * more query per kind of refused row for the lowest global orders, which can read the whole table), the event-type id
+     * space, the target's state, and whether the migration's role can see the transactions of every session connected to
+     * the database, which {@link #copyEpoch()} needs. Writes nothing.
      */
     public PreflightReport preflight() throws SQLException {
         try (var connection = connection()) {
@@ -82,6 +84,8 @@ public final class Migration {
                 planRefusals.add(Refusal.of(RefusalKind.TOO_MANY_EVENT_TYPES, types + " distinct event types over the old tables and " +
                         EventLogSchema.EVENT_TYPES_TABLE + ", but the event log has " + Short.MAX_VALUE + " ids"));
             }
+            hiddenSessions(connection).ifPresent(detail -> planRefusals.add(Refusal.of(RefusalKind.SESSIONS_HIDDEN, detail)));
+            untrackedSessions(connection).ifPresent(detail -> planRefusals.add(Refusal.of(RefusalKind.SESSIONS_HIDDEN, detail)));
             var report = new PreflightReport(reports, planRefusals);
             log.info("Migration pre-flight {}:\n{}", report.passed() ? "passed" : "REFUSED", report.describe());
             return report;
@@ -135,25 +139,22 @@ public final class Migration {
                                  "lower-case canonical text, or loading a stream finds nothing");
         }
         var storage = new MigrationStorage(table, catalog, AggregateTypeTables.of("x"));
+        var kinds   = List.copyOf(storage.refusalPredicates().keySet());
+        var counts  = new long[kinds.size()];
         long rows, max, nonUuidCauses;
         try (var statement = connection.createStatement(); var resultSet = statement.executeQuery(storage.preflightScan())) {
             resultSet.next();
             rows = resultSet.getLong(1);
             max = resultSet.getLong(2);
             nonUuidCauses = resultSet.getLong(3);
-            var column = 4;
-            for (var kind : storage.refusalPredicates().keySet()) {
-                var count = resultSet.getLong(column++);
-                var array = resultSet.getArray(column++);
-                if (count > 0) {
-                    var samples = new ArrayList<Long>();
-                    if (array != null) {
-                        for (var value : (Object[]) array.getArray()) {
-                            samples.add(((Number) value).longValue());
-                        }
-                    }
-                    refusals.add(new Refusal(kind, describe(kind), count, samples));
-                }
+            for (var i = 0; i < counts.length; i++) {
+                counts[i] = resultSet.getLong(4 + i);
+            }
+        }
+        for (var i = 0; i < counts.length; i++) {
+            if (counts[i] > 0) {
+                var kind = kinds.get(i);
+                refusals.add(new Refusal(kind, describe(kind), counts[i], refusedRowSamples(connection, storage, kind, counts[i])));
             }
         }
         if (nonUuidCauses > 0) {
@@ -164,6 +165,23 @@ public final class Migration {
         }
         return new TableReport(table.aggregateType(), table.tableName(), catalog.columnTypes(), rows, max, catalog.sequenceLastValue(), nonUuidCauses, refusals,
                                warnings);
+    }
+
+    /** The lowest global orders of the rows refused as {@code kind}: at most 10, or {@code count} if that is lower, so the query can end at the last counted row */
+    @SuppressFBWarnings(value = "SQL_INJECTION_JDBC",
+                        justification = "The SQL holds only constants and the old table and column names, which SourceTable and SourceColumns validate with "
+                                        + "PostgresqlUtil.checkIsValidTableOrColumnName; the limit is a bind parameter")
+    private static List<Long> refusedRowSamples(Connection connection, MigrationStorage storage, RefusalKind kind, long count) throws SQLException {
+        try (var statement = connection.prepareStatement(storage.refusedRowSamples(kind))) {
+            statement.setLong(1, Math.min(count, 10));
+            try (var resultSet = statement.executeQuery()) {
+                var samples = new ArrayList<Long>();
+                while (resultSet.next()) {
+                    samples.add(resultSet.getLong(1));
+                }
+                return samples;
+            }
+        }
     }
 
     private static String describe(RefusalKind kind) {
@@ -258,7 +276,11 @@ public final class Migration {
      *
      * @return the epoch's report; on a wait timeout nothing was copied and the report names the blockers
      * @throws IllegalStateException if a type is not {@code COPYING} (not prepared, or already cut over), a row written
-     *                               after pre-flight cannot be copied, or the target was written by someone else
+     *                               after pre-flight cannot be copied, the target was written by someone else, or the
+     *                               database has sessions whose transactions the epoch cannot see: hidden from the
+     *                               migration's role (the message names the grant), or not reported because
+     *                               {@code track_activities} is off (the message names the setting); nothing was copied
+     *                               then
      */
     public EpochReport copyEpoch() throws SQLException {
         try (var connection = connection()) {
@@ -275,10 +297,16 @@ public final class Migration {
             }
             var waitStart = System.nanoTime();
             if (!seams.has(EPOCH_WITHOUT_WAIT)) {
+                // Refused, not waited for: a connection pool's sessions stay hidden for as long as they are open.
+                // Hidden sessions once: one that connects after t0 cannot hold a transaction the epoch must wait for
+                refuseEpochIf(hiddenSessions(connection));
+                refuseEpochIf(untrackedSessions(connection));
                 var deadline = waitStart + plan.settings().epochWaitTimeout().toNanos();
                 while (true) {
                     var blockers = olderTransactions(connection, t0);
                     if (blockers.isEmpty()) {
+                        // Again: a session can turn track_activities off in the transaction the epoch waited for
+                        refuseEpochIf(untrackedSessions(connection));
                         break;
                     }
                     if (System.nanoTime() - deadline >= 0) {
@@ -676,6 +704,38 @@ public final class Migration {
             }
         }
         return blockers;
+    }
+
+    /** @return a sentence for the operator if sessions of this database are hidden from the migration's role, else empty */
+    private static Optional<String> hiddenSessions(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement(HIDDEN_SESSIONS); var resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                return Optional.empty();
+            }
+            var role = resultSet.getString(3);
+            return Optional.of("PostgreSQL hides the transactions of " + resultSet.getLong(1) + " sessions of this database (roles: " + resultSet.getString(2) + ") from the migration's role " +
+                                       role + ", so an epoch could copy past an append still in flight there and lose it. Run GRANT pg_read_all_stats TO " + role +
+                                       ", or migrate as a role that may see all of those sessions");
+        }
+    }
+
+    /** @return a sentence for the operator if sessions of this database do not report their transactions, else empty */
+    private static Optional<String> untrackedSessions(Connection connection) throws SQLException {
+        try (var statement = connection.prepareStatement(UNTRACKED_SESSIONS); var resultSet = statement.executeQuery()) {
+            if (!resultSet.next()) {
+                return Optional.empty();
+            }
+            return Optional.of(resultSet.getLong(1) + " sessions of this database (roles: " + resultSet.getString(2) + ") do not report their transactions, because the PostgreSQL setting " +
+                                       "track_activities is off for them or was when their transaction began, so an epoch could copy past an append still in flight there and lose it. " +
+                                       "Turn track_activities on where it is off (postgresql.conf, ALTER DATABASE, ALTER ROLE or the session's own SET) and reconnect those sessions. " +
+                                       "No role or privilege shows these transactions");
+        }
+    }
+
+    private static void refuseEpochIf(Optional<String> reason) {
+        if (reason.isPresent()) {
+            throw new IllegalStateException("Migration epoch refused, nothing copied: " + reason.get());
+        }
     }
 
     private static boolean exists(Connection connection, String relation) throws SQLException {

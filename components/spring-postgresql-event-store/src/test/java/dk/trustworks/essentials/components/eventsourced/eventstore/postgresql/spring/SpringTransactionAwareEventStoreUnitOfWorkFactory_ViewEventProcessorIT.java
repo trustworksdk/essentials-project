@@ -275,7 +275,7 @@ class SpringTransactionAwareEventStoreUnitOfWorkFactory_ViewEventProcessorIT {
         Awaitility.waitAtMost(Duration.ofSeconds(30))
                   .untilAsserted(() -> assertThat(durableQueues.getTotalDeadLetterMessagesQueuedFor(queueName)).isEqualTo(1));
         var deadLetterMessages = durableQueues.getDeadLetterMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);
-        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(orderId.toString());
+        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + orderId);
         assertThat(handleEventFailedEvents).isEmpty();
         assertOnlyTheOrderPlacedEventIsPersisted(orderId);
     }
@@ -337,7 +337,7 @@ class SpringTransactionAwareEventStoreUnitOfWorkFactory_ViewEventProcessorIT {
         Awaitility.waitAtMost(Duration.ofSeconds(30))
                   .untilAsserted(() -> assertThat(durableQueues.getTotalDeadLetterMessagesQueuedFor(queueName)).isEqualTo(1));
         var deadLetterMessages = durableQueues.getDeadLetterMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);
-        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(orderId.toString());
+        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + orderId);
         assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isZero();
         assertThat(handleEventFailedEvents).isEmpty();
     }

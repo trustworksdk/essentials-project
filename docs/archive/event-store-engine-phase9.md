@@ -93,7 +93,7 @@ bridge goes in the integration module, which already depends on `postgresql-even
 
 ### 2.2 Input
 
-```
+```java
 MigrationPlan(
     DataSource source, DataSource target,            // the same database in phase 9 (open question 2)
     List<SourceTable> tables,                        // per aggregate type: old table name, the column names, and
@@ -304,7 +304,7 @@ lock, after every old writer has ended. At that moment every open transient gap 
 states: it **has a row**, and the subscriber may never have seen it, or it **has none**, and it is a permanent hole. The
 imported value is therefore
 
-```
+```text
 I = least(R, min{ g ∈ transient_subscriber_gaps(subscriber, type) : a row with global_order g exists })
 ```
 
@@ -378,7 +378,7 @@ target can be dropped. After the first append there is no way back short of a re
 Per aggregate type: the row count; `min` and `max(global_order)`; and the hash of every row, aggregated per window of
 `global_order` values (default 100 000):
 
-```
+```sql
 md5(string_agg(md5(concat_ws('|', global_order, aggregate_id::text, event_order, event_id::text, caused_by::text,
                               correlation_id::text, <type name>, event_revision::text,
                               (extract(epoch FROM timestamp) * 1e6)::bigint, event_payload::text,

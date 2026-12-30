@@ -22,7 +22,6 @@ import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorD
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.EventStoreUnitOfWorkFactory
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.Inboxes
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler
-import dk.trustworks.essentials.components.foundation.messaging.queue.OrderedMessage
 import dk.trustworks.essentials.examples.webshop.payment.config.PaymentAggregateTypes
 import dk.trustworks.essentials.examples.webshop.payment.events.CreditCardHoldPlaced
 import dk.trustworks.essentials.examples.webshop.payment.events.CreditCardHoldRejected
@@ -35,6 +34,7 @@ import dk.trustworks.essentials.examples.webshop.sales.events.OrderPlaced
 import dk.trustworks.essentials.examples.webshop.sales.events.PaymentDetailsAdded
 import dk.trustworks.essentials.examples.webshop.sales.types.OrderId
 import dk.trustworks.essentials.reactive.command.CommandBus
+import dk.trustworks.essentials.examples.webshop.config.ProcessorOrderFlow
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 
@@ -61,6 +61,7 @@ import org.springframework.stereotype.Service
  * decider's own idempotency check. Neither alone would be enough - this row is a projection and could be rebuilt.
  */
 @Service
+@ProcessorOrderFlow
 class HoldFundsOnOrderPlacedPolicy(
     dependencies: EventLogProcessorDependencies,
     inboxes: Inboxes,
@@ -93,23 +94,23 @@ class HoldFundsOnOrderPlacedPolicy(
     override fun startFrom(): StartFrom = StartFrom.head()
 
     @MessageHandler
-    fun on(e: CheckOutRequested, message: OrderedMessage) =
+    fun on(e: CheckOutRequested) =
         updateThenAct(e.orderId) { it.total = e.total }
 
     @MessageHandler
-    fun on(e: PaymentDetailsAdded, message: OrderedMessage) =
+    fun on(e: PaymentDetailsAdded) =
         updateThenAct(e.id) { it.paymentMethod = e.paymentMethod.name }
 
     @MessageHandler
-    fun on(e: OrderPlaced, message: OrderedMessage) =
+    fun on(e: OrderPlaced) =
         updateThenAct(e.id) { it.placed = true }
 
     @MessageHandler
-    fun on(e: CreditCardHoldPlaced, message: OrderedMessage) =
+    fun on(e: CreditCardHoldPlaced) =
         updateThenAct(e.id) { it.outcome = "HELD" }
 
     @MessageHandler
-    fun on(e: CreditCardHoldRejected, message: OrderedMessage) =
+    fun on(e: CreditCardHoldRejected) =
         updateThenAct(e.id) { it.outcome = "REJECTED" }
 
     /**
@@ -117,19 +118,23 @@ class HoldFundsOnOrderPlacedPolicy(
      *
      * Every write here is an assignment rather than an increment, so applying the same event twice leaves the
      * same row - the cheapest form of idempotence, and the reason no handler compares event orders.
+     *
+     * That covers redelivery, not two handlers changing the same row at the same time: [OrderAwaitingHold.version]
+     * does. The save is flushed because this handler is one transaction: without the flush, a conflict would only
+     * show at commit, after [placeHold] had asked the gateway for a hold on the strength of a stale row.
      */
     private fun updateThenAct(orderId: OrderId, change: (OrderAwaitingHold) -> Unit) {
         val row = awaitingHold.findById(orderId.toString())
             .orElseGet { OrderAwaitingHold(id = orderId.toString()) }
         change(row)
 
-        if (row.outcome == null && row.placed && row.paymentMethod != null && row.paymentMethod != CARD) {
+        if (row.needsNoHold(CARD)) {
             // An invoice order needs no authorization. Recording that as an outcome closes the work item
             // instead of leaving it open forever.
             row.outcome = "NOT_REQUIRED"
             logger.info("Order '{}' pays by {} - no card hold is needed", orderId, row.paymentMethod)
         }
-        awaitingHold.save(row)
+        awaitingHold.saveAndFlush(row)
 
         if (!row.needsHold(CARD)) {
             return

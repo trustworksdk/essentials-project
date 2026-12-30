@@ -17,6 +17,7 @@
 package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction;
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.PersistedEvent;
+import dk.trustworks.essentials.components.foundation.transaction.SavepointJournal;
 import dk.trustworks.essentials.components.foundation.transaction.UnitOfWorkException;
 import dk.trustworks.essentials.components.foundation.transaction.jdbi.GenericHandleAwareUnitOfWorkFactory;
 import org.slf4j.*;
@@ -36,6 +37,7 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
     private final List<PersistedEvent>                         beforeCommitEventsPersisted;
     private final List<PersistedEvent>                         afterCommitEventsPersisted;
     private       long                                         numberOfEventsPersisted;
+    private final SavepointJournal<PersistedEvent>             eventsPersistedSinceSavepoint = new SavepointJournal<>();
 
     public EventStoreManagedUnitOfWork(GenericHandleAwareUnitOfWorkFactory<?> unitOfWorkFactory, List<PersistedEventsCommitLifecycleCallback> lifecycleCallbacks) {
         super(unitOfWorkFactory);
@@ -49,6 +51,29 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
         requireNonNull(eventsPersistedInThisUnitOfWork, "No eventsPersistedInThisUnitOfWork provided");
         this.beforeCommitEventsPersisted.addAll(eventsPersistedInThisUnitOfWork);
         numberOfEventsPersisted += eventsPersistedInThisUnitOfWork.size();
+        eventsPersistedInThisUnitOfWork.forEach(eventsPersistedSinceSavepoint::record);
+    }
+
+    @Override
+    public void savepoint(String name) {
+        super.savepoint(name);
+        eventsPersistedSinceSavepoint.savepoint(name);
+    }
+
+    /**
+     * Also takes back the events persisted since the savepoint: their rows are gone, so they are published neither
+     * before nor after the commit
+     */
+    @Override
+    public void rollbackToSavepoint(String name) {
+        super.rollbackToSavepoint(name);
+        SavepointRollbacks.removeRolledBack(eventsPersistedSinceSavepoint.rollbackTo(name), beforeCommitEventsPersisted, afterCommitEventsPersisted);
+    }
+
+    @Override
+    public void releaseSavepoint(String name) {
+        super.releaseSavepoint(name);
+        eventsPersistedSinceSavepoint.release(name);
     }
 
     @Override
@@ -64,16 +89,42 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
     }
 
     @Override
+    protected void afterClosingHandle() {
+        eventsPersistedSinceSavepoint.clear();
+    }
+
+    @Override
     public long getNumberOfEventsPersisted() {
         return numberOfEventsPersisted;
     }
 
+    /**
+     * Events a callback appends directly to the event store register no resource with the unit of work, so {@link #commit()}
+     * can't see them. They are passed to the callbacks in a further round here, until a round persists no new events
+     */
     @Override
     protected void beforeCommitting() {
+        var round = 0;
+        do {
+            if (++round > PersistedEventsCommitLifecycleCallback.MAX_BEFORE_COMMIT_ROUNDS) {
+                var tooManyRounds = new UnitOfWorkException(msg("New events were still being persisted after {} rounds of beforeCommit PersistedEvents - does a synchronous event subscriber react to its own events?",
+                                                                PersistedEventsCommitLifecycleCallback.MAX_BEFORE_COMMIT_ROUNDS));
+                rollback(tooManyRounds);
+                throw tooManyRounds;
+            }
+            beforeCommittingRound();
+        } while (!beforeCommitEventsPersisted.isEmpty());
+    }
+
+    private void beforeCommittingRound() {
+        // Moved on before the callbacks run, so that only events persisted during this round are left for the next
+        var events = List.copyOf(beforeCommitEventsPersisted);
+        beforeCommitEventsPersisted.clear();
+        afterCommitEventsPersisted.addAll(events);
         for (PersistedEventsCommitLifecycleCallback callback : lifecycleCallbacks) {
             try {
-                log.trace("BeforeCommit PersistedEvents for {} with {} persisted events", callback.getClass().getName(), beforeCommitEventsPersisted.size());
-                callback.beforeCommit(this, beforeCommitEventsPersisted);
+                log.trace("BeforeCommit PersistedEvents for {} with {} persisted events", callback.getClass().getName(), events.size());
+                callback.beforeCommit(this, events);
             } catch (RuntimeException e) {
                 UnitOfWorkException unitOfWorkException = new UnitOfWorkException(msg("{} failed during beforeCommit PersistedEvents", callback.getClass().getName()), e);
                 unitOfWorkException.fillInStackTrace();
@@ -81,8 +132,6 @@ final class EventStoreManagedUnitOfWork extends GenericHandleAwareUnitOfWorkFact
                 throw unitOfWorkException;
             }
         }
-        afterCommitEventsPersisted.addAll(beforeCommitEventsPersisted);
-        beforeCommitEventsPersisted.clear();
     }
 
 

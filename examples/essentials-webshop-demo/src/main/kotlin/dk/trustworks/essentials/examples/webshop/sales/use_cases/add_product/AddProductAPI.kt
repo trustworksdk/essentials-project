@@ -18,6 +18,7 @@ package dk.trustworks.essentials.examples.webshop.sales.use_cases.add_product
 
 import dk.trustworks.essentials.examples.webshop.sales.events.ProductAdded
 import dk.trustworks.essentials.reactive.command.CommandBus
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
@@ -40,7 +41,7 @@ class AddProductAPI(private val commandBus: CommandBus) {
     fun addProduct(@RequestBody cmd: AddProduct): ResponseEntity<String> {
         val event: ProductAdded? = commandBus.send(cmd)
         return if (event != null) {
-            ResponseEntity.status(201).body(event.id.toString())
+            ResponseEntity.status(HttpStatus.CREATED).body(event.id.toString())
         } else {
             ResponseEntity.ok(cmd.id.toString())
         }

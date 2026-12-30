@@ -57,6 +57,29 @@ final class MigrationStorage {
                     "UNION ALL " +
                     "SELECT 0, 'prepared transaction ' || gid, prepared, 'prepared' FROM pg_prepared_xacts WHERE database = current_database()" +
                     ") older ORDER BY xact_start LIMIT 20";
+    /**
+     * The sessions of this database whose activity PostgreSQL hides from the migration's role: their count, their roles
+     * and the migration's own role; no row if there are none. {@link #OLDER_TRANSACTIONS} cannot see a transaction of
+     * such a session. A visible session always has a {@code backend_start}; a row without a {@code usesysid} is a server
+     * process, not a session. A visible session can still report no transaction: {@link #UNTRACKED_SESSIONS}
+     */
+    static final String HIDDEN_SESSIONS =
+            "SELECT count(*), string_agg(DISTINCT coalesce(usename::text, usesysid::text), ', '), quote_ident(current_user) FROM pg_stat_activity " +
+                    "WHERE datname = current_database() AND pid <> pg_backend_pid() AND usesysid IS NOT NULL AND backend_start IS NULL " +
+                    "HAVING count(*) > 0";
+    /**
+     * The sessions of this database that the migration's role may see but that do not report their transactions, because
+     * {@code track_activities} is off for them: their count and their roles; no row if there are none. PostgreSQL then
+     * shows the state {@code disabled} and no {@code xact_start}, to every role, so {@link #OLDER_TRANSACTIONS} cannot
+     * see a transaction of such a session. A transaction begun while the setting was off stays without
+     * {@code xact_start} after it is turned on; it is found here while its session is idle in it, not while it runs a
+     * statement: an {@code active} session without {@code xact_start} may just be about to begin a transaction
+     */
+    static final String UNTRACKED_SESSIONS =
+            "SELECT count(*), string_agg(DISTINCT coalesce(usename::text, usesysid::text), ', ') FROM pg_stat_activity " +
+                    "WHERE datname = current_database() AND backend_type = 'client backend' AND pid <> pg_backend_pid() AND xact_start IS NULL " +
+                    "AND state IN ('disabled', 'idle in transaction', 'idle in transaction (aborted)') " +
+                    "HAVING count(*) > 0";
 
     private final SourceTable         source;
     private final SourceCatalog       catalog;
@@ -99,15 +122,24 @@ final class MigrationStorage {
         return p;
     }
 
-    /** One scan: row count, max, the non-UUID causes, and per refusal its count and up to 10 sample global orders */
+    /**
+     * One scan: row count, max, the non-UUID causes, and one count per refusal predicate, in {@link #refusalPredicates()}
+     * order. It returns no sample rows: an aggregate would hold every offending {@code global_order} in the backend's
+     * memory to return the lowest few; {@link #refusedRowSamples(RefusalKind)} reads them
+     */
     String preflightScan() {
         var go  = col(c().globalOrder());
         var sql = new StringBuilder("SELECT count(*), coalesce(max(" + go + "), 0), count(*) FILTER (WHERE " + nonUuidCause() + ")");
         for (var predicate : refusalPredicates().values()) {
-            sql.append(", count(*) FILTER (WHERE ").append(predicate).append("), (array_agg(").append(go).append(" ORDER BY ").append(go)
-               .append(") FILTER (WHERE ").append(predicate).append("))[1:10]");
+            sql.append(", count(*) FILTER (WHERE ").append(predicate).append(')');
         }
         return sql.append(" FROM ").append(source.tableName()).append(" o").toString();
+    }
+
+    /** The lowest {@code global_order}s, at most {@code ?}, of the rows refused as {@code kind}, a key of {@link #refusalPredicates()} */
+    String refusedRowSamples(RefusalKind kind) {
+        var go = col(c().globalOrder());
+        return "SELECT " + go + " FROM " + source.tableName() + " o WHERE " + refusalPredicates().get(kind) + " ORDER BY " + go + " LIMIT ?";
     }
 
     String maxGlobalOrder() {

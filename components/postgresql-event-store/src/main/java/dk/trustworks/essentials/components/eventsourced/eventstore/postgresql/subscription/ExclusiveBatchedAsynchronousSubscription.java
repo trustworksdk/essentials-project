@@ -366,7 +366,7 @@ public class ExclusiveBatchedAsynchronousSubscription extends AbstractEventStore
                 aggregateType,
                 n);
         eventStoreSubscriptionObserver.requestingEvents(n, this);
-        subscriber.request(n);
+        subscriber.requestEvents(n);
     }
 
     /**
@@ -597,7 +597,7 @@ public class ExclusiveBatchedAsynchronousSubscription extends AbstractEventStore
 
     /**
      * How an {@link ExclusiveBatchedAsynchronousSubscription} delivers: up to {@code maxBatchSize} events per batch, a
-     * partial batch once it has waited {@code maxLatency}, each batch to {@code eventHandler} in one unit of work
+     * partial batch once its first event has waited {@code maxLatency} and no other batch is being handled, each batch to {@code eventHandler} in one unit of work
      */
     public record BatchedDelivery(int maxBatchSize, Duration maxLatency, BatchedPersistedEventHandler eventHandler) {
         public BatchedDelivery {

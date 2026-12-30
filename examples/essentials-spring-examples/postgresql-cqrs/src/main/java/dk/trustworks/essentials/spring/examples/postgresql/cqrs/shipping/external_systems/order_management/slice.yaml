@@ -21,6 +21,6 @@ forbidden:
 tier: cqrs-es
 flow: shipping-order
 tests:
-  unit: { present: false }
+  unit: { present: true }
   integration: { present: true }
   contract: { present: false }

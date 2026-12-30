@@ -33,6 +33,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import java.util.function.*;
+import java.util.stream.Stream;
 import org.slf4j.*;
 
 import static dk.trustworks.essentials.shared.MessageFormatter.msg;
@@ -141,6 +142,55 @@ public abstract class DurableQueuesIT<DURABLE_QUEUES extends DurableQueues, UOW 
         assertThat(withDurableQueue(() -> durableQueues.getNextMessageReadyForDelivery(queueName))).isPresent();
     }
 
+    /**
+     * Five messages, four of them queued as one batch: the batch shares one added timestamp, so only the id orders it.
+     */
+    @Test
+    void paging_through_queued_and_dead_letter_messages_follows_the_requested_sort_order_and_returns_each_message_once() {
+        // Given
+        var queueName = QueueName.of("TestQueue");
+        var ids       = new ArrayList<QueueEntryId>();
+        ids.add(withDurableQueue(() -> durableQueues.queueMessage(queueName, Message.of(new OrderEvent.OrderAccepted(OrderId.random())))));
+        awaitNextMillisecond();
+        ids.addAll(withDurableQueue(() -> durableQueues.queueMessages(queueName,
+                                                                      Stream.generate(() -> Message.of(new OrderEvent.OrderAccepted(OrderId.random())))
+                                                                            .limit(4)
+                                                                            .toList())));
+
+        // Then
+        var queued = inPagesOfTwo((start, size) -> durableQueues.getQueuedMessages(queueName, DurableQueues.QueueingSortOrder.ASC, start, size));
+        assertThat(queued).containsExactlyInAnyOrderElementsOf(ids);
+        assertThat((CharSequence) queued.getFirst()).isEqualTo(ids.getFirst());
+        assertThat(inPagesOfTwo((start, size) -> durableQueues.getQueuedMessages(queueName, DurableQueues.QueueingSortOrder.DESC, start, size)))
+                .isEqualTo(queued.reversed());
+
+        // And when they are dead-lettered in another order
+        ids.reversed().forEach(id -> usingDurableQueue(() -> durableQueues.markAsDeadLetterMessage(id)));
+
+        // Then the dead letters are in the same order as the queued messages were
+        assertThat(inPagesOfTwo((start, size) -> durableQueues.getDeadLetterMessages(queueName, DurableQueues.QueueingSortOrder.ASC, start, size)))
+                .isEqualTo(queued);
+        assertThat(inPagesOfTwo((start, size) -> durableQueues.getDeadLetterMessages(queueName, DurableQueues.QueueingSortOrder.DESC, start, size)))
+                .isEqualTo(queued.reversed());
+    }
+
+    private static List<QueueEntryId> inPagesOfTwo(BiFunction<Long, Long, List<QueuedMessage>> readPage) {
+        return Stream.of(0L, 2L, 4L)
+                     .flatMap(startIndex -> readPage.apply(startIndex, 2L).stream())
+                     .map(QueuedMessage::getId)
+                     .toList();
+    }
+
+    /**
+     * MongoDB stores the added timestamp in milliseconds, so messages queued in the same millisecond are ordered by their random id
+     */
+    private static void awaitNextMillisecond() {
+        var now = System.currentTimeMillis();
+        while (System.currentTimeMillis() == now) {
+            Thread.onSpinWait();
+        }
+    }
+
     @Test
     void test_simple_enqueueing_and_afterwards_querying_queued_messages() {
         // Given
@@ -160,9 +210,11 @@ public abstract class DurableQueuesIT<DURABLE_QUEUES extends DurableQueues, UOW 
                                   MessageMetaData.of("correlation_id", CorrelationId.random(),
                                                      "trace_id", UUID.randomUUID().toString()));
 
+        awaitNextMillisecond();
         var idMsg2 = withDurableQueue(() -> durableQueues.queueMessage(queueName, message2));
 
         var message3 = Message.of(new OrderEvent.OrderAccepted(OrderId.random()));
+        awaitNextMillisecond();
         var idMsg3   = withDurableQueue(() -> durableQueues.queueMessage(queueName, message3));
 
         // Then
@@ -525,6 +577,9 @@ public abstract class DurableQueuesIT<DURABLE_QUEUES extends DurableQueues, UOW 
         assertThat(durableQueues.hasOrderedMessageQueuedForKey(otherQueueName, key2)).isFalse();
         assertThat(durableQueues.hasOrderedMessageQueuedForKey(queueName, nonExistentKey)).isFalse();
         assertThat(durableQueues.hasOrderedMessageQueuedForKey(otherQueueName, nonExistentKey)).isFalse();
+        assertThat(durableQueues.getKeysWithOrderedMessagesQueued(queueName, List.of(key1, nonExistentKey, key2))).containsExactlyInAnyOrder(key1, key2);
+        assertThat(durableQueues.getKeysWithOrderedMessagesQueued(otherQueueName, List.of(key1, key2))).isEmpty();
+        assertThat(durableQueues.getKeysWithOrderedMessagesQueued(queueName, List.of())).isEmpty();
 
         // When acknowledging all messages
         var queuedMessages = durableQueues.getQueuedMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);

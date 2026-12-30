@@ -1483,7 +1483,7 @@ Not published; listed because they are the reference for how to use the framewor
   counting it in their fair share until then, so before that a survivor already at its share takes none of the
   units it released. The docs said it always deregistered at once. (`54fe3981a`)
 - **Design documents:** `docs/design/slice-atlas-design.md` and `docs/design/slice-enrich-design.md` (`764af560`, `73d1993f`);
-  `docs/plans/durable-queues-improvement-plan.md`, the measurements and open items behind the durable-queue changes, and
+  `docs/archive/durable-queues-improvement-plan.md`, the measurements and open items behind the durable-queue changes, and
   `docs/archive/durable-queues-port-report.md`, the Rust port experiment they came from (`0925b7ca`).
 
 ---

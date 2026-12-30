@@ -1,17 +1,17 @@
 # Essentials — Next Release (unreleased)
 
-_Working draft. Collects every change since the last release tag, **`0.61.1`**, that a user of the framework,
+*Working draft. Collects every change since the last release tag, **`0.61.1`**, that a user of the framework,
 the `essentials` plugin or the examples would notice. The version number is decided at release time; this file
 then becomes `docs/releases/RELEASE-NOTES-<version>.md` (same structure as
-[`RELEASE-NOTES-0.61.1.md`](RELEASE-NOTES-0.61.1.md)) and is reset to an empty skeleton._
+[`RELEASE-NOTES-0.61.1.md`](RELEASE-NOTES-0.61.1.md)) and is reset to an empty skeleton.*
 
-_Add an entry in the same commit as the change. Cite the commit or PR. Write it for the person upgrading: what
+*Add an entry in the same commit as the change. Cite the commit or PR. Write it for the person upgrading: what
 changes for them, and what they must do, if anything. Purely internal refactors, test-only changes and CI
-plumbing that no user sees go in §7 at most, as one line._
+plumbing that no user sees go in §7 at most, as one line.*
 
-_A bug-fix entry also says how to observe the fix: the call, and what it returns, throws or logs before the fix
+*A bug-fix entry also says how to observe the fix: the call, and what it returns, throws or logs before the fix
 and after it. A project that worked around the bug can then check whether its workaround is still needed and
-remove it, instead of keeping it because nobody can tell._
+remove it, instead of keeping it because nobody can tell.*
 
 **So far:**
 
@@ -22,6 +22,10 @@ remove it, instead of keeping it because nobody can tell._
 - Durable queues: the Micrometer queue-size gauges are read when the meter registry reads them, at most once a second
   per queue, instead of re-counting the queue after every enqueue, which made each enqueue slower the fuller the queue
   was (§1.1.3).
+- `EventProcessor`, `PartitionedEventProcessor` and `ViewEventProcessor` queue an event under
+  `<aggregateType>|<aggregateId>` instead of the aggregate id alone, so two aggregate types sharing an id no longer share
+  a message identity. **Empty the processors' queues, resolve their dead letters and stop every old instance before you
+  upgrade** (§1.1.5).
 - Shard-owned queues: a delayed message is delivered when due even when its shard holds a delayed row due later,
   instead of up to `maxSweepInterval` (30 s) late (§3).
 - A new event store engine, as a **preview** and off by default (`essentials.event-log.enabled`): its modules, a
@@ -61,12 +65,15 @@ remove it, instead of keeping it because nobody can tell._
    - [2.11 New event store engine: processors read only the event types they handle (`postgresql-event-log-processor`)](#211-new-event-store-engine-processors-read-only-the-event-types-they-handle-postgresql-event-log-processor)
    - [2.12 New event store engine: parked aggregates retry by themselves (`postgresql-event-log`, `postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`, admin API and console)](#212-new-event-store-engine-parked-aggregates-retry-by-themselves-postgresql-event-log-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log-admin-api-and-console)
    - [2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#213-new-event-store-engine-messagehandlerinterceptors-run-in-every-processor-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
-   - [2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#214-new-event-store-engine-messagehandlerunitofwork--in-reactors-and-view-processors-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
+   - [2.14 New event store engine: `@MessageHandler(unitOfWork = …)` in reactors and view processors (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)](#214-new-event-store-engine-messagehandlerunitofwork---in-reactors-and-view-processors-postgresql-event-log-processor-spring-boot-starter-postgresql-event-log)
    - [2.15 New event store engine: a rolled-back append no longer stalls `CONTIGUOUS` subscribers for up to 100 ms (`postgresql-event-log`, `postgresql-event-log-processor`)](#215-new-event-store-engine-a-rolled-back-append-no-longer-stalls-contiguous-subscribers-for-up-to-100-ms-postgresql-event-log-postgresql-event-log-processor)
    - [2.16 New event store engine: lock a set of streams before appending (`postgresql-event-log`, `postgresql-event-log-processor`)](#216-new-event-store-engine-lock-a-set-of-streams-before-appending-postgresql-event-log-postgresql-event-log-processor)
    - [2.17 Admin console: views contributed by other jars (`spring-boot-starter-admin-ui`)](#217-admin-console-views-contributed-by-other-jars-spring-boot-starter-admin-ui)
    - [2.18 New event store engine: a new processor can start at the head (`postgresql-event-log-processor`)](#218-new-event-store-engine-a-new-processor-can-start-at-the-head-postgresql-event-log-processor)
    - [2.19 Closing the books for deciders (`eventsourced-aggregates`, `kotlin-eventsourcing`, `spring-boot-starter-postgresql-event-store`)](#219-closing-the-books-for-deciders-eventsourced-aggregates-kotlin-eventsourcing-spring-boot-starter-postgresql-event-store)
+   - [2.20 Order the synchronous subscribers of an event bus (`reactive`)](#220-order-the-synchronous-subscribers-of-an-event-bus-reactive)
+   - [2.21 Savepoints on the unit of work (`foundation`, `postgresql-event-store`, `spring-postgresql-event-store`)](#221-savepoints-on-the-unit-of-work-foundation-postgresql-event-store-spring-postgresql-event-store)
+   - [2.22 Durable workflows: purge stopped instances (`durable-workflows`, unreleased)](#222-durable-workflows-purge-stopped-instances-durable-workflows-unreleased)
 3. [Bug fixes](#3-bug-fixes)
 4. [The `essentials` Claude Code plugin](#4-the-essentials-claude-code-plugin)
 5. [Examples](#5-examples)
@@ -188,6 +195,80 @@ and the count query runs once per scrape.
 
 **What to do:** nothing. If a test asserted a gauge's value immediately after an enqueue, build the interceptor with
 `Duration.ZERO` as the refresh interval so every gauge read counts the queue.
+
+#### 1.1.4 Events appended by a `BeforeCommit` subscriber are published at `BeforeCommit` too (`postgresql-event-store`, `spring-postgresql-event-store`)
+
+A synchronous `EventStoreEventBus` subscriber, or an `InTransactionEventProcessor` handler, can append events while the
+unit of work is committing. When it called `EventStore.appendToStream` directly, those events were saved and published
+at `AfterCommit`, but never at `BeforeCommit`, so state written inside the transaction silently missed them. Events
+appended through an aggregate repository or a decider `CommandHandler` were published. Now both are: after the
+subscribers have run, any events they appended are published at `BeforeCommit` in a further round, until a round appends
+none. This applies to the JDBI and the Spring unit of work, and so to both event store engines.
+
+**What changes for you:** a `BeforeCommit` subscriber now receives events that it, or another subscriber, appended
+directly. To observe it: append from a `BeforeCommit` subscriber and record what is published - before, the new event
+appears only at `AfterCommit`; now also at `BeforeCommit`.
+
+**What to do:** check that subscribers which append directly do so only for the event types they react to. One that
+appends on every publication, or in reaction to its own events, now fails the commit with a `UnitOfWorkException`
+("New events were still being persisted after 1000 rounds of beforeCommit PersistedEvents"). Remove any workaround that
+handled such events at `AfterCommit`, or they are handled twice.
+
+#### 1.1.5 Event processors queue an event under its aggregate type and id (`postgresql-event-store`, `postgresql-queue`, `foundation`)
+
+`EventProcessor`, `PartitionedEventProcessor` and `ViewEventProcessor` queued an event under the key `<aggregateId>`. A
+processor that reacts to two aggregate types whose aggregates share an id (an order and its invoice, say) then gave their
+events at the same event order one identity. The shard-owned queues keep an ordered message unique per key and order, so
+while the first event was still queued they refused the second, or dropped it as a re-forward, and its handler never ran.
+`PostgresqlDurableQueues` kept both, but in one order: a dead letter of the one aggregate held back the other's later events.
+These processors now queue under `<aggregateType>|<aggregateId>`, as `PartitionedViewEventProcessor` already did.
+
+**What changes for you:**
+
+- A `@MessageHandler`'s `OrderedMessage#getKey()` is still the plain aggregate id, and so is the admin API's
+  `orderedMessageKey` for these messages. The key in the queue itself is the new one: code that asks
+  `hasOrderedMessageQueuedForKey(...)`, reads the queue tables or intercepts the queue operations sees
+  `<aggregateType>|<aggregateId>` (`PartitionedViewEventProcessor.qualifiedKey(...)` builds it).
+- On the shard-owned queues, `MessageQueue.resurrectKey(key)` and the admin operation
+  `ShardOwnedQueuesApi.resurrectDeadLettersForKey(principal, queueName, key)` take the key in the queue: pass
+  `<aggregateType>|<aggregateId>`, not the admin API's `orderedMessageKey`. A message queued by an earlier version still
+  needs the plain aggregate id there.
+- An override of `handleQueuedMessageConsumer(...)` sees the key in the queue too. This also holds for an override in a
+  `PartitionedViewEventProcessor`, for event references: it was handed the plain aggregate id before. An event forwarded
+  with its payload (`forwardsEventPayloads()`) still reaches it with the plain id.
+- `EventReferenceOrderedMessage`'s constructors take the plain aggregate id, as before, and add the aggregate type.
+- Events of two aggregate types sharing an id have no order between them any more. With more than one queue consumer they
+  can be handled at the same time: a handler that reads and saves one row for both types must guard against a lost
+  update.
+- `PostgresqlDurableQueues.getKeysWithOrderedMessagesQueued(...)` answers in one query instead of one per key.
+
+**The upgrade window.** A message an earlier version queued keeps its old key, also when it is retried or resurrected from
+the dead letters. The new version handles it, but nothing orders it with events queued under the new key: until every such
+message is handled, **a newer event of an aggregate can be handled before an older one**. `ViewEventProcessor` looks for
+queued events of an aggregate under both keys, and queues a new event instead of handling it directly when it finds one,
+but the new event is queued under the new key and can still overtake the older one. `awaitProcessed` looks at both keys
+for these three classes.
+
+In a rolling upgrade the window stays open for as long as an old instance runs, since it still queues under the old key.
+An old instance also **cannot handle a message a new instance queued**: it takes the whole key for the aggregate id, does
+not find the event, and the message normally becomes a dead letter on its first delivery. The same happens when you roll
+back with messages under the new key still queued.
+
+**What to do:** before you upgrade, for the queue of each `EventProcessor` and `PartitionedEventProcessor`
+(`Inbox:<processorName>`) and each `ViewEventProcessor` (`<processorName>:queue`):
+
+1. Let the queue run empty: `DurableQueues.getTotalMessagesQueuedFor(queueName)` is `0`. Stop the writers first if events
+   keep coming.
+2. Resurrect or delete every dead letter: `getTotalDeadLetterMessagesQueuedFor(queueName)` is `0`.
+3. Stop every old instance before you start the first new one, instead of upgrading one instance at a time.
+
+Before a rollback, do the same in the other direction. If an old instance did dead-letter messages of a new one,
+resurrect them once only new instances run; later events of the same aggregate queued under the new key wait behind such a
+dead letter.
+
+To observe the fix: on the shard-owned queues, let an `EventProcessor` react to two aggregate types, hold its handler, and
+append the first event of an aggregate of each type under the same id. Before, the queue never held more than one of the
+two messages; now it holds both, and both handlers run.
 
 ---
 
@@ -324,8 +405,13 @@ method as the old processor did - payload, optionally an `OrderedMessage`, `@Mes
 `CausationContext` bound to the event, failures under the inbox's `RedeliveryPolicy`. A page of up to
 `forwardPageSize()` events is enqueued in one page transaction that also moves the resume point, so each event is
 forwarded exactly once; the enqueue joins that transaction through the `UnitOfWorkFactory` passed in, which must be the
-one the page transactions and the inbox's queues share. The event travels with its payload, keyed by aggregate id and
-ordered by event order, with its metadata plus its event id under `EventLogInboxProcessor.EVENT_ID_METADATA_KEY`. Hooks,
+one the page transactions and the inbox's queues share. The event travels with its payload, queued under
+the key `<aggregateType>|<aggregateId>` and ordered by event order, with its metadata plus its aggregate type and event id
+under `EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` and `EVENT_ID_METADATA_KEY`, and the event id also under
+`MessageMetaData.CAUSED_BY_EVENT_ID` unless the event's metadata already holds that key; a handler's `OrderedMessage#getKey()`
+is the plain aggregate id. Events of two aggregate types sharing an id therefore stay separate messages, with no order
+between them, and may be handled at the same time when more than one consumer, in one instance or across instances, serves
+the inbox: a handler that reads and saves one row for both types must guard against a lost update. Hooks,
 named as the old processor's without the `get`: `inboxMessageConsumptionMode()`, `numberOfParallelInboxMessageConsumers()`,
 `inboxRedeliveryPolicy()` (a `FailoverRedeliveryPolicy` by default), `forwardPageSize()` (the old `getForwardBatchSize()`;
 the engine's page size by default), `errorSettings()`. The trading demo's six inbox reactions run on it.
@@ -456,6 +542,36 @@ Hardened before release (code review of the preview). Each item changed what an 
   prepared there and committed after the epoch had copied past its global order was never copied - silent event loss
   at the cut-over. An orphaned prepared transaction now holds `copyEpoch()` until it is committed or rolled back; the
   report's blockers name it (`prepared transaction <gid>`, pid 0).
+- The event-log migration refuses to copy while the database has sessions whose transactions its role may not see
+  (`1ffea3e97`). PostgreSQL hides another role's transaction start, and the epoch took that for "no
+  transaction": with the migration connected as its own role, an old-engine append still in flight could commit below
+  the copied range and never be copied. Now `preflight()` (and so `prepare()`) refuses with `SESSIONS_HIDDEN` and
+  `copyEpoch()` throws `IllegalStateException`, both naming the grant. What to do: `GRANT pg_read_all_stats TO <role>`
+  for the migration's role, or migrate as a role that may see all of the sessions. The old engine's role is enough only
+  if no session is hidden from it: another role's session, such as a monitoring tool's, can be. If you already ran
+  epochs as a role other than the old engine's, without that grant, and have not cut over, run `verifyAll()` after
+  them: it compares every copied row again.
+- The event-log migration also refuses to copy while the database has a session with the PostgreSQL setting
+  `track_activities` off. Such a session reports its transactions to no role, not even a superuser, so an append in
+  flight there could be copied past and lost in the same way. `preflight()` and `prepare()` refuse with
+  `SESSIONS_HIDDEN` and `copyEpoch()` throws `IllegalStateException`, naming the setting and the sessions' roles. What to
+  do: turn `track_activities` on (it is on by default) and reconnect those sessions; `pg_read_all_stats` does not help
+  here. If you already ran epochs while such a session was writing to the old tables, and have not cut over, run
+  `verifyAll()` after them.
+- The event-log migration's `preflight()` no longer collects the global order of every refused row in the database to
+  report ten of them. On an old table with very many refused rows, such as 100 million events whose correlation ids are
+  not UUIDs, that array could pass PostgreSQL's 1 GB allocation limit, so the operator got a database error instead of
+  the refusals. The scan now only counts, and one more query per kind of refused row reads its ten lowest global orders.
+  The report is unchanged.
+- `EventLogInboxProcessor` puts the events of a page that a handler takes into its inbox with one
+  `Inbox.addMessagesReceived` call; a page with none makes no call. Before, it called `addMessageReceived` once per such
+  event, so catching up on a long history cost at least one database round trip per forwarded event, all inside the page
+  transaction. The messages' payload, key and order and the exactly-once forwarding are unchanged. Each message now
+  carries its event's id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key,
+  also when `CausationDurableQueuesInterceptor`, which wrote it before, is not registered. A `DurableQueuesInterceptor`
+  now sees one `QueueMessages` operation for such a page instead of a `QueueMessage` per forwarded event, and a
+  `MessageHandlerInterceptor` runs only around the processor's own handlers, no longer around the forwarding of each
+  event as well.
 - The event-log tail reader no longer lets an unrelated long transaction stall a type's `CONTIGUOUS` subscribers. A
   hole's candidate waited for every transaction of the database that held an xid, so a batch job, a migration or a
   session idle in a transaction after any write held the watermark of every type for its whole life. After a candidate
@@ -513,7 +629,17 @@ Hardened before release (code review of the preview). Each item changed what an 
   `rollback`, `setAutoCommit` and `close` throw. Before, a hook that committed made the clear commit before the
   progress reset, and a crash in between left an empty view resuming at the head. New public
   `PageTransaction.guarded(OpenPage)` gives other code the same guard. A `ViewProjection` whose rebuild fails is
-  restarted if it was running; before, it stayed stopped.
+  restarted if it was running; before, it stayed stopped. It is not restarted when its handler outlives the bounded stop:
+  the rebuild is refused with an `IllegalStateException`, and you call `start()` once that handler has returned. If the
+  restart after a failed rebuild throws an exception (not an `Error`), the projection stays stopped and that exception is
+  suppressed in the rebuild's, which is the one thrown. In `ViewProjection.rebuild`, a failed rollback no longer replaces
+  the exception that caused it either; it is suppressed in that exception.
+- `EventReactor.reset(StartFrom)` also starts a running reactor again when the reset throws, or when
+  `StartFrom.head()` finds no progress row (it returns `false`). Before, the reactor stayed stopped until something
+  called `start()`. If the start after a failed reset fails too, the reactor stays stopped and that failure is a
+  suppressed exception of the one thrown. A reactor whose delivery thread outlives the stop (a reaction that ignores
+  interrupts, or one that calls `reset` itself) is, as before, not started again; call `start()` once that reaction has
+  returned.
 - The admin API's subscription reset refuses a subscription owned by an `EventLogViewProcessor`,
   `EventLogPartitionedViewProcessor` or `EventLogInboxProcessor` running in the application that serves the call
   (`IllegalArgumentException`, naming the processor). Use the view processors' `rebuild()`, which clears the view (or
@@ -664,6 +790,7 @@ set `terminal-parked-status` to a status the probe ignores or switch the indicat
 an operator retried or discarded it.
 
 ---
+
 ### 2.13 New event store engine: `MessageHandlerInterceptor`s run in every processor (`postgresql-event-log-processor`, `spring-boot-starter-postgresql-event-log`)
 
 **Preview:** part of the new event store engine (§2.7), off by default.
@@ -836,6 +963,60 @@ type's deciders check in their history.
 **What changes for you:** nothing, unless you used `ClosingBooksCommandHandlers.deciderBasedCommandHandler`. It is now
 deprecated (§3); move to `ClosingBooksDeciderCommandHandler`.
 
+### 2.20 Order the synchronous subscribers of an event bus (`reactive`)
+
+`@EventHandlerOrder` on an `EventHandler` class decides when `LocalEventBus`, and so `EventStoreEventBus`, calls it among
+the synchronous subscribers. It works as `@InterceptorOrder` does for interceptors: the lowest value runs first and the
+default is 10. Handlers with the same order run in the order they were added. It is inherited, so it is also found on a
+CGLIB-proxied Spring bean. Asynchronous subscribers are not ordered.
+
+**What changes for you:** nothing until you use the annotation; unannotated subscribers keep running in the order they
+were added.
+
+### 2.21 Savepoints on the unit of work (`foundation`, `postgresql-event-store`, `spring-postgresql-event-store`)
+
+`HandleAwareUnitOfWork`, and so `EventStoreUnitOfWork`, has `savepoint(name)`, `rollbackToSavepoint(name)` and
+`releaseSavepoint(name)`. A savepoint taken on the JDBI `Handle` only rolls the database back: the unit of work still
+holds the aggregates a repository registered and the events appended after the savepoint, so the commit persisted the
+aggregates' changes and published the events, although their rows were gone. `rollbackToSavepoint` on the unit of work
+also takes those back: resources registered since the savepoint are unregistered (none of their lifecycle callbacks
+run), and events persisted since are published at neither `BeforeCommit` nor `AfterCommit`. A `markAsRollbackOnly` made
+since the savepoint, as a nested `usingUnitOfWork` or `withUnitOfWork` that throws makes, is taken back too, so the unit
+of work can still commit; a mark made before the savepoint stays, and so does the rollback-only flag a failing inner
+`@Transactional` method sets on the Spring transaction itself. Savepoints nest. All four
+Essentials implementations support them (`GenericHandleAwareUnitOfWork`, `EventStoreManagedUnitOfWork` and the two
+Spring ones); on another implementation the default methods throw `UnsupportedOperationException`.
+
+Not restored: a resource registered before the savepoint and changed after it. An aggregate loaded before the savepoint
+keeps the events applied to it, and they are persisted at commit.
+
+The durable workflow engine (unreleased) now takes its transition and activity savepoints this way. Before, a
+transactional activity that appended an event or changed an aggregate and then threw had the event published, or the
+aggregate's change persisted, by the transition that recorded the failure, and a transition retried after a lost
+optimistic append published the events of the lost try as well. A transactional activity that failed through a nested
+unit of work, for example a command sent through the command bus, left the shared unit of work marked rollback-only: the
+transition was rolled back, its queue message was deleted, and the step stayed open with no error and no retry. It now
+records the failed attempt and follows the step's retry schedule. When an activity catches such a failure and returns,
+the transition still cannot commit; the delivery now fails with an `IllegalStateException` saying so, and the queue's
+redelivery policy redelivers the message instead of the queue deleting it.
+*Preparing a release: leave this paragraph, not the rest of §2.21, out of the published notes until the durable
+workflows modules ship (decision P4 in `docs/plans/durable-workflows-implementation-plan.md`).*
+
+**What changes for you:** nothing unless you take savepoints yourself. If you call `handle.savepoint(...)` around code
+that appends events or uses a repository, switch to the unit of work's methods.
+
+### 2.22 Durable workflows: purge stopped instances (`durable-workflows`, unreleased)
+
+`DurableWorkflows.purgeStopped(type, stoppedFor, maxInstances)` deletes the instances-view and snapshot rows of
+completed, failed and terminated instances of one workflow type whose last history entry is at least `stoppedFor` old,
+at most `maxInstances` per call, and returns how many it purged. Before, those rows stayed for good. Nothing is purged
+unless you call it. The history in the event log and the instance's head row stay, so a purged id cannot be started
+again as a new instance. A diverged instance is never purged. Details: `docs/design/durable-workflows.md`,
+*Retention of stopped instances*.
+
+*Preparing a release: leave this entry out of the published notes until the durable workflows modules ship (decision P4
+in `docs/plans/durable-workflows-implementation-plan.md`).*
+
 ---
 
 ## 3. Bug fixes
@@ -849,10 +1030,16 @@ deprecated (§3); move to `ClosingBooksDeciderCommandHandler`.
 | Immutable objects (`immutable-jackson3`) | `EssentialsImmutableJacksonModule` wrapped the value instantiator of every bean type in an `ImmutableObjectsValueInstantiator`, including interfaces and abstract classes, and that instantiator asks Objenesis for an instantiator of its type as soon as it is created. Objenesis cannot do that for an interface or an abstract class, so building a deserializer for such a type failed - for example a record or immutable class with a field `Fact fact`, where `Fact` is a (sealed) interface whose implementations are written with `@JsonTypeInfo`. To observe it: `objectMapper.readValue(json, Holder.class)` (or `readValue(json, Fact.class)`) on a mapper with the module registered threw `org.objenesis.ObjenesisException` caused by `UnsupportedOperationException: public java.lang.Object() not a superclass of …Fact`; now it returns the instance, with the concrete type resolved by Jackson's normal polymorphic handling. The module now leaves interfaces and abstract classes to Jackson. Serialized JSON is unchanged. A custom deserializer written to work around this can be removed. | this change |
 | Shard-owned queues (`postgresql-queue-shard-owned`, `postgresql-queue-shard-owned-adapter`) | A delayed message (`Message.delayed` / `Message.delayedOrdered`, or a `DurableQueues` delivery delay through the adapter) could be delivered up to the head sweep's back-off (`maxSweepInterval`, 30 s by default) late when its shard already held a delayed row due later, and on the unordered lane also when it was the only message on a quiet shard. The owner learns when its shard's next delayed row comes due only from the head sweep, so after a sweep that saw a row due in two hours, a message delayed by five seconds was noticed only if its hole was still being chased when it came due (at most `maxHolesPerChase` holes, each written off after `holeExpiry`; on the ordered lane the watermark steps over it), and otherwise waited for the next backed-off sweep. Even when the owner did wake at a delayed row's due time, that pass did not run the head sweep, so the row still waited for the sweep's own cadence. Measured with 100 000 workflows each holding a timer two hours out and probe timers five seconds out at 50/s over 16 shards: lateness p50 1.3 ms but p99 4-15 s, and 46 of 4 000 deliveries came from the head sweep (`QueueStatistics.sweepRecoveries`). A lone delayed message on an unordered shard with nothing else in it was worse off still: the cursor read only returns visible rows, so the read its enqueue's notification caused found nothing, and the message waited for the next backed-off sweep however soon it was due. Now the owner also learns the next due time from its cursor reads and keeps the earlier of that and the time it had: on both lanes every cursor read returns it in the same statement as the rows (one index probe, no added statement). A pass that finds a delayed row due runs the head sweep. To observe it: a message delayed by one second, enqueued after a much later one on the same shard or alone on an empty shard, arrived at the next sweep (up to 30 s) before and about one second after enqueueing now. A lower `maxSweepInterval` set to work around this can be raised again. | this change |
 | Durable queues (`foundation`, `postgresql-queue`, `springdata-mongo-queue`, `spring-boot-starter-postgresql`) | A queue consumer that stopped - on application shutdown, on `DurableQueues.stop()` or on `DurableQueueConsumer.cancel()` - shut its delivery threads down with `shutdownNow()` and returned at once. Handlers in the middle of their unit of work were interrupted, and the application went on to close the event store and the connection pool under them, so they failed with errors such as `HikariDataSource ... has been closed`, `Socket closed`, `EventLog is not started` or `ClosedByInterruptException` and rolled back. Exactly-once held (the message was redelivered), but a handler caught while committing appends had already drawn its `global_order` identity values, so every rolling restart left `global_order` holes that stalled `CONTIGUOUS` event-log subscriptions until the tail reader retired them. Now a stopping consumer takes no new message, waits for the running handlers to finish and only then returns, so they commit before anything is closed. The wait is bounded by the new `DurableQueues.consumerStopTimeout()` (default `DEFAULT_CONSUMER_STOP_TIMEOUT`, 10 s; `PostgresqlDurableQueuesBuilder.setConsumerStopTimeout` / `PostgresqlDurableQueues.setConsumerStopTimeout`, Spring `essentials.durable-queues.consumer-stop-timeout`); a handler still running after it is interrupted as before, with a WARN naming the queue and consumer. During a Spring shutdown the wait never exceeds what is left of `essentials.life-cycles.shutdown-timeout` (also 10 s by default), so raise both to give long handlers more time. `0` restores the old behaviour. A handler that cancels its own consumer is still interrupted at once. To observe it: before, closing the application context while a handler ran logged those errors and the handler's message was redelivered; now the handler completes, its message is acknowledged, and stop returns after it. Application shutdown can take up to the stop timeout longer while handlers finish. MongoDB queues get the 10 s default (no property yet). | this change `MongoDurableQueues.setConsumerStopTimeout` sets it on MongoDB (no Spring property there). |
-
 | Closing books (`eventsourced-aggregates`) | `ClosingBooksCommandHandlers.deciderBasedCommandHandler` never opened a generation. For a new logical aggregate, `CommandHandler` took the stream id from the decider's first event, which carries the logical id, so the events were appended to the un-numbered stream (e.g. `C-1` instead of `C-1#1`) and no generation row was written. Later commands then found no open generation, and so landed on the same stream. To observe it: after the first successful command, `coordinator.resolveCurrentGeneration(id)` returned empty and `eventStore.fetchStream(type, "<logical id>")` held the events. The method is now deprecated for removal, and its replacement, `ClosingBooksDeciderCommandHandler` (§2.19), opens generation 1. Events already written to an un-numbered stream are not moved: migrate them yourself, or leave them out of the closing-books aggregate. | this change |
 | Closing books (`eventsourced-aggregates`) | `DefaultClosingBooksScheduledScanProcessor.builder()` had no default for the clock or the scan retry delay, so `build()` threw `IllegalArgumentException: No clock provided` unless `setClock(...)` and `setScanRetryDelay(...)` were both called. The scan example in the docs called neither. They now default to `Clock.systemUTC()` and `DEFAULT_SCAN_RETRY_DELAY` (5 minutes), as the constructor's documentation implied. Explicit calls can stay. | this change |
 | Closing books (`eventsourced-aggregates`) | Closing the books needed Micrometer on the class path even with no `MeterRegistry` configured, although Micrometer is an optional dependency. Each metric call was written as `meterRegistryOptional.ifPresent(meterRegistry -> ...)`, and creating that lambda links the Micrometer types before `ifPresent` looks at the `Optional`. To observe it: in an application without `micrometer-core`, the first call that opens a generation (e.g. `ClosingBooksCoordinator.resolveOrOpenCurrentGeneration`) threw `NoClassDefFoundError: io/micrometer/core/instrument/MeterRegistry`; now it opens the generation. Spring Boot applications normally have Micrometer and saw nothing. If you added `micrometer-core` only to work around this, you can remove it. | this change |
+| Batched subscriptions (`postgresql-event-store`) | A batched subscription requested the full number of events its `BatchedPersistedEventHandler.handleBatch` returned after every batch, also after a partial one, so with a handler that returns the maximum batch size (as `EventProcessor`, `ViewEventProcessor` and `PartitionedViewEventProcessor` do when they handle in batches) every partial batch raised the number of events requested and not yet handled. When a batch then waited for its I/O retry, up to that many events were read into memory. The number returned is now an upper limit: after a batch the subscription requests at most what brings the events requested and not yet handled up to `max(eventStorePollingBatchSize, 2 * maxBatchSize)`. Returning 0 now requests 1 event, as the Javadoc has always said; before, it requested none, and the subscription stopped receiving events once the first `eventStorePollingBatchSize` events were handled. To observe it: `EventStoreSubscriptionObserver.requestingEvents` reports smaller numbers after partial batches on a quiet stream. A `BatchedPersistedEventSubscriber` built directly with your own `EventStoreSubscription` implementation has only each single request limited. Nothing to do on upgrade. | `9288ad79a` |
+| Unit of work callbacks after a failed commit (`foundation`, `spring-postgresql-event-store`) | When the database commit itself failed, for example because the connection was lost, no `UnitOfWorkLifecycleCallback.afterRollback` ran, so what a callback held for the unit of work was never given back. In the durable workflow engine (unreleased) each failed commit of an activity's claim kept its concurrency permits until the process restarted; an activity type with `maxConcurrent = 1` then never ran again on that instance. *Preparing a release: leave the previous sentence, not the rest of this entry, out of the published notes until the durable workflows modules ship (decision P4 in `docs/plans/durable-workflows-implementation-plan.md`).* `afterRollback` now runs once after a failed commit: with the JDBI unit of work when the commit throws, and in a Spring transaction when it completes with `STATUS_UNKNOWN`. In the Spring case `PersistedEventsCommitLifecycleCallback.afterRollback` and the `AfterRollback` stage of `EventStoreEventBus` now run too, as they already did with the JDBI unit of work when `usingUnitOfWork` or `withUnitOfWork` made the commit. To observe it: register a callback and let the commit fail; `afterRollback` is called, before the fix it was not. With the JDBI unit of work the failed commit now leaves the status `RolledBack`, `beforeRollback` callbacks are not called, and a `rollback()` after it does nothing. **What to check:** the database can have committed a transaction whose commit failed, so an `afterRollback` that writes a compensating change must first check whether the original was written. | `07789b77a` |
+| Batched subscriptions (`postgresql-event-store`) | The maximum latency of a batched subscription (`maxLatency`, or `getForwardMaxLatency()` / `getDirectHandlingMaxLatency()` of a processor that handles in batches) was counted from the last event collected, so every new event restarted the wait. With events arriving more often than the maximum latency, a partial batch waited until it was full or the subscription had received all the events it had requested: with `maxBatchSize` 100, `maxLatency` 5 s and one event every 4 s, the first event waited more than 6 minutes, and the resume point did not move meanwhile. It is now counted from the first event of the batch. While a batch is being handled, its retries included, events are collected into the next batch, which is handled when that one ends if its maximum latency has passed by then; before, they could be split into several smaller batches. To observe it: append events steadily, less than `maxLatency` apart; `BatchedPersistedEventHandler.handleBatch` is called about `maxLatency` after the first of them, unless another batch is still being handled. **What to check:** such a stream is now handled in smaller and more frequent batches, each with its own unit of work; raise the maximum latency if you prefer larger batches. | `1b2235180` |
+| Batched subscriptions (`postgresql-event-store`) | A batched subscription could lose count of an event that arrived just as a partial batch was taken for handling: the count of collected events was set to 0 although that event was still waiting. The maximum latency check looked at the count, so on a quiet stream the event was not handled, and the resume point did not move past it, until another event arrived or the subscription was restarted. The event itself was not lost. Taking a batch now subtracts only the events it took, so the waiting event counts towards the next full batch, and the maximum latency check no longer depends on the count. To observe it: the last event before a quiet period was occasionally handled only when the next event arrived; now it is handled about `maxLatency` after it arrived, or when the batch being handled then ends. The timing is narrow, so expect to see it rarely. Nothing to do on upgrade. | `036fa35d3` |
+| Batched subscriptions (`postgresql-event-store`) | When a batched subscription skipped a failed batch (`SubscriptionErrorPolicy.skip()`, `retryThenSkip(...)` or `AutoResume.skippingAfter(...)`; the default policy does not skip), it requested only 1 event in place of the whole batch. With a `BatchedPersistedEventHandler.handleBatch` that returns the number of events it was given, that demand never came back: once a skipped batch had held all the events requested, the subscription handled 1 event per `maxLatency` until it was restarted, and its lag grew. A handler that returns the maximum batch size recovered after the next batch it handled. A skipped batch now requests as many events as it held, up to the usual limit of `max(eventStorePollingBatchSize, 2 * maxBatchSize)` requested and not yet handled. To observe it: let `handleBatch` return `events.size()`, use the same value for `eventStorePollingBatchSize` and `maxBatchSize`, and let the first full batch fail under `skip()`; the batches after it can now be full, before the fix they held 1 event each. Nothing to do on upgrade. | `a048fc00f` |
+| Durable queues (`foundation`, `postgresql-queue`, `springdata-mongo-queue`) | `PostgresqlDurableQueues` and `MongoDurableQueues` ignored the `QueueingSortOrder` given to `getQueuedMessages` and `getDeadLetterMessages`, and so did the Sort choice of the admin console's queue page and the admin API's `sortOrder` on these queues. The database returned the messages in any order it liked, so a page could repeat or miss a message. Both now sort by the time a message was added, and messages added at the same time by id: `ASC` returns the message added first, first, and `DESC` the one added last. To observe it: queue two messages one after the other and call `getQueuedMessages(queueName, DESC, 0, 10)`; it now returns the second one first, before the fix usually the first one. Pages are still read by position, so messages that are added or handled between two reads can shift them. The shard-owned queues are unchanged: they sort queued messages by their id, in the direction asked for, and return dead letters in the order they were dead-lettered, whatever the sort order. The Javadoc of `QueueingSortOrder` and the admin API description now say so; they said that messages are sorted by id. **What to check:** the database now sorts the queue's messages for each page, without an index for it, so reading pages of a very large queue takes longer. | `a80c2091e` |
+
 ---
 
 ## 4. The `essentials` Claude Code plugin
@@ -860,6 +1047,31 @@ deprecated (§3); move to `ClosingBooksDeciderCommandHandler`.
 0.61.1 shipped plugin `0.61.1`. Plugin releases that follow it are listed here, newest first;
 the full entries are in [`essentials-plugin/CHANGELOG.md`](../essentials-plugin/CHANGELOG.md).
 
+- **0.61.1-26** — new projects start on Spring Boot 4.1.4, and `/essentials:upgrade` suggests it to a project on an
+  earlier 4.1.x patch (§7).
+- **0.61.1-25** — the Kafka publisher samples in the event-store and foundation references wait for the broker (§6).
+- **0.61.1-24** — the event-store reference gives the new key of the messages the classic event processors queue, and what
+  to do before upgrading (§1.1.5).
+- **0.61.1-23** — the components reference lists the new event store engine's three modules and its Spring Boot starter,
+  marked as preview (§2.3, §2.7).
+- **0.61.1-22** — the event-log reference says that a message an `EventLogInboxProcessor` queues also carries its event's
+  id under `MessageMetaData.CAUSED_BY_EVENT_ID`, unless the event's metadata already holds that key (§2.5).
+- **0.61.1-21** — the event-log reference says that the event-log migration also refuses while a session has
+  `track_activities` off (§2.7).
+- **0.61.1-20** — the spring-postgresql-event-store reference says that `afterRollback` is also called after a commit
+  that failed (§3).
+- **0.61.1-19** — the foundation reference says that a rollback to a savepoint also takes back a rollback-only mark made
+  since it (§2.21).
+- **0.61.1-18** — the event-log reference names the grant that shows the event-log migration every session's
+  transactions, `pg_read_all_stats` (§2.7).
+- **0.61.1-17** — the event-log reference gives the key of the messages an `EventLogInboxProcessor` queues (§2.5);
+  Markdown formatting of the plugin changelog and several references.
+- **0.61.1-16** — the event-log reference names a shared `JSONEventSerializer` wrapper as the place to convert old
+  event shapes (§6).
+- **0.61.1-15** — the foundation reference documents the unit of work's savepoints (§2.21).
+- **0.61.1-14** — the `mongodb.version` stack pin moves to 5.17.0 (§7).
+- **0.61.1-13** — the reactive reference documents `@EventHandlerOrder` (§2.20), and the postgresql-event-store reference
+  what `BeforeCommit` subscribers receive when a subscriber appends events (§1.1.4).
 - **0.61.1-12** — the postgresql-queue-shard-owned reference says that a shard-owned `deleteMessage`,
   `acknowledgeMessageAsHandled` and `purgeQueue` join the caller's transaction (§1.1.1).
 - **0.61.1-11** — the eventsourced-aggregates and Kotlin event-sourcing references document closing the books for
@@ -914,6 +1126,38 @@ Not published; listed because they are the reference for how to use the framewor
   those orders and retries them by itself until the fault is switched off; *Fail - terminal* throws
   `ParkEventException`, so they stay parked until an operator retries or discards them in the admin console (§2.12).
 
+- `essentials-trading-demo` load driver: in a fault run with trading sessions, the steady-state check
+  (`booked p99 under 10 s outside bursts, and from 30 s after each`) no longer fails on the burst the fault hit. When no
+  10 s bucket lies outside the bursts, the check falls back to "every burst recovered within 30 s"; that fallback now
+  skips a burst whose window or 30 s recovery overlaps the fault window plus 30 s, as the bucket check already did,
+  since the fault's own recovery check judges it. Before: an F-3 run killed 9 s into an opening burst reported
+  `steadyState.passed: false` on that burst's 44 s recovery while the F-3 check passed. After: the burst is listed under
+  `steadyState.excludedBursts` and the remaining bursts decide. If every burst is excluded the check fails, with
+  `judgedBy` saying nothing was judged.
+
+- `essentials-trading-demo` load driver: two checks no longer fail on measurement artifacts.
+  F-4 on the exchange (`every instrument quoted again within 30 s of the exchange answering (or of its market
+  opening)`): the restarted exchange simulator resumes its virtual clock from its last stored event, so when no order
+  reached it between the session's open and the stop, it comes back at an earlier simulated time with its market closed
+  (seen: Monday 09:30 New York back to Sunday 19:00, about 36 real seconds at 1440x) and quotes nothing new until it
+  opens. The driver now reads the exchange's clock (`GET /api/clock`) before the stop and after the restart, logs a
+  rewind (`the exchange's clock REWOUND: ...`), and measures from the later of the exchange answering and its market's
+  next open. Before: the check failed at about 36 s. After: the report's `faults.evidence` shows `clockBeforeStop`,
+  `clockAfterRestart`, `clockRewound`, `nextMarketOpen`, `quotesDueFrom` and `quotesBackSecondsAfterDue`, and the check
+  passes when quotes return within 30 s of the market opening.
+  Steady state (`booked p99 under 10 s outside bursts, and from 30 s after each`): a burst's recovery is judged only by
+  the booked buckets inside its own session. Before: when the session's last bucket had no booking (its orders missed
+  the close), the next booked bucket was the next session's, and the burst reported a recovery of 249 s, past a weekend.
+  After: a burst whose session closed with no booked bucket over 10 s after its end counts as recovered and is listed
+  under `steadyState.recoveredBySessionClose`.
+
+- `essentials-trading-demo` load driver: the operator's password is no longer in the driver's log or report. Before,
+  the first log line and the `settings` of `target/load-driver/load-<run>.json` held the password given with
+  `--operator-password`; both now show `***`. The password can also come from the environment variable
+  `LOAD_DRIVER_OPERATOR_PASSWORD`, used when the argument is absent, which keeps it out of the process list. If you ran
+  the driver with a real password, delete or edit the logs and reports of those runs, and change the password if any of
+  them was shared.
+
 - **New example: `essentials-webshop-demo`, a Kotlin webshop on the new event store engine.** Three bounded contexts
   (`sales`, `shipping`, `payment`) written as `kotlin-eventsourcing` deciders, with JPA read models, a payment
   automation that holds and captures funds through a simulated card gateway (webhook into an `Inbox`, reconciliation
@@ -923,12 +1167,89 @@ Not published; listed because they are the reference for how to use the framewor
   `EventLogEventStore` through `DeciderAndAggregateTypeConfigurator` unchanged. It is the only example that uses
   `kotlin-eventsourcing`. Start it with `mvn spring-boot:run -pl :essentials-webshop-demo
   -Dspring-boot.run.profiles=compose` (Docker); `WebshopFlowIT` runs the whole flow against Testcontainers.
+  Adding an item to a basket (`POST /api/shopping-baskets/{id}/items`) takes only the product id: the server reads the
+  current price from the product's events and answers 409 for a product that was never added. An earlier version
+  recorded the price in the request, so a shopper could choose what to pay.
   Its two views fed by several aggregate types, `order_summary_view` and `orders_ready_for_packaging_view`, carry a
   JPA `@Version` column: an `EventLogViewProcessor` runs one subscription per aggregate type, concurrently, so a
   handler that reads, changes and saves a whole row could otherwise overwrite another subscription's concurrent
   change (seen as an order's payment status staying `NOT_REQUIRED` after its hold was placed). With the version
   check the stale write fails and its page is retried. A view of your own with the same shape needs the same - see
   `LLM-traps.md` `ESS-152`.
+  The state rows of its two payment automations, `orders_awaiting_hold` and `orders_awaiting_capture`, carry the same
+  `@Version` column. An `EventLogInboxProcessor` keeps no order between events of different aggregate types, so with
+  more than one consumer on its inbox, two handlers could change one order's row at the same time and one of the changes
+  could be lost, which could leave an order whose funds were never held or captured. The demo as configured, on
+  `PostgresqlDurableQueues`, has one consumer per inbox across all its instances. An inbox gets several when the
+  processor overrides `numberOfParallelInboxMessageConsumers()` to more than 1, or when several instances run on queues
+  that keep key order across instances (the shard-owned engine). The version check guards the rows if the demo is
+  changed that way or an automation is copied into such a setup: the slower save fails and the inbox redelivers its
+  event. The hold automation flushes its save before it calls the gateway, so a handler that read a stale row fails
+  before it asks for a hold.
+  Its Kafka publisher, `OrderShippedKafkaPublisher`, waits for the broker to accept each record before its handler
+  returns. An earlier version ignored the future `KafkaTemplate.send` returns, so the inbox deleted its message while
+  the record was only in the producer's memory, and an outage longer than the producer's delivery timeout, or a stop of
+  the application, could lose it. A failed send now goes through the inbox's redelivery policy, for about three and a
+  half minutes of outage, and is then kept as a dead letter. The handler is `UnitOfWorkMode.NONE`, so it holds no
+  database connection while it waits, and the producer's `max.block.ms` and `delivery.timeout.ms` are 10 seconds, so an
+  attempt ends before the queue's 30-second `message-handling-timeout`. A handler of your own that calls
+  `KafkaTemplate.send` needs the same wait.
+  Under the `workflow` profile, `OrderFulfilmentSignals` passes the event's id as the signal id of each signal it sends
+  to the `OrderFulfilment` workflow. An inbox can deliver an event more than once; while the order's
+  workflow runs, the repeat is now recorded as ignored instead of being a second signal. *Preparing a release: leave
+  the part of this entry about the `workflow` profile, not the rest of it, out of the published notes until the durable
+  workflows modules ship (decision P4 in `docs/plans/durable-workflows-implementation-plan.md`).*
+- **The Kafka publishers of the `postgresql-cqrs`, `postgresql-inbox-outbox` and `mongodb-inbox-outbox` examples wait for
+  the broker.** In all three, `ShippingEventKafkaPublisher` ignored the future `KafkaTemplate.send` returns, so the inbox
+  (`postgresql-cqrs`) or outbox (the other two) deleted its message while the record was only in the producer's memory,
+  and an outage longer than the producer's delivery timeout, or a stop of the application, could lose it. The publisher
+  now returns only once the broker has accepted the record. A failed send goes through the redelivery policy and is then
+  kept as a dead letter: after about three and a half minutes of outage in `postgresql-cqrs`, after almost two minutes in
+  `postgresql-inbox-outbox`, and after about two minutes in `mongodb-inbox-outbox`. In `postgresql-cqrs`, a record that
+  cannot be serialized, is too large or is refused as invalid becomes a dead letter at once, and the handler is
+  `UnitOfWorkMode.NONE`, so it holds no database connection while it waits. An `Outbox` does not support that mode, so
+  the single outbox consumer in `postgresql-inbox-outbox` holds one connection while it waits. The one in
+  `mongodb-inbox-outbox` holds none, because it does nothing in MongoDB. All three wait at most 12 seconds for the
+  result, and `KafkaConfiguration` sets the producer's `max.block.ms` and `delivery.timeout.ms` to 10 seconds, so an
+  attempt ends before the queue's 30-second `message-handling-timeout`. `mongodb-inbox-outbox` had set that timeout to
+  5 seconds, and now sets it to 30, so a message whose instance died also takes longer to be delivered again.
+  `KafkaConfiguration` also sets `request.timeout.ms` to 4 seconds: Kafka's producer refuses to start when
+  `delivery.timeout.ms` is set lower than `linger.ms` plus `request.timeout.ms`, which is 30 seconds by default. If you
+  copied one of these publishers, add the same wait and all three producer timeouts, and check that your
+  `message-handling-timeout` is longer than an attempt can take.
+- **The trading demo's `run-instance.sh` and `run-faults.sh` start on macOS again.** macOS ships bash 3.2, which treats
+  an empty array as unbound under `set -u`: `run-instance.sh` stopped with `COMPOSE_FLAGS[@]: unbound variable` whenever
+  neither `simulators` nor `observability` was among its profiles, and `run-faults.sh` would stop the same way with a
+  single instance. Both now expand those arrays in a form bash 3.2 accepts.
+- **`essentials-trading-demo`: under the `event-log,workflows` profiles every real order runs on a durable workflow.**
+  `application-workflows.yml` now sets `trading-demo.orders.execution: workflow`, and each placed order starts one
+  `OrderExecution` workflow (workflow id = order id) whose activities do the real work: submit the order to the
+  configured exchange (the exchange-simulator under `simulators`, the stub otherwise), cancel it there when the customer,
+  the end of the day or an operator asks, book each fill on the account and release what is left of the hold or
+  reservation once the order has closed. The two processors that did this work, `ExchangeOrderRouter` and
+  `OrderLedgerProcessor`, are not started under that property; without it, and on the classic engine, nothing changes.
+  Before, the profile's only workflow, `OrderLifecycle`, ran stub steps beside the real order flow, so a simulator fault
+  never reached a workflow. Now an exchange outage (`run-faults.sh F-4`) shows as `submit` retries on the admin
+  console's *Workflows* page, where *Retry step now* starts the next attempt at once, and an order the exchange cannot be
+  reached for within the retry budget (`trading-demo.orders.execution-workflow.*`) is rejected `EXCHANGE_UNAVAILABLE`
+  and its hold released, as before. The budget depends on the order type: a limit order is resubmitted for about
+  2 minutes (`submit-*`: 2 s doubling to 30 s, 8 attempts), a market order for about 1.75 s (`market-submit-*`:
+  250 ms doubling to 2 s, 4 attempts), the same as `ExchangeOrderRouter`: a market order submitted late fills at a
+  price the customer never saw. A retried limit order that reaches the exchange after its session closed is rejected
+  `MARKET_CLOSED` by the exchange, as any order placed then, and its hold released; the workflow does not hold it for
+  the next session. Which fault shows which action:
+  `_durable_workflows/CLAUDE.md`, "Try the failure actions". The workflow's queue, `wf:OrderExecution`, runs 16
+  handlers per instance (`essentials.workflows.types.OrderExecution.parallel-consumers: 16` in
+  `application-workflows.yml`), as `ExchangeOrderRouter` ran 16 inbox consumers: with the default 4 a step waited
+  about 1 s in the queue under load before it ran, so an order reached the exchange about 1 s after it was placed. It
+  fits the `compose` profile's 60-connection pool, since the router's and the ledger's inbox consumers do not run under
+  this profile. Throughput under the load driver with the workflow is not measured yet. `OrderLifecycle` and phase
+  11's performance gate are unchanged. *Preparing a release: leave this entry out of the published notes until the
+  durable workflows modules ship (decision P4 in `docs/plans/durable-workflows-implementation-plan.md`).*
+- **New example: `durable-workflows-reconciliation`, a trade reconciliation import on the durable workflow engine**,
+  beside the same import built by hand without it, for comparison. It runs on the durable workflows modules, which are
+  not released. *Preparing a release: leave this entry out of the published notes until those modules ship (decision P4
+  in `docs/plans/durable-workflows-implementation-plan.md`).*
 
 ---
 
@@ -941,14 +1262,42 @@ Not published; listed because they are the reference for how to use the framewor
   porting section states plainly what each port keeps: `EventLogInboxProcessor` forwards exactly once, `onRebuild` runs
   once per rebuild with no aggregate type, and `EventLogReactor` is at least once like the classic `EventProcessor`. A contributor reference, `docs/design/event-log.md`, describes the engine as built; its plan documents
   moved to `docs/archive/`. The plugin ships the new reference (§4).
+- A new LLM reference, `LLM/LLM-durable-workflows.md`, and a module README, `components/durable-workflows/README.md`,
+  cover durable workflows on the event log. Both say that the modules are unreleased. *Preparing a release: leave this
+  entry out of the published notes until the durable workflows modules ship (decision P4 in
+  `docs/plans/durable-workflows-implementation-plan.md`).*
 - The queue LLM docs describe dead-lettering on shard-owned queues (§1.1.2), including the remaining difference from
   `PostgresqlDurableQueues` for a payload that fails to deserialize, and no longer list `NoClassDefFoundError` as a
   permanent error that is dead-lettered: every consumer rethrows it as a critical error. The plugin ships them (§4).
 - The admin API's LLM docs gave the contract as 40 operations; it has 67 (the shard-owned queue and event-log
   subscription operations were not counted).
+- `LLM/LLM-postgresql-event-log.md` states where old event shapes are converted on the event log (preview, §2.7). The
+  starter gives one `JSONEventSerializer` bean to the event store and to the processors, and the processors do not run
+  `EventStoreInterceptor`s, so a wrapper around that serializer is the supported shared place for a conversion that is
+  the same for every reader; a conversion that differs per subscriber belongs in the handler. The known limits now say
+  that there is no upcasting. The plugin ships it (§4).
+- **The documented Kafka publishers wait for the broker.** The `EventProcessor` sample (`LLM-postgresql-event-store.md`
+  and the `postgresql-event-store` README) and the `Outbox` sample (`LLM-foundation.md` and the `foundation` README)
+  ignored the future `KafkaTemplate.send` returns, so a failed send went unnoticed and its message was lost. They now
+  wait up to 12 seconds for the result, and the text names the producer timeouts to set with that wait: `max.block.ms`,
+  `delivery.timeout.ms` and `request.timeout.ms`. If you copied one of these samples, add the wait and the timeouts. The
+  example applications got the same correction (§5). The plugin ships the two LLM references (§4).
 
 ---
 
 ## 7. Build and tooling
 
-None so far.
+- **MongoDB Java driver 5.17.0** (was 5.13.0) is what Essentials builds and tests against, for four CVEs:
+  CVE-2026-118581 (NoSQL injection through a malformed raw BSON document, fixed in 5.14.0), CVE-2026-129933 (NUL
+  characters in SASL PLAIN credentials) and CVE-2026-129931 (credentials in connection-string parse errors), both fixed
+  in 5.15.0, and CVE-2026-141347 (POJO decoding loads a class named by the document, fixed in 5.16.0). The driver is
+  `provided` scope, so **this does not change the version your application runs**: with Spring Boot, set the
+  `mongodb.version` property to 5.16.0 or later.
+- **Dependency patches.** Essentials builds and tests against the PostgreSQL JDBC driver 42.7.15 (was 42.7.14) and
+  Jackson 3.1.10 (was 3.1.7); the persisted JSON format is unchanged. Both are `provided` scope, so your application
+  keeps the versions it declares or Spring Boot manages. The other patches are test, contract-check and example
+  dependencies: Byte Buddy 1.18.17, XMLUnit 2.14.1, swagger-parser 2.1.49, openapi-diff 2.1.8, snappy-java 1.1.10.13
+  and loki-logback-appender 2.1.1.
+- **Spring Boot 4.1.4** (was 4.1.2) is what Essentials builds and tests against. It manages Spring Framework 7.0.12,
+  Spring Security 7.1.4, Tomcat 11.0.30 and Netty 4.2.22.Final, among others. The supported line is still 4.1.x, and
+  your application keeps the Spring Boot version it declares; moving to 4.1.4 is recommended, not required.

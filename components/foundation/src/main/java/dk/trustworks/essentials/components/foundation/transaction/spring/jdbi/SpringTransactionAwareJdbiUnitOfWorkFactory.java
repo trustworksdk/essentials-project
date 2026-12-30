@@ -72,6 +72,24 @@ public class SpringTransactionAwareJdbiUnitOfWorkFactory
         }
 
         @Override
+        public void savepoint(String name) {
+            handle().savepoint(name);
+            savepointTaken(name);
+        }
+
+        @Override
+        public void rollbackToSavepoint(String name) {
+            handle().rollbackToSavepoint(name);
+            rolledBackToSavepoint(name);
+        }
+
+        @Override
+        public void releaseSavepoint(String name) {
+            handle().release(name);
+            savepointReleased(name);
+        }
+
+        @Override
         protected void onStart() {
             log.trace("Opening JDBI handle");
             handle = ((SpringTransactionAwareJdbiUnitOfWorkFactory) unitOfWorkFactory).jdbi.open();

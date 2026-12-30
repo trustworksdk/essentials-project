@@ -121,7 +121,7 @@ Held rows at or below `min(W_rcv, C)` are dropped, as the range read returns the
 
 Overflow, reader restart, reset and stop are phase-3 §3.6's causes, handled at the same points. For `CONTIGUOUS`:
 
-```
+```text
 on detach:  keep pending (A, R]; drop HeldBack and the inbox; catch-up resumes reading above R
 ```
 
@@ -185,7 +185,7 @@ progress on it", which both shapes provide.
 
 ### 3.3 The page transaction
 
-```
+```text
 borrow connection; autoCommit = false
   hook beforePageHandler
   handler.handle(page, guarded(connection))              -- the application's writes

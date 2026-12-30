@@ -113,7 +113,9 @@ public class ShippingFlowIT extends AbstractIntegrationTest {
 
         // Verify that both the inbox and outbox'es are empty
         assertThat(orderEventsKafkaListener.getShipOrdersInbox().getNumberOfUndeliveredMessages()).isEqualTo(0);
-        assertThat(shippingEventKafkaPublisher.getKafkaOutbox().getNumberOfOutgoingMessages()).isEqualTo(0);
+        // The outbox deletes its message only after the broker has accepted the record, so the record can arrive here first
+        Awaitility.waitAtMost(Duration.ofSeconds(5))
+                  .untilAsserted(() -> assertThat(shippingEventKafkaPublisher.getKafkaOutbox().getNumberOfOutgoingMessages()).isEqualTo(0));
     }
 
     /**

@@ -24,10 +24,13 @@ import dk.trustworks.essentials.types.Amount
 /**
  * Put one unit of a product in the basket.
  *
- * The command carries the [price] the shopper was shown. The basket is not the catalogue's judge - it records
- * what was offered, and the event keeps that price for the life of the basket. A price that has moved since the
- * page was rendered is a business question (honour it, or tell the shopper), not something to paper over by
- * looking the price up again here.
+ * The [price] is what the product costs when it goes in, and the server supplies it: [AddItemToShoppingBasketAPI]
+ * looks it up with [ProductPriceLookup], and the HTTP request has no price field. A price taken from the browser would
+ * let the shopper decide what to pay. The event keeps the price for the life of the basket.
+ *
+ * A price that changed after the page was rendered is therefore charged as it is now, not as it was shown; the basket
+ * panel shows the recorded price before checkout. Honouring the older price, or telling the shopper that it moved,
+ * is a business decision this demo does not make.
  */
 data class AddItemToShoppingBasket(
     override val id: ShoppingBasketId,

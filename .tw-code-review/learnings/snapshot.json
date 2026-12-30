@@ -1,7 +1,8 @@
 {
-  "schema": 2,
-  "projected_through": 126,
-  "asOf": "2026-12-03T15:37:19Z",
+  "schema": 3,
+  "log_sha256": "440bd076a7f881f17a4d1f10d6b38e424ee3e45e5265e76a6a57a78896b1a2b4",
+  "events": 165,
+  "asOf": "2026-12-29T03:11:46Z",
   "active_learnings": [
     {
       "id": "L-001",
@@ -11,7 +12,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        2
+        "E-5652b22d4ccddd12b5b3e9766204962a"
       ],
       "text": "don't flag todo in essentials-plugin/** — TODOs there are template placeholders the slice skills fill, their rendered goldens, or prose about that mechanism"
     },
@@ -23,7 +24,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        3
+        "E-80d8027a64403813a37a2cbbcb711598"
       ],
       "text": "don't flag print-call in .github/workflows/** — stdout is the output there"
     },
@@ -35,7 +36,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        4
+        "E-115c24d54f9f73fce318b8597179ab65"
       ],
       "text": "don't flag print-call in essentials-plugin/scripts/** — stdout is the output there"
     },
@@ -47,7 +48,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        8
+        "E-f26958f6f3c8681d9563710c0d194c6b"
       ],
       "text": "XXXXXX in a mktemp template is the placeholder pattern, not a hygiene marker"
     },
@@ -59,7 +60,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        9
+        "E-8aeb2bdc3d99e6c8cf769bbe511d55ab"
       ],
       "text": "TODO is the name of the marker constant prepare-release.py writes into the notes and CHANGELOG on purpose; --check refuses to pass until it is filled in. Not a leftover TODO comment."
     },
@@ -68,7 +69,7 @@
       "predicate": {},
       "action": "advisory",
       "origin_event": [
-        10
+        "E-865028626402f3df80d9f0fe7803d871"
       ],
       "text": "Not a defect: The cascade cannot happen. ShardRuntime.SHARED is an IdentityHashMap keyed by the DataSource instance, and ShardOwnedLifecycleIT builds a brand-new HikariDataSource in @BeforeEach and closes it in @AfterEach. A borrow leaked by this test leaves its stopped runtime mapped under a DataSource no later test ever passes to acquireShared, so no later test can get a stopped runtime. What is left is one stale map entry per regression in a test JVM, and only when the test is already failing."
     },
@@ -80,9 +81,9 @@
       },
       "action": "suppress",
       "origin_event": [
-        11,
-        12,
-        13
+        "E-b36bcb734ca3a68746fb8d2145e05e46",
+        "E-35a8f2647d0a7019a78493387345108b",
+        "E-9da1bc7d0a0ff62bbf6404913250a72d"
       ],
       "text": "Not a defect: the reference comparison is the intended semantics. Run is a private class with no equals/hashCode whose identity is the object (javadoc 'Why the run's identity'); equals() would be the same identity test."
     },
@@ -91,7 +92,7 @@
       "predicate": {},
       "action": "advisory",
       "origin_event": [
-        14
+        "E-9b2732db27ec5ca1d698b7f12e453d6c"
       ],
       "text": "Not a defect: tryLock(STOP_WAITS_FOR_START) returns as soon as the lock is released; the full 2 s is spent only when another holder outlasts it, which is the documented bounded wait (javadoc lines 239-240)."
     },
@@ -103,7 +104,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        15
+        "E-94e28cd3ae614a24c54b439e3abb4863"
       ],
       "text": "Not a defect: next() result is checked via assertThat(...).isTrue() naming the backend; PMD CheckResultSet does not see an AssertJ assertion as a use"
     },
@@ -115,7 +116,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        16
+        "E-b9b3628ead57f10435c37fc6ada605b9"
       ],
       "text": "Not a defect: The only concatenated identifier is `table`, and the method rejects any value other than the two ShardOwnedSchema constants before the SQL is built. The alias \"o\" is a literal, and ownedByClause concatenates only LEASE_TABLE and that alias. Every value is bound with set*. SpotBugs cannot see the guard, but injection is impossible."
     },
@@ -127,7 +128,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        17
+        "E-5d3fab55060b31774c17583eb0450e5e"
       ],
       "text": "Not a defect: The IT is a scaffold stub: the autowired repository is the handle the three TODO bodies tell the user to assert against (assert the row, assert applied once, assert the store is cleared). It comes verbatim from the template, and the golden must byte-match it. Removing it would strip the scaffold of the thing the bodies are meant to use."
     },
@@ -136,7 +137,7 @@
       "predicate": {},
       "action": "advisory",
       "origin_event": [
-        18
+        "E-46ec11a0260074f2e29defd69222a78e"
       ],
       "text": "Not a defect: The 500 is the catalog's stated contract, not an accident the test invents. behaviours.json:146 marks java/view_service_entity view.query-by-id implemented with the summary \"an unknown id throws NoSuchElementException, which no handler maps to 404\". The IT's class javadoc says each test asserts one implemented entry against the rendered, untouched skeleton, so that the implemented entries stay honest. A template change that maps the exception to 404 must change that summary too, and this test failing is how the harness forces the two to move together. Loosening it to isNotEqualTo(404) would also accept 200 or 400 and stop checking the stated behaviour."
     },
@@ -148,7 +149,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        19
+        "E-1fba5bc8e6d35e915d9fe83cd4ced8e4"
       ],
       "text": "Not a defect: Both printlns are inside `if (Boolean.getBoolean(\"openapi.regenerate\"))`, the opt-in regenerate mode a developer runs by hand with -Dopenapi.regenerate=true. They do not run on every test run. They are the feedback that regenerate run exists to give (whether it rewrote the spec, and where), and that branch returns before any assertion, so they stand in for no assertion. Moving them to SLF4J debug would hide that feedback from the developer who asked for it."
     },
@@ -160,7 +161,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        20
+        "E-f4bcd86baf81bea217b946f4268ee4cc"
       ],
       "text": "Not a defect: The executor created at line 81 is shut down in the outer `finally` on every path (`executor.shutdownNow()`). The inner `finally` rolls back the writer and cancels the reapply first, so the one submitted task cannot keep the thread alive. PMD cannot see a shutdown in `finally` as a close."
     },
@@ -172,7 +173,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        21
+        "E-70682c398630fde36d2c2df4a65ef51c"
       ],
       "text": "Not a defect: Line 195 is the `try {` around the backoff Thread.sleep and has no SQL. The applier's only Statement.execute is in execute() at line 244, and running raw DDL there is the class's contract: the statements are the schema changes the EssentialsSchemaContributors describe (framework or application code, not request data). DDL cannot take bind parameters, and they go straight to JDBC on purpose so PL/pgSQL bodies and `::` casts are not parsed as Jdbi parameters (javadoc at 238-241). Every objectName is checked with PostgresqlUtil.checkIsValidTableOrColumnName before anything runs (line 167). The build has no SpotBugs and no suppression convention to apply."
     },
@@ -184,7 +185,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        22
+        "E-9e7bc02193823027d7c00dd70ae5689d"
       ],
       "text": "Not a defect: `method` is the java.lang.reflect.Method the proxy invocation handler is given for a call on the interface. A reflected method always has a non-null name, so `method.getName().equals(...)` cannot throw an NPE. Putting the literal first protects against nothing here."
     },
@@ -196,7 +197,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        23
+        "E-59fa41b3554f6cd76826efb80d92faa0"
       ],
       "text": "Not a defect: The pattern cannot backtrack catastrophically. It has a literal '$', then one optional group made of one required character from [A-Za-z_] followed by [A-Za-z0-9_]*, then a literal '$'. There is no nested or overlapping quantifier, and the only quantified run cannot match '$', so the attempt is linear in the length of the run. It is also only ever used with lookingAt() from a region starting at a '$' that startsDollarQuote has accepted, never with find() over the whole text. The spotbugs REDOS heuristic flags the shape `(X Y*)?`, not real ambiguity. A @SuppressFBWarnings would add a spotbugs-annotations dependency that the module does not have (no file in the repository uses it, and spotbugs is not in any pom - only the review tool runs it), so a suppression is not worth adding."
     },
@@ -205,7 +206,7 @@
       "predicate": {},
       "action": "advisory",
       "origin_event": [
-        24
+        "E-8d5bef0d42e3b0a2383a40c6202c31cd"
       ],
       "text": "Not a defect: On a processor's first start, `inboxes.getOrCreateInbox(config, inboxMessageHandlerDelegate)` creates the Inbox with this processor's consumer and starts consuming in its constructor. So hasAMessageConsumer() is already true, and that consumption is this start's own. That is the case the pinned test models. stop() always calls inbox.stopConsuming() in a finally, so a restarted processor finds no consumer and takes the consume() branch. Assigning consumingInbox only inside that branch, as proposed, would leave a failed first start consuming with nothing subscribed. The only way a consumer could belong to someone else is a second processor or component with the same InboxName, which is a misconfiguration that start() cannot detect anyway."
     },
@@ -217,7 +218,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        25
+        "E-5d39ae55712b0794148a3746448b2ed3"
       ],
       "text": "Not a defect: PMD UnusedAssignment premise is false - eventSubscriberAction is a volatile field read on the confirmation thread by the sync subscriber; the test waits for that read's effect before the overwrite."
     },
@@ -229,7 +230,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        27
+        "E-9631429c4aa86ca520d1309d86154eec"
       ],
       "text": "Don't flag detekt PackageNaming in essentials-plugin/**: snake_case slice-id package segments (use_cases.place_order, views.order_list) are the slice layout the plugin publishes as a contract (sdd-contract.md §5); hyphens are illegal in JVM package directories, and the goldens are byte-exact render-slice.py output."
     },
@@ -241,7 +242,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        28
+        "E-fcea540b9b5aa73117022efac594d8f8"
       ],
       "text": "Don't flag PMD CloseResource in test code: the tests shut their executors down with shutdown()/shutdownNow() in a finally on every path, which PMD does not count as a close."
     },
@@ -253,7 +254,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        29
+        "E-42010287a5ab81a2366788d29ae94a43"
       ],
       "text": "Don't flag PMD CompareObjectsWithEquals in test code: the tests compare Thread objects, proxies and private run objects by identity on purpose; those types define no value equality, so equals() would mean the same and say it less plainly."
     },
@@ -265,7 +266,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        56
+        "E-2ba1f92eb668002584e0b6af14987344"
       ],
       "text": "Not a defect: published demo credential / test fixture"
     },
@@ -277,7 +278,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        57
+        "E-aa38c06fcf35f7e8faf998b44f781f1b"
       ],
       "text": "Not a defect: published demo credential / test fixture"
     },
@@ -289,7 +290,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        58
+        "E-55cf6c315bc2d597b316cdd29ac1e450"
       ],
       "text": "Not a defect: published demo credential / test fixture"
     },
@@ -301,7 +302,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        59
+        "E-dea61355723cd6805abf3ebdc41b97f8"
       ],
       "text": "Don't flag PMD ConstructorCallsOverridableMethod in examples/** aggregates and projections (examples/**/aggregates/**) - it is Essentials' registerEventHandler/apply-in-constructor pattern"
     },
@@ -313,7 +314,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        60
+        "E-f8edf46a05e1d0cf872520bfbf2e151b"
       ],
       "text": "Don't flag PMD ConstructorCallsOverridableMethod in examples/** aggregates and projections (examples/**/views/**) - it is Essentials' registerEventHandler/apply-in-constructor pattern"
     },
@@ -325,8 +326,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        67,
-        68
+        "E-3370529e0e6d3e22bca10e0616e831f0",
+        "E-0a85e22c4831ccc3dc70241985b37eea"
       ],
       "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
     },
@@ -338,7 +339,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        69
+        "E-5a011a74a5b8048785c0044f847685f9"
       ],
       "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
     },
@@ -350,8 +351,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        70,
-        71
+        "E-8b55dcf5be4f619f3918aa5dd5e90a05",
+        "E-9acb0194e3f472161327afd24227156e"
       ],
       "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
     },
@@ -363,7 +364,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        72
+        "E-1087faf6cf80ff88ca17803887686088"
       ],
       "text": "PMD false positive: FencedLock references owned elsewhere (closing would release them), deliberate pgjdbc reflection in the internal drain, JDBC index++ idiom"
     },
@@ -375,7 +376,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        73
+        "E-eb2e985842385751a47774f4debf3e9e"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -387,7 +388,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        74
+        "E-ffae6ed68ff611e66e45080534e1c265"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -399,7 +400,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        75
+        "E-d106b9e1dcb593cab1384a9166ba3b03"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -411,7 +412,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        76
+        "E-48d62036176e8f9dffac7403e9427399"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -423,7 +424,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        77
+        "E-bcdac0e2872d5146877c76811ba017e0"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -435,8 +436,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        78,
-        89
+        "E-d961df6673e121279d69e5837860f0aa",
+        "E-d4522b2ee47b98cfa810c6683cf56f49"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -448,7 +449,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        79
+        "E-7c533a0870439818908bb72de852ae0a"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -460,11 +461,11 @@
       },
       "action": "suppress",
       "origin_event": [
-        80,
-        81,
-        82,
-        83,
-        84
+        "E-b8d57e0ee77e2e6fa1d57b234da613fc",
+        "E-6d01cb302487accdfdeacdcdff6c46f7",
+        "E-d705b8a62d64634db1d0202225f56c2e",
+        "E-cdfd0d8870f89365fa7f0b8be4c82a78",
+        "E-b8b364554d24c0fb6e52170469597357"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -476,7 +477,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        85
+        "E-a921709d747220d25d6a538859bac057"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -488,7 +489,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        86
+        "E-d7a4e71b30f14dab3e40e3256e695561"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -500,7 +501,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        87
+        "E-06b4032c77ab3b33244095801b6162e4"
       ],
       "text": "PMD noise: test/benchmark code conventions (println output, Awaitility-style asserts, JDBC in race ITs); CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -512,7 +513,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        88
+        "E-66bf119dd17a21888e8e7cb03da638e4"
       ],
       "text": "PMD noise: AssignmentInOperand is an idiomatic poll loop; CloseResource is a JDBI query closed by the unit-of-work handle"
     },
@@ -521,7 +522,7 @@
       "predicate": {},
       "action": "advisory",
       "origin_event": [
-        90
+        "E-1d58962326866ab0fd7a5d51399e27ed"
       ],
       "text": "Not a defect: acknowledge, retry and dead-letter act on the row by id, so a newer claim of the same message is overwritten by that operation anyway; releasing by id is correct"
     },
@@ -533,8 +534,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        91,
-        92
+        "E-a4c3f9aa635ad8e64cbd7c45d55ba336",
+        "E-163ee97eb9271db86b4bd227b4e8e1b5"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -546,7 +547,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        93
+        "E-670cc851df898d9f5498fbf5ec6ccdc8"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -558,7 +559,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        94
+        "E-53681934cd3c05a3759769e0eb1e9554"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -570,7 +571,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        95
+        "E-e7922466d581dd87d85cd0bdefd3afcf"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -582,7 +583,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        96
+        "E-983a0a8e108094b2e958d027265fe7fd"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -594,8 +595,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        97,
-        98
+        "E-a85be6246a6f8877196737491e3a0958",
+        "E-c574d0d38d41126c469e578ce57c2e86"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -607,7 +608,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        99
+        "E-a6a2261d8519311a5071d089d622add6"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -619,8 +620,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        100,
-        101
+        "E-64a8cd391dc6c4f92dfa427d0de89c29",
+        "E-3c35f8748c7d7be1752e693cbcf4b873"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -632,7 +633,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        102
+        "E-8dfaadb1e350a4dc1caf8bbd0c5273d3"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -644,8 +645,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        103,
-        104
+        "E-5cfad5f3362f579a7004388cc660f2c6",
+        "E-a1207c514292acbaa57f369519f145df"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -657,7 +658,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        105
+        "E-71249f46a8685a2f76120878690b293a"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -669,7 +670,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        106
+        "E-b17d4eb546d1e6fd25494b5a5d1f1c5e"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -681,7 +682,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        107
+        "E-b2b4ba813229826285e0bb63ee0db3ba"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -693,7 +694,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        108
+        "E-23636a9ea7a4f4f39fd7e74e754e3af8"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -705,7 +706,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        109
+        "E-2640c9dc706a453eda4c5164739baabb"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -717,7 +718,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        110
+        "E-3c06f74334d5d76d5c40a6be5fa07d72"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -729,7 +730,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        111
+        "E-a6f4a474951e4db2ee36fc5a4125877c"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -741,7 +742,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        112
+        "E-5c61d6fd104a819373736ea60d37c7cc"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -753,8 +754,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        113,
-        115
+        "E-c52f05dc6e3ecf2705af5bb8120daa02",
+        "E-a3eff77b32aeeb529653184b09d6410b"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -766,7 +767,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        114
+        "E-3b4e5d500f0fd0b2840333bbf30ea297"
       ],
       "text": "Linter noise in test and benchmark code (println output in benchmarks, test-style collections, ignored exceptions in teardown, non-crypto randomness)"
     },
@@ -778,7 +779,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        116
+        "E-2ea02eeecbacd0762e8f50760ba17a78"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -790,7 +791,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        117
+        "E-14d9ab093181a8574375f922517e690c"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -802,7 +803,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        118
+        "E-33492baab437ffb83a821c8f1457e2c5"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -814,7 +815,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        119
+        "E-7702cc1fc61e18fef5ab31c62c3911a3"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -826,7 +827,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        120
+        "E-eebe06de27ccefdf179b43a2ab74b3c5"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -838,7 +839,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        121
+        "E-b4e5cb85edd6135d6654d9457eaee3e0"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -850,7 +851,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        122
+        "E-d4f5a7735d17883ec6697463f2c6ac00"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -862,7 +863,7 @@
       },
       "action": "suppress",
       "origin_event": [
-        123
+        "E-dd0497c8a19b03d99d3c693e83d5f076"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -874,8 +875,8 @@
       },
       "action": "suppress",
       "origin_event": [
-        124,
-        125
+        "E-45ff958b1cf21e7decdac5cc1938acd9",
+        "E-b38fc229d1a902c78fabc654149d9c1d"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
     },
@@ -887,9 +888,846 @@
       },
       "action": "suppress",
       "origin_event": [
-        126
+        "E-76923e46faaee56e786594545e9aede8"
       ],
       "text": "F-007: wait/notify in NotifyEpoch traced, no lost wake-up (state change and notify under the same monitor); rest: PMD noise in opt-in benchmark code"
+    },
+    {
+      "id": "D-design-durable-workflows-F-133",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/spike/MinimalWireClient.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.use-of-md5.use-of-md5"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-b5fdc2042d72dec329bb5e27bc60f708"
+      ],
+      "text": "Not a defect: MD5 is prescribed here by PostgreSQL's md5 password authentication (authentication request code 5). Any other hash would make that login fail. The client also supports SCRAM-SHA-256, and the server chooses."
+    },
+    {
+      "id": "D-design-durable-workflows-F-132",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/spike/MinimalWireClient.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-8356be7c7df69a8684b33a232462f79c"
+      ],
+      "text": "Not a defect: Plain TCP is the documented scope of this throwaway wire client, which exists to measure round trips in an opt-in spike. Swapping in an SSLSocket as the rule asks would not work: PostgreSQL expects a plain-text request before any TLS handshake."
+    },
+    {
+      "id": "D-design-durable-workflows-F-362",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/shipping/external_systems/order_management/outgoing/ExternalOrderShipped.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-2df35570151c254e29fe5e68302897b2"
+      ],
+      "text": "Not a defect: Same documented slice layout: external_systems/order_management is the prescribed form for an integration slice."
+    },
+    {
+      "id": "D-design-durable-workflows-F-355",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/views/products_for_sale/ProductsForSaleViewProjection.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-056c3a5a0c6cefd0d77fb058629e58d7"
+      ],
+      "text": "Not a defect: The KDoc line is barely over detekt's default 120 and far within the project's 240-column Kotlin margin."
+    },
+    {
+      "id": "D-design-durable-workflows-F-078",
+      "predicate": {
+        "file": ".tw-code-review/learnings/events.jsonl",
+        "rule": "todo"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-1e7aec6089681c35d50519805ec9bf86"
+      ],
+      "text": "Not a defect: The file is the review tool's own JSONL event log, not production code. Every TODO in it is a word inside a JSON string that records why an earlier TODO finding was dismissed; none is a comment or an obligation."
+    },
+    {
+      "id": "D-design-durable-workflows-F-126",
+      "predicate": {
+        "file": "components/postgresql-event-log-processor/src/test/java/dk/trustworks/essentials/components/eventlog/processor/spike/SpikeDb.java",
+        "rule": "sysout"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-84179fb5ea1258025d601c7ad095fc21"
+      ],
+      "text": "Not a defect: The finding says the line prints on every run and stands in for an assertion. It does neither: record() is the spikes' result log, documented to append to a file and print, and the spike ITs that call it run only with an explicit system property."
+    },
+    {
+      "id": "D-design-durable-workflows-F-130",
+      "predicate": {
+        "file": "components/postgresql-event-log/src/test/java/dk/trustworks/essentials/components/eventlog/spike/SpikeDb.java",
+        "rule": "sysout"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-2ffe83c48cebc9c5a127025882cdf875"
+      ],
+      "text": "Not a defect: The finding says the line prints on every run and stands in for an assertion. record() is the spike's result log, documented to append to a file and print, and the spike IT of this package runs only with -Dspike.run=true."
+    },
+    {
+      "id": "D-design-durable-workflows-F-136",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/spike/SpikePostgres.java",
+        "rule": "sysout"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-22138a26c10d18b241db2b02813e62f7"
+      ],
+      "text": "Not a defect: The finding says the lines print on every run and stand in for an assertion. Both are the spikes' deliberate output: line 224 is the documented result log, and line 49 tells the person running a spike that an option is ignored. The class is not run by the normal build."
+    },
+    {
+      "id": "D-design-durable-workflows-F-138",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/spike/model/SubscriptionStateMachineModelTest.java",
+        "rule": "sysout"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-76aa208a2401ba4b0d2e1ccd12384501"
+      ],
+      "text": "Not a defect: The finding says the lines print on every run and stand in for an assertion. The class runs only with -Dspike.run=true, and each printed result is also asserted; the output is the model checker's report to the person who started it."
+    },
+    {
+      "id": "D-design-durable-workflows-F-128",
+      "predicate": {
+        "file": "components/postgresql-event-log/src/test/java/dk/trustworks/essentials/components/eventlog/AbstractPageIT.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.use-of-md5.use-of-md5"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-3079516ee2c91e72128aeb385095ba2c"
+      ],
+      "text": "Not a defect: The hash is not a signature. The test view computes its digest with PostgreSQL's md5() and the reference fold must compute the same function in Java to compare the two; HMAC or another hash would make every comparison fail."
+    },
+    {
+      "id": "D-design-durable-workflows-F-338",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/views/order_summary/OrderSummaryProjection.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-ab6d8321fce7296b05bec17123865dae"
+      ],
+      "text": "Not a defect: The line is under 200 characters, within the project's 240-column Kotlin margin; detekt applied its own default limit."
+    },
+    {
+      "id": "D-design-durable-workflows-F-233",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/config/OrderFlow.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-2863906252507e24725b4e6ef5637dd2"
+      ],
+      "text": "Not a defect: The line is within the project's own limit. The finding applies detekt's default line length because the repository has no detekt config; the documented Kotlin margin is 240 columns."
+    },
+    {
+      "id": "D-design-durable-workflows-F-134",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/spike/RoundTripCountingProxy.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-f1705b337307d81d31c8a12b26a5f399",
+        "E-0c7a0ef56e4026b4936c9b0e0be5e699"
+      ],
+      "text": "Not a defect: The listening socket is bound to the loopback address, so its traffic never crosses a network. It is a byte-counting proxy for spikes, and an SSLServerSocket would break the PostgreSQL protocol, which negotiates TLS inside a stream that starts in plain text."
+    },
+    {
+      "id": "D-design-durable-workflows-F-123",
+      "predicate": {
+        "file": "components/postgresql-event-log-processor/src/test/java/dk/trustworks/essentials/components/eventlog/processor/spike/RoundTripCountingProxy.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-194006063f1c6939170d25fb6a09407f",
+        "E-45f56300a190557cfb827eb415b202f7"
+      ],
+      "text": "Not a defect: The listening socket is bound to the loopback address, so its traffic never crosses a network. It is a byte-counting proxy used only by opt-in spikes, and an SSLServerSocket would break the PostgreSQL protocol, which starts in plain text and negotiates TLS inside the stream."
+    },
+    {
+      "id": "D-design-durable-workflows-F-279",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/external_systems/payment_gateway/incoming/CaptureOutcomeWebhook.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-df8c7fd106eb22b049650bc9aaf87818"
+      ],
+      "text": "Not a defect: The package name follows the repository's documented slice layout, which prescribes underscores; detekt's default pattern does not know that rule."
+    },
+    {
+      "id": "D-design-durable-workflows-F-280",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/external_systems/payment_gateway/incoming/CardGatewayWebhookAPI.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-033a2712458d3152b9ffdb5b2a006419"
+      ],
+      "text": "Not a defect: The package name follows the repository's documented slice layout, which prescribes underscores; detekt's default pattern does not know that rule."
+    },
+    {
+      "id": "D-design-durable-workflows-F-287",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/place_hold_on_credit_card/PlaceHoldOnCreditCard.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-34741ad1b502ca2e1bd312f49eb61b8a"
+      ],
+      "text": "Not a defect: The package name follows the repository's documented slice layout, which prescribes underscores; detekt's default pattern does not know that rule."
+    },
+    {
+      "id": "D-design-durable-workflows-F-288",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/place_hold_on_credit_card/PlaceHoldOnCreditCardDecider.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-bb31dcd521a17d00611439f6da8ca76f"
+      ],
+      "text": "Not a defect: The package name follows the repository's documented slice layout, which prescribes underscores; detekt's default pattern does not know that rule."
+    },
+    {
+      "id": "D-design-durable-workflows-F-127",
+      "predicate": {},
+      "action": "advisory",
+      "origin_event": [
+        "E-f10700770a08f4c10ffdcd58b136d9af"
+      ],
+      "text": "Not a defect: The premise is wrong: PostgreSQL shows backend_xid to every role, also for other roles' sessions, without pg_read_all_stats; unlike xact_start, it is not one of the redacted columns. The running set therefore includes writers of other roles. The proposed privilege check would refuse ordinary roles that work today."
+    },
+    {
+      "id": "D-design-durable-workflows-F-402",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/fulfilment/workflow/OrderFulfilmentShadowTest.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-bd531f77148fbc7938e0270602b21988",
+        "E-9d00bc975e96791c10db946ea7f44f43"
+      ],
+      "text": "Not a defect: The project's Kotlin line limit is 240 columns, not detekt's built-in 120. The line is well under 240."
+    },
+    {
+      "id": "D-design-durable-workflows-F-406",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/record_capture_outcome/RecordCaptureOutcomeDeciderTest.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-20648be872187fb3c9659755f8ad66bf"
+      ],
+      "text": "Not a defect: The project's Kotlin line limit is 240 columns, not detekt's built-in 120. The line is well under 240."
+    },
+    {
+      "id": "D-design-durable-workflows-F-408",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/request_funds_capture/RequestFundsCaptureDeciderTest.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-76080dd2be86d8155198059f9b320166"
+      ],
+      "text": "Not a defect: The project's Kotlin line limit is 240 columns, not detekt's built-in 120. The line is well under 240."
+    },
+    {
+      "id": "D-design-durable-workflows-F-137",
+      "predicate": {
+        "file": "components/postgresql-event-store/src/test/java/dk/trustworks/essentials/components/eventsourced/eventstore/postgresql/spike/SpikeServer.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.weak-random.weak-random"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-c55ba5a86ea15c861c43f86216788894"
+      ],
+      "text": "Not a defect: The random value only makes a spike database name unique; it is no password or token. The password created beside it comes from UUID.randomUUID(), which is cryptographically strong."
+    },
+    {
+      "id": "D-design-durable-workflows-F-129",
+      "predicate": {
+        "file": "components/postgresql-event-log/src/test/java/dk/trustworks/essentials/components/eventlog/spike/SpikeDb.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.weak-random.weak-random"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-fcdbcd254a03cf29fab766ef15c9fdef"
+      ],
+      "text": "Not a defect: The random value only makes a spike database name unique; it is no password or token. The role password on the same path comes from UUID.randomUUID(), which is cryptographically strong."
+    },
+    {
+      "id": "D-design-durable-workflows-F-125",
+      "predicate": {
+        "file": "components/postgresql-event-log-processor/src/test/java/dk/trustworks/essentials/components/eventlog/processor/spike/SpikeDb.java",
+        "rule": "home.vscode..local.share.semgrep-rules.java.lang.security.audit.crypto.weak-random.weak-random"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-f88062edf6415a7f48f76bc2d84218aa"
+      ],
+      "text": "Not a defect: The random value only makes a spike database name unique; it is no password or token. The secret created on the same path, the role password, comes from UUID.randomUUID(), which is cryptographically strong."
+    },
+    {
+      "id": "D-design-durable-workflows-F-001",
+      "predicate": {
+        "file": ".github/scripts/junit-summary.py",
+        "rule": "home.vscode..local.share.semgrep-rules.python.lang.security.use-defused-xml.use-defused-xml"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-007de18e3db4e127decc249eeab0892c"
+      ],
+      "text": "Not a defect: The script parses only the Surefire/Failsafe reports the same CI job has just written, so no untrusted XML reaches the parser; anyone who can shape those reports already runs code in that job. ElementTree does not fetch external entities, and an unreadable report is caught."
+    },
+    {
+      "id": "D-design-durable-workflows-F-404",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/place_hold_on_credit_card/PlaceHoldOnCreditCardDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-675a843a01541e4df737b3abbc280f33"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-405",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/record_capture_outcome/RecordCaptureOutcomeDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-3f57e0e4394a38c22aa940d7fd99130a"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-407",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/request_funds_capture/RequestFundsCaptureDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-cd83b4f2b579638a6633c07c99dcb480"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-409",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/add_product/AddProductDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-abbaabe77569b191406c01d5322ddb88"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-410",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/cancel_order/CancelOrderDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-5e76aec2a68638f201be4aa5563faed2"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-411",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/change_product_price/ChangeProductPriceDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-2128024f6fdd13ca82d114f5cee52d17"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-412",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/place_order/PlaceOrderDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-a2998f99c3030fe131b34204f9b61b5c"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-413",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/remove_item_from_shopping_basket/RemoveItemFromShoppingBasketDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-c5efd7ca8f7d4dd3b5ce64167156713c"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-414",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/request_checkout/RequestCheckOutDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-a0ff55a3687ed734c9c9882c8524fd21"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-415",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/shipping/use_cases/ship_order/ShipOrderDeciderTest.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-4a0fd0b41853e9dc00b89c8a85de4d6f"
+      ],
+      "text": "Not a defect: The snake_case package is the required slice layout, use_cases/<slice>/, and the test shares the package of the decider it tests."
+    },
+    {
+      "id": "D-design-durable-workflows-F-251",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/automations/capture_funds_when_packaged/CaptureFundsWhenPackagedPolicy.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-696b489e60ca9bc4e6911ccd78dacc9f"
+      ],
+      "text": "Not a defect: The snake_case slice package is the module's documented layout, not a naming slip; detekt's default pattern does not know it."
+    },
+    {
+      "id": "D-design-durable-workflows-F-256",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/automations/capture_funds_when_packaged/OrderAwaitingCapture.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-50470b89e4b25d2752623f4c67a188c8"
+      ],
+      "text": "Not a defect: The snake_case slice package is the module's documented layout, not a naming slip; detekt's default pattern does not know it."
+    },
+    {
+      "id": "D-design-durable-workflows-F-257",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/automations/hold_funds_on_order_placed/HoldFundsOnOrderPlacedPolicy.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-266f05b082518fed2c562bb34c8c082c"
+      ],
+      "text": "Not a defect: The snake_case slice package is the module's documented layout, not a naming slip; detekt's default pattern does not know it."
+    },
+    {
+      "id": "D-design-durable-workflows-F-265",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/automations/hold_funds_on_order_placed/OrderAwaitingHold.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-2792f8cbd01984301f43bd5c7299eda6"
+      ],
+      "text": "Not a defect: The snake_case slice package is the module's documented layout, not a naming slip; detekt's default pattern does not know it."
+    },
+    {
+      "id": "D-design-durable-workflows-F-266",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/automations/reconcile_unanswered_captures/CaptureReconciler.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-9a3ff2678c81cba204db5fd7a1355e87"
+      ],
+      "text": "Not a defect: The snake_case slice package is the module's documented layout, not a naming slip; detekt's default pattern does not know it."
+    },
+    {
+      "id": "D-design-durable-workflows-F-272",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/external_systems/payment_gateway/PaymentGateway.kt",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-da4688a54cb4230cb985001b4ce11ef8"
+      ],
+      "text": "Not a defect: The snake_case slice package is the module's documented layout, not a naming slip; detekt's default pattern does not know it."
+    },
+    {
+      "id": "D-design-durable-workflows-F-114",
+      "predicate": {
+        "file": "components/durable-workflows/src/test/java/dk/trustworks/essentials/components/workflows/activity/ActivityTokenSignerTest.java",
+        "rule": "generic-api-key"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-cb44bc944f14ad183c073594fca518e5"
+      ],
+      "text": "Not a defect: The value is a made-up test fixture, not a credential: it is base64 of the repeated word 'secret-secret-...-12345', used only to check that a key never prints its secret."
+    },
+    {
+      "id": "D-design-durable-workflows-F-267",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/automations/reconcile_unanswered_captures/CaptureReconciler.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-14ba3be472e589328423cf74b9215588"
+      ],
+      "text": "Not a defect: detekt applied its default line limit; this project's right margin is 240 columns and the line is about 120."
+    },
+    {
+      "id": "D-design-durable-workflows-F-258",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/automations/hold_funds_on_order_placed/HoldFundsOnOrderPlacedPolicy.kt",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-e289324666726e22fd39aa9f380e85f2"
+      ],
+      "text": "Not a defect: detekt applied its default line limit; this project's right margin is 240 columns and the line is about 140."
+    },
+    {
+      "id": "D-design-durable-workflows-F-079",
+      "predicate": {
+        "file": ".tw-code-review/learnings/snapshot.json",
+        "rule": "todo"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-ffea0cc5a9d2ca5b58557b8fc67ec85f"
+      ],
+      "text": "Not a defect: snapshot.json is the generated projection of the learnings log. The three matches are the text values of learnings that talk about TODO findings, not TODO comments, and the file is never edited by hand."
+    },
+    {
+      "id": "L-011",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/request_checkout/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-dff5b046c1988441aa6881d6d0e9a5c1"
+      ],
+      "text": "Not a defect: Same documented slice layout: use_cases/request_checkout is the prescribed package form."
+    },
+    {
+      "id": "L-012",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/views/order_summary/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-e87fb184d141be1a541825df20f9b1ed"
+      ],
+      "text": "Not a defect: Same documented slice layout: views/order_summary is a slice package, named like every other slice in the module."
+    },
+    {
+      "id": "L-013",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/views/products_for_sale/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-d3e0a2528e208cd65f6077a94514f0bd"
+      ],
+      "text": "Not a defect: Same documented slice layout: views/products_for_sale is a slice package."
+    },
+    {
+      "id": "L-014",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/views/shopping_basket/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-a6cdc947a465f5662e91ffb01d11e7fd"
+      ],
+      "text": "Not a defect: Same documented slice layout: views/shopping_basket is a slice package."
+    },
+    {
+      "id": "L-015",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/fulfilment/workflow/**",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-169465a25fb43130b00fa772bdd58478"
+      ],
+      "text": "Not a defect: The line is within the project's 240-column Kotlin margin; the finding applies detekt's default because the repository has no detekt config."
+    },
+    {
+      "id": "L-016",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/config/**",
+        "rule": "detekt.style.MagicNumber"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-370c752cb0a282d2ba3a6866877f904c"
+      ],
+      "text": "Not a defect: The number is already named: it is the default of a documented configuration property, and Duration.ofMillis gives its unit."
+    },
+    {
+      "id": "L-017",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/record_capture_outcome/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-d0a3868d01b1a6672a170394d0202da8"
+      ],
+      "text": "Not a defect: The package name follows the repository's documented slice layout, which prescribes underscores; detekt's default pattern does not know that rule."
+    },
+    {
+      "id": "L-018",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/use_cases/request_funds_capture/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-87cc34e9ebe22ca1e7c24a9c95176978"
+      ],
+      "text": "Not a defect: The package name follows the repository's documented slice layout, which prescribes underscores; detekt's default pattern does not know that rule."
+    },
+    {
+      "id": "L-019",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/payment/views/captures_awaiting_outcome/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-fbe4f356bd4669baab3cc6e6d1f58393"
+      ],
+      "text": "Not a defect: The package name follows the repository's documented slice layout, which prescribes underscores; detekt's default pattern does not know that rule."
+    },
+    {
+      "id": "L-020",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/test/kotlin/dk/trustworks/essentials/examples/webshop/**",
+        "rule": "detekt.style.MaxLineLength"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-fcab7daa64caf83fa23c45d3fc61cc85"
+      ],
+      "text": "Not a defect: The project's Kotlin line limit is 240 columns, not detekt's built-in 120. The line is well under 240."
+    },
+    {
+      "id": "L-021",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/add_item_to_shopping_basket/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-1ffef6ac49836821e8f93713a7d6239f"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-022",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/add_payment_details_to_order/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-44124ab9bfc52e2ca255c170d7ea7b0c"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-023",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/add_product/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-018d0d399822fb7badc0c3fb142bb8ca"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-024",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/add_shipping_details_to_order/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-cf651648b9e13e257d84fb730a597f49"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-025",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/cancel_order/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-12c68828266de0f9a1f089c67de0f168"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-026",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/change_product_price/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-953e7c414891cf9d400fd3747f536a37"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-027",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/place_order/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-331c21949864882a4b01101bf93697ab"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-028",
+      "predicate": {
+        "file": "examples/essentials-webshop-demo/src/main/kotlin/dk/trustworks/essentials/examples/webshop/sales/use_cases/remove_item_from_shopping_basket/**",
+        "rule": "detekt.naming.PackageNaming"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-a3288f90f7ffcb6b415ef587238a795b"
+      ],
+      "text": "Not a defect: The snake_case package is the repository's documented slice naming; detekt's default pattern does not fit it, and the repository has no detekt config adopting that pattern."
+    },
+    {
+      "id": "L-029",
+      "predicate": {
+        "file": ".tw-code-review/**",
+        "rule": "MD036"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-8de048f409d10fb0cecb1eecbc6d40b1"
+      ],
+      "text": "Not a defect: learnings.md is generated: learnings-project.sh writes this trailer line on purpose, and another reader parses its exact form. It is not a heading, and a hand edit is overwritten by the next projection."
+    },
+    {
+      "id": "L-030",
+      "predicate": {
+        "file": ".tw-code-review/**",
+        "rule": "MD049"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-5def7640e3d8d30df4ac3bcdd38789d9"
+      ],
+      "text": "Not a defect: learnings.md is generated: the underscore emphasis is the exact trailer form learnings-project.sh writes and another reader matches. Asterisks would break that reader, and a hand edit is overwritten."
+    },
+    {
+      "id": "D-design-durable-workflows-F-430",
+      "predicate": {},
+      "action": "advisory",
+      "origin_event": [
+        "E-847c194cdcc7d69924fd4431a6b13597"
+      ],
+      "text": "Not a defect: The finding rests on PostgreSQL hiding backend_xid of other roles' sessions without pg_read_all_stats. It does not: the two columns the running set uses are shown to every role. What PostgreSQL does hide from other roles is other columns (xact_start, backend_start), which only the migration reads and which it checks for itself."
+    },
+    {
+      "id": "D-design-durable-workflows-F-438",
+      "predicate": {
+        "file": "detekt.yml",
+        "rule": "fixme"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-0504eed9a998b457925ee0bc364125d1"
+      ],
+      "text": "Not a defect: Lines 600-601 are not a FIXME comment. They are detekt's ForbiddenComment rule configuration: the text the linter reports, and the marker it forbids. Nothing is broken or left to do."
+    },
+    {
+      "id": "D-design-durable-workflows-F-439",
+      "predicate": {
+        "file": "detekt.yml",
+        "rule": "todo"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-83cb52b2ba818baa785278b61320f168"
+      ],
+      "text": "Not a defect: Lines 604-605 are not a TODO comment. They are the entry of detekt's ForbiddenComment rule that forbids TODO markers in the code."
+    },
+    {
+      "id": "D-design-durable-workflows-F-487",
+      "predicate": {
+        "file": "examples/essentials-trading-demo/src/test/java/dk/trustworks/essentials/examples/trading/_demo_harness/load_driver/LoadDriverSettingsTest.java",
+        "rule": "generic-api-key"
+      },
+      "action": "suppress",
+      "origin_event": [
+        "E-7e61832e676cf3bb1e9db516efeb3d54"
+      ],
+      "text": "Not a defect: no credential is in this file. The scanner's keyword is the test constant PASSWORD and the quoted string after it is the ordinary argument --population=321; the constant holds the made-up text not-for-the-report, used to assert that a password never reaches the log or the report."
     }
   ]
 }

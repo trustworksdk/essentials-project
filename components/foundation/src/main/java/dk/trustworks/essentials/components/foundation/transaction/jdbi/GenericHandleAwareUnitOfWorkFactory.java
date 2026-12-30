@@ -112,14 +112,22 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
         private final GenericHandleAwareUnitOfWorkFactory<?>                 unitOfWorkFactory;
         private final Map<UnitOfWorkLifecycleCallback<Object>, List<Object>> unitOfWorkLifecycleCallbackResources;
 
-        private UnitOfWorkStatus status;
-        private Throwable        causeOfRollback;
-        private Handle           handle;
+        private UnitOfWorkStatus    status;
+        private Throwable           causeOfRollback;
+        /**
+         * What {@link #commit()} throws because {@link Handle#commit()} threw; null when that has not happened
+         */
+        private UnitOfWorkException commitFailure;
+        private Handle              handle;
         /**
          * Counts {@link #registerLifecycleCallbackForResource(Object, UnitOfWorkLifecycleCallback)} calls, so
          * {@link #commit()} can tell that a pass registered new resources and make another
          */
-        private long             lifecycleCallbackResourceRegistrations;
+        private long                lifecycleCallbackResourceRegistrations;
+        /**
+         * The resources registered since each open {@link #savepoint(String)}
+         */
+        private final SavepointJournal<LifecycleCallbackResources.Registration> resourcesRegisteredSinceSavepoint = new SavepointJournal<>();
 
         public GenericHandleAwareUnitOfWork(GenericHandleAwareUnitOfWorkFactory<?> unitOfWorkFactory) {
             this.unitOfWorkFactory = requireNonNull(unitOfWorkFactory, "No unitOfWorkFactory instance provided");
@@ -134,6 +142,7 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
                 log.trace("Opening JDBI handle and will begin a DB transaction");
                 handle = unitOfWorkFactory.jdbi.open();
                 handle.begin();
+                commitFailure = null;
                 status = UnitOfWorkStatus.Started;
             } else if (status == UnitOfWorkStatus.Started) {
                 log.warn("The Managed UnitOfWork was already started");
@@ -155,6 +164,7 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
                 log.error("Failed to close JDBI handle", e);
             } finally {
                 unitOfWorkLifecycleCallbackResources.clear();
+                resourcesRegisteredSinceSavepoint.clear();
                 afterClosingHandle();
             }
         }
@@ -206,10 +216,15 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
                 try {
                     handle.commit();
                 } catch (Exception e) {
-                    throw new UnitOfWorkException("Failed to commit UnitOfWork", e);
+                    var failure = new UnitOfWorkException("Failed to commit UnitOfWork", e);
+                    completeAfterFailedCommit(callbackResources, failure);
+                    throw failure;
                 } finally {
-                    close();
-                    unitOfWorkFactory.removeUnitOfWork();
+                    // Does nothing more after a failed commit, which has already closed the handle and removed this UnitOfWork
+                    if (commitFailure == null) {
+                        close();
+                        unitOfWorkFactory.removeUnitOfWork();
+                    }
                 }
                 status = UnitOfWorkStatus.Committed;
                 // The transaction is committed, so nothing a callback throws may stop the rest from running - least of all
@@ -284,27 +299,49 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
                     unitOfWorkFactory.removeUnitOfWork();
                 }
 
-                // As in commit(): a callback that throws does not stop the others or afterRollback(cause); only a
-                // critical error propagates, and only once afterRollback(cause) has run
-                try {
-                    callbackResources.entrySet().forEach(unitOfWorkLifecycleCallbackListEntry -> {
-                        try {
-                            log.trace("AfterRollback: Calling {} with {} associated resource(s)",
-                                      unitOfWorkLifecycleCallbackListEntry.getKey().getClass().getName(),
-                                      unitOfWorkLifecycleCallbackListEntry.getValue().size());
-                            unitOfWorkLifecycleCallbackListEntry.getKey().afterRollback(this, unitOfWorkLifecycleCallbackListEntry.getValue(), cause);
-                        } catch (Throwable e) {
-                            rethrowIfCriticalError(e);
-                            log.error(msg("Failed {} failed during afterRollback", unitOfWorkLifecycleCallbackListEntry.getKey().getClass().getName()), e);
-                        }
-                    });
-                } finally {
-                    afterRollback(cause);
-                }
+                callAfterRollback(callbackResources, cause);
+            } else if (status == UnitOfWorkStatus.RolledBack && commitFailure != null) {
+                // The caller that saw commit() throw rolls back: the failed commit has already completed this UnitOfWork
+                log.debug("Ignoring the rollback of a Managed UnitOfWork whose commit failed: {}", info());
             } else {
                 close();
                 unitOfWorkFactory.removeUnitOfWork();
                 throw new UnitOfWorkException(msg("Cannot Rollback Managed UnitOfWork as it has status {} and not the expected status {} or {}", status, UnitOfWorkStatus.Started, UnitOfWorkStatus.MarkedForRollbackOnly), cause);
+            }
+        }
+
+        /**
+         * {@link Handle#commit()} threw: this unit of work ends as {@link UnitOfWorkStatus#RolledBack} and its
+         * afterRollback callbacks run, so that what they hold for the transaction is given back. The database can still
+         * have committed it, when the connection was lost before its answer arrived. The beforeRollback callbacks don't
+         * run: there is no transaction left for them to work in.
+         */
+        private void completeAfterFailedCommit(Map<UnitOfWorkLifecycleCallback<Object>, List<Object>> callbackResources, UnitOfWorkException failure) {
+            commitFailure = failure;
+            causeOfRollback = failure;
+            status = UnitOfWorkStatus.RolledBack;
+            close();
+            unitOfWorkFactory.removeUnitOfWork();
+            callAfterRollback(callbackResources, failure);
+        }
+
+        /**
+         * As for the afterCommit callbacks: a callback that throws does not stop the others or {@link #afterRollback(Throwable)};
+         * only a critical error propagates, and only once {@link #afterRollback(Throwable)} has run
+         */
+        private void callAfterRollback(Map<UnitOfWorkLifecycleCallback<Object>, List<Object>> callbackResources, Throwable cause) {
+            try {
+                callbackResources.forEach((callback, resources) -> {
+                    try {
+                        log.trace("AfterRollback: Calling {} with {} associated resource(s)", callback.getClass().getName(), resources.size());
+                        callback.afterRollback(this, resources, cause);
+                    } catch (Throwable e) {
+                        rethrowIfCriticalError(e);
+                        log.error(msg("Failed {} failed during afterRollback", callback.getClass().getName()), e);
+                    }
+                });
+            } finally {
+                afterRollback(cause);
             }
         }
 
@@ -315,7 +352,31 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
             List<Object> resources = unitOfWorkLifecycleCallbackResources.computeIfAbsent((UnitOfWorkLifecycleCallback<Object>) associatedUnitOfWorkCallback, callback -> new LinkedList<>());
             resources.add(resource);
             lifecycleCallbackResourceRegistrations++;
+            resourcesRegisteredSinceSavepoint.record(new LifecycleCallbackResources.Registration((UnitOfWorkLifecycleCallback<Object>) associatedUnitOfWorkCallback, resource));
             return resource;
+        }
+
+        @Override
+        public void savepoint(String name) {
+            handle().savepoint(name);
+            resourcesRegisteredSinceSavepoint.savepoint(name);
+        }
+
+        @Override
+        public void rollbackToSavepoint(String name) {
+            handle().rollbackToSavepoint(name);
+            LifecycleCallbackResources.unregister(unitOfWorkLifecycleCallbackResources, resourcesRegisteredSinceSavepoint.rollbackTo(name));
+            if (status == UnitOfWorkStatus.MarkedForRollbackOnly && resourcesRegisteredSinceSavepoint.takeBackRollbackOnlyMark()) {
+                log.debug("Managed UnitOfWork is no longer marked for Rollback Only: it was marked after savepoint '{}', which it was rolled back to: {}", name, info());
+                status = UnitOfWorkStatus.Started;
+                causeOfRollback = null;
+            }
+        }
+
+        @Override
+        public void releaseSavepoint(String name) {
+            handle().release(name);
+            resourcesRegisteredSinceSavepoint.release(name);
         }
 
         private static Map<UnitOfWorkLifecycleCallback<Object>, List<Object>> snapshotOf(Map<UnitOfWorkLifecycleCallback<Object>, List<Object>> callbackResources) {
@@ -370,6 +431,7 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
                 }
 
                 status = UnitOfWorkStatus.MarkedForRollbackOnly;
+                resourcesRegisteredSinceSavepoint.markedRollbackOnly();
                 causeOfRollback = cause;
             } else if (status == UnitOfWorkStatus.MarkedForRollbackOnly) {
                 log.debug(msg("Cannot Mark current Managed UnitOfWork for Rollback Only as it has already been marked as such: {}", info()), cause);
@@ -409,7 +471,7 @@ public abstract class GenericHandleAwareUnitOfWorkFactory<UOW extends HandleAwar
         }
 
         /**
-         * Called right after {@link Handle#rollback()} has been called.
+         * Called after {@link Handle#rollback()} has been called, and after a {@link Handle#commit()} that threw.
          *
          * @param cause the cause of the rollback
          */

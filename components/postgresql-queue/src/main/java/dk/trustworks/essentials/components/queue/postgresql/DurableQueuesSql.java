@@ -479,6 +479,23 @@ public class DurableQueuesSql {
     }
 
     /**
+     * SQL statement for which of the keys in {@code :keys} have an ordered message queued. One index probe per key that
+     * stops at the key's first row, so a key with many messages queued costs no more than one with a single message.
+     *
+     * @return SQL statement returning the keys that have an ordered message queued
+     */
+    public String getKeysWithOrderedMessagesQueuedSql() {
+        return bind("""
+                    SELECT k.key FROM unnest(:keys) AS k(key)
+                    WHERE EXISTS (SELECT 1 FROM {:tableName} q
+                                  WHERE q.queue_name = :queueName AND
+                                        q.key = k.key AND
+                                        q.delivery_mode = 'IN_ORDER')
+                    """,
+                    arg("tableName", sharedQueueTableName));
+    }
+
+    /**
      * SQL statement that tells whether a queue holds an ordered (keyed) message outside the dead letter queue - queued,
      * waiting for a retry or being delivered. See {@link OrderedClaimSkip}.
      * <p>

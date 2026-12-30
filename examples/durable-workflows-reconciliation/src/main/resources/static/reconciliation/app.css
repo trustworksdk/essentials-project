@@ -1,0 +1,12 @@
+body { font-family: system-ui, sans-serif; margin: 1.5rem; max-width: 70rem; color: #222; }
+section { margin-bottom: 2rem; }
+form { margin: 0.5rem 0; }
+label { margin-right: 1rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid #ddd; padding: 0.4rem; text-align: left; vertical-align: top; }
+.decision form { display: inline-block; margin-right: 0.5rem; }
+.note { color: #666; }
+.message { background: #e8f5e9; padding: 0.5rem; }
+.error { background: #fdecea; padding: 0.5rem; }
+dl { display: grid; grid-template-columns: max-content auto; gap: 0.25rem 1rem; }
+dd { margin: 0; }

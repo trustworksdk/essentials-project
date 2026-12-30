@@ -15,6 +15,8 @@
  */
 package dk.trustworks.essentials.examples.trading._demo_harness.load_driver;
 
+import com.fasterxml.jackson.annotation.JsonValue;
+
 import java.time.Duration;
 import java.util.*;
 
@@ -25,6 +27,10 @@ import java.util.*;
  * @param baseUrls            the brokerage instances; customer {@code n} is pinned to {@code baseUrls[n % size]}
  * @param exchangeUrl         the exchange-simulator, for its clock and its {@code BusinessDayClosed} events
  * @param gatewayUrl          the payment-gateway, for fault injection on its webhooks
+ * @param operatorPassword    the password of {@code operatorUser}, from {@code --operator-password}, or without that
+ *                            argument from the environment variable {@value #OPERATOR_PASSWORD_VARIABLE}, or else the
+ *                            demo's own. Prefer the variable for a real password: an argument shows in the process
+ *                            list. The logged and reported settings show {@code ***} in its place
  * @param population          customers {@code LDA-0} .. {@code LDA-<population-1>}, registered and funded once, reused
  * @param activePerDay        customers active in a business day, drawn afresh at each close
  * @param ordersPerSecond     the steady order rate
@@ -59,7 +65,7 @@ public record LoadDriverSettings(List<String> baseUrls,
                                  String exchangeUrl,
                                  String gatewayUrl,
                                  String operatorUser,
-                                 String operatorPassword,
+                                 OperatorPassword operatorPassword,
                                  int population,
                                  int activePerDay,
                                  double ordersPerSecond,
@@ -82,7 +88,7 @@ public record LoadDriverSettings(List<String> baseUrls,
                                  Duration drainTimeout,
                                  String runToken,
                                  String reportDirectory,
-                                 String fault,
+                                 Fault fault,
                                  int faultAtDay,
                                  Duration faultDuration,
                                  String faultTarget,
@@ -90,14 +96,34 @@ public record LoadDriverSettings(List<String> baseUrls,
                                  int storeSampleEveryDays,
                                  long queueSampleMillis,
                                  String session) {
-    static final Set<String> FAULTS = Set.of("none", "F-1", "F-2", "F-3", "F-4", "F-5");
+    static final String OPERATOR_PASSWORD_VARIABLE = "LOAD_DRIVER_OPERATOR_PASSWORD";
 
+    /**
+     * The operator's password. A type of its own, so that the settings' generated {@code toString()} and their JSON, which
+     * go to the driver's log and report, mask it and still show every other setting.
+     */
+    public record OperatorPassword(String value) {
+        /**
+         * {@code ***}, never the password; also what the JSON holds.
+         */
+        @JsonValue
+        @Override
+        public String toString() {
+            return "***";
+        }
+    }
 
     public static LoadDriverSettings fromArguments(String[] args) {
+        return fromArguments(args, System.getenv());
+    }
+
+    static LoadDriverSettings fromArguments(String[] args, Map<String, String> environment) {
         var values = new HashMap<String, String>();
-        for (var arg : args) {
+        for (var i = 0; i < args.length; i++) {
+            var arg = args[i];
             if (!arg.startsWith("--") || !arg.contains("=")) {
-                throw new IllegalArgumentException("Expected --key=value, got '" + arg + "'");
+                // Not quoted: it can be the password, as in '--operator-password= <password>'
+                throw new IllegalArgumentException("Expected --key=value, but argument " + (i + 1) + " is not of that form");
             }
             values.put(arg.substring(2, arg.indexOf('=')), arg.substring(arg.indexOf('=') + 1));
         }
@@ -106,7 +132,7 @@ public record LoadDriverSettings(List<String> baseUrls,
                 take(values, "exchange-url", "http://localhost:18080"),
                 take(values, "gateway-url", "http://localhost:18081"),
                 take(values, "operator-user", "operator@demo.local"),
-                take(values, "operator-password", "operator-demo-password"),
+                new OperatorPassword(take(values, "operator-password", environment.getOrDefault(OPERATOR_PASSWORD_VARIABLE, "operator-demo-password"))),
                 Integer.parseInt(take(values, "population", "200")),
                 Integer.parseInt(take(values, "active-per-day", "100")),
                 Double.parseDouble(take(values, "orders-per-second", "10")),
@@ -129,7 +155,7 @@ public record LoadDriverSettings(List<String> baseUrls,
                 Duration.parse(take(values, "drain-timeout", "PT10M")),
                 take(values, "run-token", Long.toString(System.currentTimeMillis() / 1000 % 1_000_000, 36)),
                 take(values, "report-directory", "target/load-driver"),
-                take(values, "fault", "none"),
+                Fault.ofCode(take(values, "fault", "none")),
                 Integer.parseInt(take(values, "fault-at-day", "4")),
                 Duration.parse(take(values, "fault-duration", "PT60S")),
                 take(values, "fault-target", "exchange"),
@@ -143,9 +169,6 @@ public record LoadDriverSettings(List<String> baseUrls,
         if (settings.marketBuyPercent + settings.limitBuyPercent + settings.sellPercent + settings.restingPercent != 100) {
             throw new IllegalArgumentException("market-buy, limit-buy, sell and resting percents must add up to 100");
         }
-        if (!FAULTS.contains(settings.fault)) {
-            throw new IllegalArgumentException("fault must be one of " + new TreeSet<>(FAULTS) + ", got '" + settings.fault + "'");
-        }
         if (!Set.of("exchange", "gateway").contains(settings.faultTarget)) {
             throw new IllegalArgumentException("fault-target must be exchange or gateway, got '" + settings.faultTarget + "'");
         }
@@ -156,6 +179,14 @@ public record LoadDriverSettings(List<String> baseUrls,
             throw new IllegalArgumentException("active-per-day must not exceed population");
         }
         return settings;
+    }
+
+    /**
+     * F-4 against the exchange simulator: the one fault that restarts the exchange, so the only run in which its clock
+     * and quotes are watched across a restart.
+     */
+    public boolean exchangeRestart() {
+        return fault == Fault.SIMULATOR_RESTART && faultTarget.equals("exchange");
     }
 
     /**

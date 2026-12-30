@@ -357,7 +357,7 @@ Everything planned here before 2026-10-13 shipped in 0.60.1; NW-5, RW-7, RW-8, R
 
 - **Spring Boot's failsafe in generated projects (NW-6).** maven-failsafe-plugin 3.6.0 no longer binds `skipTests`, so
   `-DskipTests` runs every integration test (fixed in Essentials' own POM in 0.60.1 by defaulting `skipITs` to
-  `skipTests`). Generated projects take failsafe from Spring Boot, which still manages 3.5.6 in 4.1.2 (the current pin), so they
+  `skipTests`). Generated projects take failsafe from Spring Boot, which still manages 3.5.6 in 4.1.4 (the current pin), so they
   are safe today. When the Boot pin moves, check the managed failsafe version; at 3.6+, add the same property to the backend
   POM template and a `stack-lint` rule.
 - **`slice-discover-brownfield-layered` below a clean pass (NW-7).** The case scores 0.86 (2026-10-27, 3 runs),
@@ -487,7 +487,7 @@ need no release-notes entry beyond §7 and can ship in any release.
   `WireFormatProbes`' "A missing primitive reads as its default" probe, which reads `{"id":"probe-1"}` into a
   `record(String id, int quantity)`: on 3.2 it can no longer tell a mapper with the feature on from the Essentials
   one, so `EssentialsObjectMappers.findWireFormatDeviations` stops reporting that drift. The bump was held back
-  because Spring Boot 4.1.2 manages Jackson 3.1.7: applications run 3.1.x, where an absent primitive still fails,
+  because Spring Boot 4.1.x manages Jackson 3.1.x (3.1.9 at 4.1.4): applications run 3.1.x, where an absent primitive still fails,
   and testing Essentials on 3.2 would test a Jackson they do not run. Fix, when Spring Boot manages 3.2.x: make the
   probe report correctly on every Jackson the starters support, either by also probing an explicit `null` (throws
   on 3.1 and 3.2 alike when the feature is on) or by probing both shapes, and reword the aspect if it no longer

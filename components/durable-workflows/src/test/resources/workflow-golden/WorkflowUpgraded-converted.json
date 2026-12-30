@@ -1,0 +1,27 @@
+{
+  "eventName" : "wf.WorkflowUpgraded",
+  "payload" : {
+    "from" : {
+      "name" : "OrderLifecycle",
+      "version" : 1
+    },
+    "to" : {
+      "name" : "OrderLifecycle",
+      "version" : 2
+    },
+    "stepIds" : {
+      "renamed" : { },
+      "dropped" : [ ]
+    },
+    "at" : "2026-12-14T09:00:00.123456Z",
+    "payloads" : [ {
+      "order" : 2,
+      "field" : "RESULT",
+      "value" : {
+        "dk.trustworks.essentials.components.workflows.persistence.GoldenPayloads$Reserved" : {
+          "reservationId" : "r-1"
+        }
+      }
+    } ]
+  }
+}

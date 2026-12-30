@@ -395,8 +395,7 @@ public interface MessageQueue extends Lifecycle, AutoCloseable {
      *
      * @param offset    rows to skip
      * @param limit     maximum rows to return
-     * @param ascending direction over that ordering. Since the ordering <em>is</em> the message id,
-     *                  this is exactly "sort by id", which is what {@code DurableQueues} asks for
+     * @param ascending direction over that ordering, which <em>is</em> the message id
      */
     List<QueuedMessage> messages(int offset, int limit, boolean ascending) throws SQLException;
 

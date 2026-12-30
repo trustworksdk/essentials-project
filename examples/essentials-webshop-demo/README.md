@@ -47,6 +47,8 @@ docker compose -f src/main/resources/compose.yml down -v
 3. **State without an aggregate class** — `sales/use_cases/remove_item_from_shopping_basket/`. The decider needs to
    know what is in the basket, so it folds the basket's own events with an `Evolver`. `request_checkout` folds the
    same events into a total instead: two small folds, each answering one question, neither knowing about the other.
+   What each item costs is never the browser's to say: `sales/use_cases/add_item_to_shopping_basket/` takes only the
+   product id, reads the current price from the product's own events, and refuses a product that was never added.
 4. **A read model** — `sales/views/products_for_sale/`. An `EventLogViewProcessor`, a JPA entity, a repository, a
    query endpoint. The event log delivers events in order, commits each page's writes together with where it left
    off, and holds a lease so only one instance projects; what it cannot do for you is decide what applying an event twice should mean, which
@@ -62,11 +64,12 @@ docker compose -f src/main/resources/compose.yml down -v
    contexts, so the confirmation page is a single query with no joins and no fan-out of service calls.
 8. **The dual write, answered** — `shipping/external_systems/order_management/outgoing/`. Shipping an order writes
    only to the event store, in one local transaction. A subscription then publishes an external event to Kafka, at
-   least once, with a resume point so a broker outage does not lose it.
+   least once: the event leaves the publisher's inbox only when the broker has accepted it, so a broker outage does not
+   lose it.
 
 ## The flow, as the demo runs it
 
-```
+```text
 Web app        │ add product ─┐
                │              ▼
 sales          │        ProductAdded ──────────────▶ products_for_sale
@@ -87,6 +90,29 @@ Everything to the right of an arrow happens on a subscription, which is why the 
 after "place order" the payment status and the packaging list arrive a moment later, and the shop page polls rather
 than pretending otherwise.
 
+## Two versions of the order flow
+
+What happens after an order is placed - the card hold, the capture once the parcel is packed, chasing a capture
+whose answer never came - is written twice, so the two styles can be read side by side:
+
+- **Event processors** (the default): `payment/automations/`. Each policy subscribes to the events it needs, keeps
+  its own state row and acts when the row is complete; a scheduled job re-asks the gateway about unanswered captures.
+- **A durable workflow**: `fulfilment/workflow/OrderFulfilment.kt`. The same flow as one method that reads top to
+  bottom - hold, wait for the warehouse, capture, wait for the answer (re-asking when it does not come), ship - with
+  each step a call to a named activity.
+
+```bash
+mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose,workflow
+```
+
+Both use the same deciders, commands and events, so the shop page looks the same; with the `workflow` profile the
+admin console also has a *Workflows* view showing where each order is in the flow. Start each version on a fresh
+database (`--fresh`), never switch one with orders in flight. The comparison - size, what each gets for free, what
+each costs, where the processors are simpler - is in
+[`docs/design/durable-workflows-e3-webshop-comparison.md`](../../docs/design/durable-workflows-e3-webshop-comparison.md).
+[`docs/order-flow-two-ways.html`](docs/order-flow-two-ways.html) shows the same flow both ways side by side: the processors
+as an event-model board, the workflow as one flow diagram, with the code and the coupling each brings.
+
 ## Trying the unhappy paths
 
 - **Idempotency.** Press *Add product* twice with the same values from the same form, or re-send a price change
@@ -99,16 +125,19 @@ than pretending otherwise.
 - **Replay.** Rebuild a projection from the admin console and watch the read model rebuild itself from
   the events. Nothing is lost, because the events were the record and the table was only a cache of them.
 - **The broker down.** Stop the Kafka container and ship an order. The order ships anyway — the write only needed
-  the database — and the external event is delivered when the broker returns.
+  the database — and the publisher keeps retrying the external event, for about three and a half minutes. Start the
+  broker within that time and the event is delivered. After a longer outage it is a dead letter in the queue
+  `Inbox:OrderShippedKafkaPublisher`: nothing is lost, but someone has to resurrect it from the admin console.
 
 ## Tests
 
 ```bash
-mvn test -pl :essentials-webshop-demo      # 30 decider tests, no Docker, ~0.3s
-mvn verify -pl :essentials-webshop-demo    # + 3 integration tests over the whole flow (Docker)
+mvn test -pl :essentials-webshop-demo      # the unit tests: deciders, workflow shadow runs, Kafka publisher and more; no Docker, a few seconds
+mvn verify -pl :essentials-webshop-demo    # + the integration tests over the whole flow, on both versions (Docker)
 ```
 
-`WebshopFlowIT` walks the full path — catalogue, basket, checkout, placement, the automatic hold, packaging,
+`WebshopFlowIT` and `WebshopWorkflowFlowIT` run the same scenarios (`AbstractWebshopFlowIT`) on the two versions of
+the order flow; `OrderFulfilmentShadowTest` runs every path of the workflow without a database. The scenarios walk the full path — catalogue, basket, checkout, placement, the automatic hold, packaging,
 dispatch — and waits on each read model rather than asserting straight after the command, because asserting a
 projection synchronously is asserting a race.
 

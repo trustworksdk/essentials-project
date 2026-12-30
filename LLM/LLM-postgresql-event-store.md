@@ -219,6 +219,7 @@ Poison handling:
 - `CdcPoisonNotifier` (e.g. `SubscriptionResetOnPoisonNotifier`) can reset resume points backward
 
 Design reference:
+
 - [Hybrid CDC design](../docs/design/cdc.md)
 
 ## Event Operations
@@ -512,6 +513,15 @@ Base package: `dk.trustworks.essentials.components.eventsourced.eventstore.postg
 
 Note: All `@MessageHandler` annotated methods accept an optional `OrderedMessage` parameter as 2. parameter.
 
+Note: the processors that queue events queue each under the key `<aggregateType>|<aggregateId>`
+(`PartitionedViewEventProcessor.qualifiedKey(...)`), ordered by event order; handlers see the plain id as
+`OrderedMessage.getKey()`. Events of two aggregate types sharing an id have no order between them. **Up to 0.61.1**
+`EventProcessor`, `PartitionedEventProcessor` and `ViewEventProcessor` used the plain aggregate id. Messages queued then keep
+that key through retries and dead letters and are still handled, but a newer event of the aggregate can be handled before
+them; and an old instance cannot resolve a message a new one queued (it normally dead-letters). Before upgrading: let
+`Inbox:<processorName>` / `<processorName>:queue` run empty, resolve their dead letters, and stop every old instance before
+starting a new one.
+
 Note: `@MessageHandler(unitOfWork = UnitOfWorkMode.NONE)` runs a handler with no `UnitOfWork` — and therefore no database connection — held, for handlers doing blocking I/O. Supported by `EventProcessor` only; see [Blocking I/O in a handler](#blocking-io-in-a-handler-unitofworkmodenone).
 
 ### EventProcessor (Inbox-based)
@@ -521,7 +531,9 @@ Only supports exclusive processing.
 
 ```java
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.processor.EventProcessor;
+import dk.trustworks.essentials.components.foundation.messaging.MessageHandler;
 import dk.trustworks.essentials.components.foundation.messaging.RedeliveryPolicy;
+import dk.trustworks.essentials.components.foundation.messaging.UnitOfWorkMode;
 
 public class ShippingKafkaPublisher extends EventProcessor {
     @Override
@@ -532,9 +544,10 @@ public class ShippingKafkaPublisher extends EventProcessor {
         return List.of(AggregateType.of("ShippingOrders"));
     }
 
-    @MessageHandler
-    void handle(OrderShipped event) {
-        kafkaTemplate.send("shipping", event);
+    @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)       // no database connection held during the wait
+    void handle(OrderShipped event) throws Exception {
+        kafkaTemplate.send("shipping", event)
+                     .get(12, TimeUnit.SECONDS);            // wait until the broker has accepted the record
     }
 
     @Override
@@ -548,6 +561,18 @@ public class ShippingKafkaPublisher extends EventProcessor {
     }
 }
 ```
+
+**Wait for the send result.** `KafkaTemplate.send` returns before the broker has the record, and the inbox deletes its
+message when the handler returns. Without the wait, a failed send goes unnoticed and the event is lost. With it, a
+failed send throws and the `RedeliveryPolicy` applies. Set the producer's timeouts to fit the wait:
+
+- `max.block.ms` (how long `send` itself can block) plus the wait stays below the queue's `message-handling-timeout`
+  (30 s by default), and `delivery.timeout.ms` stays below the wait. For the 12 s wait above, 10 s for each.
+- `request.timeout.ms`, for example 4 s. With its default of 30 s the producer refuses to start when
+  `delivery.timeout.ms` is set to 10 s: it must be at least `linger.ms` plus `request.timeout.ms`.
+
+The record can be sent more than once, so its consumers must tolerate duplicates. See
+[Blocking I/O in a handler](#blocking-io-in-a-handler-unitofworkmodenone).
 
 **Features**: Exclusive (`FencedLock`), ordered per-aggregate (`OrderedMessage` via `Inbox`), redelivery (`RedeliveryPolicy`), command handling (`@CmdHandler` via `DurableLocalCommandBus`).
 
@@ -644,9 +669,9 @@ public class AccountActivityProjection extends PartitionedViewEventProcessor {
 - **`forwardsEventPayloads()`** (default `false`): `true` queues each event itself instead of a reference, saving the
   event-store load per event on the handling side, for larger queue rows (measured: ~8 % less CPU, ~11 % more WAL).
 - **Switching from `ViewEventProcessor`** keeps resume point, lock and queue names - stop the view on every instance first.
-  **Drain the queue first**: the key changes from the plain aggregate id to `<aggregateType>|<aggregateId>`, so a
-  redelivery or dead letter the old processor left in `<processorName>:queue` is not ordered with newer events of the
-  same aggregate (it lands on top of them) and `awaitProcessed` does not see it. Wait for
+  **Coming from 0.61.1 or earlier, drain the queue first**: a `ViewEventProcessor` queued under the plain aggregate id
+  then, this class queues under `<aggregateType>|<aggregateId>`, so a redelivery or dead letter the old
+  processor left in `<processorName>:queue` is not ordered with newer events of the same aggregate (it lands on top of them) and `awaitProcessed` does not see it. Wait for
   `getTotalMessagesQueuedFor` to reach 0 and resolve every dead letter before switching; nothing checks this at start.
 
 #### Resetting a partitioned processor
@@ -894,7 +919,7 @@ What a throw does:
    size your own `Inbox` policy the same way, use `FailoverRedeliveryPolicy.outlasting(lockTimeOut, queueWindow)`.
    `start()` logs which budget is in use.
 3. The subscription's resume point **keeps advancing**: the event is in the queue, so the processor goes on with the
-   next events. Only that aggregate is held: messages are ordered by aggregate id (`OrderedMessage` key), and later
+   next events. Only that aggregate is held: messages are ordered per aggregate type and id (the queue key), and later
    events of the same aggregate wait behind its dead letter (a `ViewEventProcessor` queues them behind it), while every
    other aggregate keeps flowing.
 
@@ -1495,16 +1520,33 @@ var eventStore = PostgresqlEventStore.<SeparateTablePerAggregateEventStreamConfi
                                      .setEventStoreEventBus(eventBus)
                                      .build();
 
-// Sync subscribers (BEFORE commit)
-eventBus.addSyncSubscriber(events ->
-    events.forEach(e -> updateProjection(e)));
-
-// Async subscribers (AFTER commit)
-eventBus.addAsyncSubscriber(events ->
-    events.forEach(e -> sendNotification(e)));
+// Sync and async subscribers receive a PersistedEvents for EVERY commit stage - filter on commitStage
+eventBus.addSyncSubscriber(event -> {        // on the committing thread, inside the transaction at BeforeCommit
+    if (event instanceof PersistedEvents persisted && persisted.commitStage == CommitStage.BeforeCommit) {
+        persisted.events.forEach(e -> updateProjection(e));
+    }
+});
+eventBus.addAsyncSubscriber(event -> {
+    if (event instanceof PersistedEvents persisted && persisted.commitStage == CommitStage.AfterCommit) {
+        persisted.events.forEach(e -> sendNotification(e));
+    }
+});
 ```
 
 **CommitStage**: `Flush` (with interceptor), `BeforeCommit`, `AfterCommit`, `AfterRollback`.
+
+**Order**: sync subscribers run one at a time, lowest `@EventHandlerOrder` first
+([LLM-reactive.md](./LLM-reactive.md#ordering-synchronous-event-handlers)). An exception at `BeforeCommit` stops the
+subscribers after it and rolls the transaction back.
+
+**Events appended by a `BeforeCommit` subscriber** (also an `InTransactionEventProcessor` handler) are saved in the same
+transaction and published at `BeforeCommit` themselves, in a new round to all subscribers. That holds for a direct
+`appendToStream` as well as for repositories and deciders that append at commit. So:
+
+- `BeforeCommit` can be published several times per commit, each time with only the events not published there before, and
+  the list can be empty. `AfterCommit` is published once, with all of them.
+- ⚠️ Never append unconditionally: check the event types first. A subscriber that directly appends in reaction to its own events fails
+  the commit with a `UnitOfWorkException` after 1000 rounds; one that does so through a repository never finishes.
 
 ## Event Causation
 

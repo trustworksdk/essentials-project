@@ -1422,11 +1422,20 @@ Outbox kafkaOutbox = outboxes.getOrCreateOutbox(
         .setMessageConsumptionMode(MessageConsumptionMode.SingleGlobalConsumer)
         .setNumberOfParallelMessageConsumers(1)
         .build(),
-    message -> {
+    // dk.trustworks.essentials.shared.functional.CheckedConsumer: rethrows the checked exceptions of get(...) unchecked
+    CheckedConsumer.safe("Kafka did not confirm the record", message -> {
         var event = message.getPayload();
-        kafkaTemplate.send("order-events", event);
-    });
+        kafkaTemplate.send("order-events", event)
+                     .get(12, TimeUnit.SECONDS); // wait until the broker has accepted the record
+    }));
 ```
+
+The consumer waits because `KafkaTemplate.send` returns before the broker has the record, and the `Outbox` deletes its message when the consumer returns. Without the wait, a failed send goes unnoticed and the message is lost. With it, a failed send throws and the `RedeliveryPolicy` applies. Set the producer's timeouts to fit the wait:
+
+- `max.block.ms` (how long `send` itself can block) plus the wait must stay below the queue's `message-handling-timeout` (30 seconds by default), and `delivery.timeout.ms` below the wait. For the 12-second wait above, use 10 seconds for each.
+- `request.timeout.ms` must be lowered too, for example to 4 seconds. With its default of 30 seconds the producer refuses to start when `delivery.timeout.ms` is set to 10 seconds, because that must be at least `linger.ms` plus `request.timeout.ms`.
+
+An `Outbox` runs its consumer inside a `UnitOfWork` and does not support `UnitOfWorkMode.NONE`, so on PostgreSQL each parallel consumer holds a database connection while it waits: size the connection pool for that. The record can be sent more than once, so its consumers must tolerate duplicates.
 
 ### Sending Messages Atomically
 

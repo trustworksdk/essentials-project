@@ -87,8 +87,9 @@ import static dk.trustworks.essentials.shared.interceptor.InterceptorChain.newIn
  * {@code getQueuedMessages} pages this queue's rows ordered by {@code (lane, shard, sequence)}. There
  * is no global arrival order to report — each shard carries its own sequence — so what it guarantees
  * is the property paging needs: a row is never returned on two pages and never skipped between them.
- * {@code PostgresqlDurableQueues} answers the same call in id order, which is equally not arrival
- * order, so neither engine's listing should be shown to an operator as "oldest first".
+ * {@code PostgresqlDurableQueues} answers the same call ordered by added timestamp; this engine's listing of
+ * queued messages should not be shown to an operator as "oldest first". {@code getDeadLetterMessages} returns
+ * dead letters in the order they were dead-lettered, and ignores the {@code QueueingSortOrder}.
  * <p>
  * This used to throw, on the grounds that serving it meant scans and a merge in an order nobody asked
  * for. The scans are real and the order caveat is real; refusing was still the wrong answer, because

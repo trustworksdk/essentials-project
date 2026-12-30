@@ -4,12 +4,14 @@ kind: external_system
 bc: orders
 owner: orders-team
 status: live
-summary: "Sends orders and cancel requests to the exchange and records what it reports back. The exchange-simulator under the simulators profile, a stub otherwise."
+summary: "Sends orders and cancel requests to the exchange and records what it reports back. The exchange-simulator under the simulators profile, a stub otherwise. With trading-demo.orders.execution=workflow (profiles event-log,workflows) the OrderExecution durable workflow sends them, and also books fills and releases holds in place of apply_order_to_account."
 generator: essentials
 language: java
 
-reactsTo: [OrderPlaced, OrderCancelRequested, OrderExpiryRequested]
-sends: [RecordExchangeAnswer, RecordFill, RecordCancellation, RecordExpiry, ExpireOrder]
+# OrderFilled and OrderClosed only with trading-demo.orders.execution=workflow (OrderExecutionFeed, as signals)
+reactsTo: [OrderPlaced, OrderCancelRequested, OrderExpiryRequested, OrderFilled, OrderClosed]
+# BookTrade, ReleaseHold and ReleaseShares only with trading-demo.orders.execution=workflow (OrderExecution's activities)
+sends: [RecordExchangeAnswer, RecordFill, RecordCancellation, RecordExpiry, ExpireOrder, BookTrade, ReleaseHold, ReleaseShares]
 reads:
   - { name: OpenDayOrders, via: OrdersQuery }
 endpoints:
@@ -20,7 +22,7 @@ endpoints:
 invariants:
   - id: INV-EX-1
     text: "The exchange is called with no UnitOfWork active, so no database connection is held for the duration of the call"
-    enforcedBy: ExchangeOrderRouter
+    enforcedBy: ExchangeOrderRouter, OrderExecutionActivities
   - id: INV-EX-2
     text: "Every exchange report reaches the order through the Orders:ExchangeReports inbox, which redelivers a report that collided with another write"
     enforcedBy: ExchangeReports
@@ -28,15 +30,22 @@ invariants:
     text: "A resubmitted order is answered as it was the first time (idempotent per orderId)"
     enforcedBy: StubExchangeGateway, SimulatorExchangeGateway
   - id: INV-EX-4
-    text: "An unreachable exchange is retried within the retry budget, then the order is rejected EXCHANGE_UNAVAILABLE and its hold released"
-    enforcedBy: ExchangeOrderRouter
+    text: "An unreachable exchange is retried within the retry budget, then the order is rejected EXCHANGE_UNAVAILABLE and its hold released; under the workflow a MARKET order gets a budget of seconds, as the router's, because a market order sent late fills at a price the customer never saw, and only a LIMIT order a budget of minutes"
+    enforcedBy: ExchangeOrderRouter, OrderExecution
   - id: INV-EX-5
     text: "Each exchange event reaches the order once, whether by webhook or by the event-log catch-up: deduplicated per eventId in the same unit of work that queues it"
     enforcedBy: ExternalEventIntake
+  - id: INV-EX-6
+    text: "Exactly one of the two order flows runs: the router and ledger processors, or the OrderExecution workflow (trading-demo.orders.execution=workflow)"
+    enforcedBy: OrderExecutionWorkflow
+  - id: INV-EX-7
+    text: "Under the workflow, an order's release never overtakes its bookings: released only once it has closed and no booking is open"
+    enforcedBy: OrderExecution
 forbidden:
   - cross-slice-internal:orders
 tests:
-  unit: { present: false }
+  unit: { present: true, path: "src/test/java/dk/trustworks/essentials/examples/trading/orders/external_systems/exchange/OrderExecutionTest.java" }
+  # OrderExecutionIT covers the workflow flow (profiles event-log,workflows)
   integration: { present: true, path: "src/test/java/dk/trustworks/essentials/examples/trading/orders/OrdersIT.java" }
   # Against the real exchange-simulator image; skips when the image is not built locally
   contract: { present: true, path: "src/test/java/dk/trustworks/essentials/examples/trading/orders/external_systems/exchange/SimulatorExchangeGatewayIT.java" }

@@ -46,6 +46,10 @@ public class SpringTransactionAwareUnitOfWork<TRX_MGR extends PlatformTransactio
      * tell that a pass registered new resources and make another
      */
     long lifecycleCallbackResourceRegistrations;
+    /**
+     * The resources registered since each open savepoint - see {@link #savepointTaken(String)}
+     */
+    private final SavepointJournal<LifecycleCallbackResources.Registration> resourcesRegisteredSinceSavepoint = new SavepointJournal<>();
 
 
     public SpringTransactionAwareUnitOfWork(SpringTransactionAwareUnitOfWorkFactory<TRX_MGR, UOW> unitOfWorkFactory) {
@@ -107,7 +111,43 @@ public class SpringTransactionAwareUnitOfWork<TRX_MGR extends PlatformTransactio
             log.error("Failed to cleanup", e);
         } finally {
             unitOfWorkLifecycleCallbackResources.clear();
+            resourcesRegisteredSinceSavepoint.clear();
         }
+    }
+
+    /**
+     * For a specialization that supports savepoints: a savepoint was taken in the transaction
+     *
+     * @param name the name of the savepoint
+     */
+    protected void savepointTaken(String name) {
+        resourcesRegisteredSinceSavepoint.savepoint(name);
+    }
+
+    /**
+     * For a specialization that supports savepoints: the transaction was rolled back to a savepoint. The resources
+     * registered since it was taken are no longer part of this {@link UnitOfWork}, and a {@link #markAsRollbackOnly(Throwable)}
+     * since it was taken no longer applies. A rollback-only flag set on the Spring transaction itself, as a failing inner
+     * {@code @Transactional} method sets, is not taken back
+     *
+     * @param name the name of the savepoint
+     */
+    protected void rolledBackToSavepoint(String name) {
+        LifecycleCallbackResources.unregister(unitOfWorkLifecycleCallbackResources, resourcesRegisteredSinceSavepoint.rollbackTo(name));
+        if (status == UnitOfWorkStatus.MarkedForRollbackOnly && resourcesRegisteredSinceSavepoint.takeBackRollbackOnlyMark()) {
+            log.debug("UnitOfWork is no longer marked for Rollback Only: it was marked after savepoint '{}', which it was rolled back to: {}", name, info());
+            status = UnitOfWorkStatus.Started;
+            causeOfRollback = null;
+        }
+    }
+
+    /**
+     * For a specialization that supports savepoints: a savepoint was released
+     *
+     * @param name the name of the savepoint
+     */
+    protected void savepointReleased(String name) {
+        resourcesRegisteredSinceSavepoint.release(name);
     }
 
     @Override
@@ -190,6 +230,7 @@ public class SpringTransactionAwareUnitOfWork<TRX_MGR extends PlatformTransactio
             }
 
             status = UnitOfWorkStatus.MarkedForRollbackOnly;
+            resourcesRegisteredSinceSavepoint.markedRollbackOnly();
             causeOfRollback = cause;
         } else {
             log.debug("Ignoring call to mark the fully Spring Managed Transaction, associated with this UnitOfWork, as rollbackOnly. Current UnitOfWork status {}: {}", status, info());
@@ -203,6 +244,7 @@ public class SpringTransactionAwareUnitOfWork<TRX_MGR extends PlatformTransactio
         List<Object> resources = unitOfWorkLifecycleCallbackResources.computeIfAbsent((UnitOfWorkLifecycleCallback<Object>) associatedUnitOfWorkCallback, callback -> new LinkedList<>());
         resources.add(resource);
         lifecycleCallbackResourceRegistrations++;
+        resourcesRegisteredSinceSavepoint.record(new LifecycleCallbackResources.Registration((UnitOfWorkLifecycleCallback<Object>) associatedUnitOfWorkCallback, resource));
         return resource;
     }
 

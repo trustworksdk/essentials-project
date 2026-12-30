@@ -22,7 +22,7 @@ import java.util.*;
  * What pre-flight found. Read-only: nothing is written before a report with no refusal.
  *
  * @param tables       one report per {@link SourceTable}, in plan order
- * @param planRefusals refusals that concern the plan as a whole (the event-type id space)
+ * @param planRefusals refusals that concern the plan as a whole (the event-type id space, sessions whose transactions an epoch cannot see)
  */
 public record PreflightReport(List<TableReport> tables, List<Refusal> planRefusals) {
     public PreflightReport {
@@ -89,7 +89,7 @@ public record PreflightReport(List<TableReport> tables, List<Refusal> planRefusa
      * @param kind               what was refused
      * @param detail             a sentence for the operator
      * @param count              the offending rows, or 0 for a refusal that is not about rows
-     * @param sampleGlobalOrders up to 10 offending rows' {@code global_order}s
+     * @param sampleGlobalOrders the lowest {@code global_order}s of the offending rows, at most 10
      */
     public record Refusal(RefusalKind kind, String detail, long count, List<Long> sampleGlobalOrders) {
         public Refusal {
@@ -129,6 +129,11 @@ public record PreflightReport(List<TableReport> tables, List<Refusal> planRefusa
         /** The aggregate type was already cut over */
         ALREADY_CUT_OVER,
         /** An earlier run of this migration copied the type from another old table */
-        OTHER_SOURCE_TABLE
+        OTHER_SOURCE_TABLE,
+        /**
+         * Sessions are connected whose transactions an epoch could not wait for: PostgreSQL hides another role's from the
+         * migration's role, or {@code track_activities} is off for the session. One refusal per cause
+         */
+        SESSIONS_HIDDEN
     }
 }

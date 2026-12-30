@@ -54,7 +54,8 @@ public class NonExclusiveBatchedAsynchronousSubscription extends AbstractEventSt
      * @param context        the arguments shared by every subscription — see {@link EventStoreSubscriptionContext#builder()}
      * @param durableContext the resume-point arguments shared by the asynchronous subscriptions
      * @param maxBatchSize   the maximum number of events delivered in one batch. Must be greater than 0
-     * @param maxLatency     how long to wait for a batch to fill before delivering a partial one
+     * @param maxLatency     how long to wait for a batch to fill, counted from its first event, before delivering a partial one.
+     *                       While another batch is being handled a partial batch waits until that one ends
      * @param eventHandler   the handler invoked for each batch of persisted events
      */
     public NonExclusiveBatchedAsynchronousSubscription(EventStoreSubscriptionContext context,
@@ -158,7 +159,7 @@ public class NonExclusiveBatchedAsynchronousSubscription extends AbstractEventSt
                 aggregateType,
                 n);
         eventStoreSubscriptionObserver.requestingEvents(n, this);
-        subscription.request(n);
+        subscription.requestEvents(n);
     }
 
     /**

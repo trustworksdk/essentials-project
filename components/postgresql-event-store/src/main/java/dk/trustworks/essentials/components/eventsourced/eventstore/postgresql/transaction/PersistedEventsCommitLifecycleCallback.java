@@ -29,11 +29,19 @@ import java.util.List;
  */
 public interface PersistedEventsCommitLifecycleCallback {
     /**
+     * The most rounds of {@link #beforeCommit(EventStoreUnitOfWork, List)} in a row in which the callbacks keep persisting
+     * new events. Reaching it fails the commit: the callbacks most likely react to their own events and would never finish
+     */
+    int MAX_BEFORE_COMMIT_ROUNDS = 1000;
+
+    /**
      * Before the {@link EventStoreUnitOfWork} is committed.<br/>
-     * This method is called AFTER {@link UnitOfWorkLifecycleCallback#beforeCommit(UnitOfWork, java.util.List)}!
+     * This method is called AFTER {@link UnitOfWorkLifecycleCallback#beforeCommit(UnitOfWork, java.util.List)}!<br/>
+     * It can be called several times for one commit, each time with the events persisted since the previous call: events that a
+     * callback persists while it runs are passed to every callback in a new round. The list can be empty.
      *
      * @param unitOfWork      the unit of work
-     * @param persistedEvents ALL the {@link PersistedEvent}'s that were associated with the {@link UnitOfWork}
+     * @param persistedEvents the {@link PersistedEvent}'s persisted in the {@link UnitOfWork} that haven't been passed to this method before
      */
     void beforeCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents);
 

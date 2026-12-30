@@ -123,12 +123,56 @@ class EventStoreManagedUnitOfWorkTest {
         assertThatThrownBy(unitOfWork::afterCommitting).isInstanceOf(OutOfMemoryError.class);
     }
 
+    /**
+     * A callback (the event bus' synchronous subscribers) that appends directly to the event store registers no resource,
+     * so nothing else would report the events it appended before the commit
+     */
+    @Test
+    void events_appended_by_a_before_commit_callback_get_their_own_before_commit_round() {
+        var first      = mock(PersistedEvent.class);
+        var second     = mock(PersistedEvent.class);
+        var callback   = new RecordingCallback() {
+            @Override
+            public void beforeCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+                super.beforeCommit(unitOfWork, persistedEvents);
+                if (persistedEvents.contains(first)) {
+                    unitOfWork.registerEventsPersisted(List.of(second));
+                }
+            }
+        };
+        var later      = new RecordingCallback();
+        var unitOfWork = new EventStoreManagedUnitOfWork(unitOfWorkFactory, List.of(callback, later));
+        unitOfWork.registerEventsPersisted(List.of(first));
+
+        unitOfWork.beforeCommitting();
+        unitOfWork.afterCommitting();
+
+        assertThat(callback.beforeCommit).containsExactly(List.of(first), List.of(second));
+        assertThat(later.beforeCommit).containsExactly(List.of(first), List.of(second));
+        assertThat(callback.committed).containsExactly(List.of(first, second));
+    }
+
+    @Test
+    void a_callback_that_appends_in_every_round_fails_the_commit_instead_of_looping_forever() {
+        var callback   = new RecordingCallback() {
+            @Override
+            public void beforeCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+                unitOfWork.registerEventsPersisted(List.of(mock(PersistedEvent.class)));
+            }
+        };
+        var unitOfWork = new EventStoreManagedUnitOfWork(unitOfWorkFactory, List.of(callback));
+
+        assertThatThrownBy(unitOfWork::beforeCommitting).hasStackTraceContaining("rounds of beforeCommit");
+    }
+
     private static class RecordingCallback implements PersistedEventsCommitLifecycleCallback {
+        final List<List<PersistedEvent>> beforeCommit = new ArrayList<>();
         final List<List<PersistedEvent>> committed  = new ArrayList<>();
         final List<List<PersistedEvent>> rolledBack = new ArrayList<>();
 
         @Override
         public void beforeCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+            beforeCommit.add(List.copyOf(persistedEvents));
         }
 
         @Override

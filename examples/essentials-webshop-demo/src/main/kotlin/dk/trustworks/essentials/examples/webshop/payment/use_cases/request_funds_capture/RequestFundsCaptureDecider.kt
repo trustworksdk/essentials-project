@@ -43,11 +43,10 @@ class RequestFundsCaptureDecider : Decider<RequestFundsCapture, CreditCardHoldEv
         if (events.none { it is CreditCardHoldPlaced }) {
             throw NoHoldToCaptureException(cmd.id)
         }
-        if (events.any { it is FundsCaptured }) {
-            return null   // settled already - a redelivered packaging event, not a second charge
-        }
-        if (events.any { it is FundsCaptureRequested }) {
-            return null   // asked already; the answer is outstanding, and the reconciler owns it from here
+        // FundsCaptured: settled already - a redelivered packaging event, not a second charge.
+        // FundsCaptureRequested: asked already; the answer is outstanding, and the reconciler owns it from here.
+        if (events.any { it is FundsCaptured || it is FundsCaptureRequested }) {
+            return null
         }
         return FundsCaptureRequested(cmd.id, cmd.amount, cmd.idempotencyKey)
     }

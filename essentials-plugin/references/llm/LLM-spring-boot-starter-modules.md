@@ -853,7 +853,8 @@ public PostgresqlDurableQueues postgresqlDurableQueues(...) {
 
 Every third-party library above is `provided` upstream, by design - declare each in compile scope. A missing one fails startup; since 0.60.1 the starters' `MissingDependencyFailureAnalyzer` (foundation, registered in their `META-INF/spring.factories`) turns the `NoClassDefFoundError`/`ClassNotFoundException` into a report naming the Maven coordinates to add. Objenesis used to fail only at the first read of a persisted object; since 0.60.1 the persistence mapper refuses to be created without it (`IllegalStateException` naming `org.objenesis:objenesis`). Spring Boot does not manage the objenesis version.
 
-### Event Log Starter (preview)
+### Event Log Starter (preview) dependencies
+
 ```xml
 <dependency>
     <groupId>dk.trustworks.essentials.components</groupId>
@@ -899,6 +900,7 @@ Every third-party library above is `provided` upstream, by design - declare each
 - [reactive](./LLM-reactive.md) - LocalEventBus, CommandBus
 
 **README Links:**
+
 - [PostgreSQL Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql/README.md)
 - [MongoDB Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-mongodb/README.md)
 - [Event Store Starter](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/spring-boot-starter-postgresql-event-store/README.md)

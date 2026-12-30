@@ -48,8 +48,12 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  *   <li>Processes events in batches for improved throughput</li>
  *   <li>Uses the same retry mechanism as PersistedEventSubscriber</li>
  *   <li>Tracks batch progress and updates resume points only after entire batch completes</li>
- *   <li>Only requests more events after batch processing completes</li>
- *   <li>Supports max latency for processing partial batches</li>
+ *   <li>Only requests more events after batch processing completes, and then only up to
+ *       <code>max(eventStorePollingBatchSize, 2 * maxBatchSize)</code> events requested and not yet handled.
+ *       With an {@link EventStoreSubscription} implementation of your own, this limits each request only</li>
+ *   <li>Supports max latency for processing partial batches, counted from the first event collected for the batch. While
+ *       another batch is being handled a partial batch keeps collecting events; if max latency has passed when that one
+ *       ends, it is handled then</li>
  * </ul>
  * Batches are handled on a single thread owned by this subscriber (not a JVM-wide scheduler), so a batch whose
  * {@link SubscriptionErrorPolicy.Mode#RETRY_N_THEN_SKIP} retries are backing off holds up only this subscription.
@@ -127,12 +131,31 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      */
     private final Scheduler                             batchHandlerScheduler;
     private final AtomicReference<ScheduledFuture<?>>   scheduledProcessing;
-    private final AtomicLong                            lastEventTimestamp;
+    /**
+     * {@link #firstEventCollectedAt} when no event has been collected since the last batch was taken
+     */
+    private static final long                           NO_EVENT_COLLECTED    = 0;
+    /**
+     * {@link System#nanoTime()} when the first event of the batch being collected arrived, or {@link #NO_EVENT_COLLECTED}.
+     * Set after the event was added to {@link #eventQueue} and cleared before a batch is taken from it, so an event left
+     * in the queue always has a time. That time can be an earlier event's, which only makes a batch partial sooner
+     */
+    private final AtomicLong                            firstEventCollectedAt = new AtomicLong(NO_EVENT_COLLECTED);
+    private final long                                  maxLatencyNanos;
     /**
      * Batches collected but not yet started: a batch is started only once the handling of the batch before it has ended,
      * I/O retries included (see {@link #startNextBatchIfIdle()})
      */
     private final ConcurrentLinkedQueue<PendingBatch>   pendingBatches     = new ConcurrentLinkedQueue<>();
+    /**
+     * Events requested and not yet done with: still to arrive, collected for a batch, in a pending batch or being handled
+     */
+    private final AtomicLong                            outstandingEvents  = new AtomicLong();
+    /**
+     * What a request after a batch brings {@link #outstandingEvents} up to at most. It bounds how many events are held in
+     * memory while a batch waits for its I/O retry, and leaves room to collect a full batch while another is handled
+     */
+    private final long                                  maxOutstandingEvents;
     /**
      * True from the start of a batch's handling until it has ended - handled, given up on, or abandoned by a stop
      */
@@ -168,7 +191,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      * @param eventStorePollingBatchSize The batch size used when polling events from the {@link EventStore}
      * @param eventStore                 The {@link EventStore} to use
      * @param maxBatchSize               The maximum number of events to include in a batch before processing
-     * @param maxLatency                 The maximum time to wait before processing a partial batch
+     * @param maxLatency                 The maximum time to wait before processing a partial batch, counted from its first event
      */
     BatchedPersistedEventSubscriber(BatchedPersistedEventHandler eventHandler,
                              EventStoreSubscription eventStoreSubscription,
@@ -200,7 +223,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      * @param eventStorePollingBatchSize            The batch size used when polling events from the {@link EventStore}
      * @param eventStore                            The {@link EventStore} to use
      * @param maxBatchSize                          The maximum number of events to include in a batch before processing
-     * @param maxLatency                            The maximum time to wait before processing a partial batch
+     * @param maxLatency                            The maximum time to wait before processing a partial batch, counted from its first event
      */
     BatchedPersistedEventSubscriber(BatchedPersistedEventHandler eventHandler,
                                            EventStoreSubscription eventStoreSubscription,
@@ -277,6 +300,8 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         this.eventStore = requireNonNull(eventStore, "No eventStore provided");
         this.maxBatchSize = maxBatchSize;
         this.maxLatency = requireNonNull(maxLatency, "No maxLatency provided");
+        this.maxLatencyNanos = TimeUnit.NANOSECONDS.convert(maxLatency);
+        this.maxOutstandingEvents = Math.max(eventStorePollingBatchSize, 2L * maxBatchSize);
 
         requireTrue(eventStorePollingBatchSize > 0, "eventStorePollingBatchSize must be > 0");
         requireTrue(maxBatchSize > 0, "maxBatchSize must be > 0");
@@ -290,7 +315,6 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         this.eventQueue = new ConcurrentLinkedQueue<>();
         this.queueSize = new AtomicInteger(0);
         this.processingLock = new ReentrantLock();
-        this.lastEventTimestamp = new AtomicLong(System.currentTimeMillis());
 
         // Create a daemon scheduler for the latency-based batch processing
         var executor = new ScheduledThreadPoolExecutor(1, r -> {
@@ -305,7 +329,7 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         this.scheduledProcessing = new AtomicReference<>();
 
         // Schedule the first check for partial batches
-        schedulePartialBatchProcessing();
+        schedulePartialBatchProcessing(maxLatencyNanos);
     }
 
     @Override
@@ -318,6 +342,49 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                   maxLatency
                  );
         eventStoreSubscription.request(eventStorePollingBatchSize);
+    }
+
+    /**
+     * {@link #request(long)} that also counts the events as outstanding. The batched subscriptions in this package request
+     * through it, so every request that reaches the event store is counted whoever made it: this subscriber, the
+     * <code>onErrorHandler</code> or a caller of {@link EventStoreSubscription#request(long)}
+     *
+     * @param numberOfEvents the number of events to request
+     */
+    void requestEvents(long numberOfEvents) {
+        // request(long) refuses 0 and negative numbers, so those are not outstanding
+        if (numberOfEvents > 0) {
+            // Capped at Long.MAX_VALUE, which a caller may request to mean "unbounded"
+            outstandingEvents.accumulateAndGet(numberOfEvents, Operators::addCap);
+        }
+        request(numberOfEvents);
+    }
+
+    /**
+     * This subscriber is done with a batch: its events are no longer outstanding. Never below 0 - an
+     * {@link EventStoreSubscription} that does not request through {@link #requestEvents(long)} leaves the events uncounted
+     */
+    private void noLongerOutstanding(List<PersistedEvent> batch) {
+        outstandingEvents.updateAndGet(outstanding -> Math.max(0, outstanding - batch.size()));
+    }
+
+    /**
+     * Request more events after a batch: <code>wanted</code> (at least 1), but no more than what brings the outstanding events
+     * up to {@link #maxOutstandingEvents}. Requests nothing only when that many are outstanding already, so the
+     * subscription never runs out of demand
+     */
+    private void requestUpToMaxOutstanding(int wanted, PersistedEvent lastEvent) {
+        var requestSize = Math.min(Math.max(1, wanted), maxOutstandingEvents - outstandingEvents.get());
+        if (log.isTraceEnabled()) {
+            log.trace("[{}-{}] (#{}) Requesting {} events from the EventStore",
+                      eventStoreSubscription.subscriberId(),
+                      eventStoreSubscription.aggregateType(),
+                      lastEvent.globalEventOrder(),
+                      Math.max(0, requestSize));
+        }
+        if (requestSize > 0) {
+            eventStoreSubscription.request(requestSize);
+        }
     }
 
     @Override
@@ -339,7 +406,10 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         // Add the event to our queue
         eventQueue.add(event);
         int currentSize = queueSize.incrementAndGet();
-        lastEventTimestamp.set(System.currentTimeMillis());
+        if (firstEventCollectedAt.get() == NO_EVENT_COLLECTED) {
+            // | 1: never NO_EVENT_COLLECTED
+            firstEventCollectedAt.set(System.nanoTime() | 1);
+        }
 
         log.trace("[{}-{}] Added event #{} to batch (batch size: {}/{})",
                   eventStoreSubscription.subscriberId(),
@@ -410,28 +480,22 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
     }
 
     /**
-     * Schedule a check for partial batch processing based on max latency
+     * Schedule a check for partial batch processing based on max latency. The check schedules the next one: when the batch
+     * being collected is due, or after max latency when none is
      */
-    private void schedulePartialBatchProcessing() {
+    private void schedulePartialBatchProcessing(long delayNanos) {
         // Cancel any existing scheduled task
         cancelScheduledProcessing();
 
         // Schedule a new check
         var future = scheduler.schedule(() -> {
+            var nextCheckNanos = maxLatencyNanos;
             try {
-                var currentTime   = System.currentTimeMillis();
-                var lastEventTime = lastEventTimestamp.get();
-                var currentSize   = queueSize.get();
-
-                // Process if we have events and have exceeded max latency
-                if (currentSize > 0 && currentTime - lastEventTime >= maxLatency.toMillis()) {
-                    log.debug("[{}-{}] Processing partial batch of {} events due to max latency ({} ms)",
-                              eventStoreSubscription.subscriberId(),
-                              eventStoreSubscription.aggregateType(),
-                              currentSize,
-                              maxLatency.toMillis());
-
-                    processBatchIfNotAlreadyProcessing();
+                var remainingNanos = nanosUntilPartialBatchIsDue();
+                if (remainingNanos > 0) {
+                    nextCheckNanos = remainingNanos;
+                } else {
+                    processPartialBatchIfDue();
                 }
             } catch (Throwable t) {
                 log.error("[{}-{}] Error in scheduled partial batch processing",
@@ -441,12 +505,38 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
             } finally {
                 // Reschedule for next check if not disposed
                 if (!isDisposed()) {
-                    schedulePartialBatchProcessing();
+                    schedulePartialBatchProcessing(nextCheckNanos);
                 }
             }
-        }, maxLatency.toMillis(), TimeUnit.MILLISECONDS);
+        }, delayNanos, TimeUnit.NANOSECONDS);
 
         scheduledProcessing.set(future);
+    }
+
+    /**
+     * @return how long until the batch being collected has waited max latency - 0 or less once it has, and max latency
+     * when no event has been collected
+     */
+    private long nanosUntilPartialBatchIsDue() {
+        var collectedAt = firstEventCollectedAt.get();
+        return collectedAt == NO_EVENT_COLLECTED ? maxLatencyNanos : maxLatencyNanos - (System.nanoTime() - collectedAt);
+    }
+
+    /**
+     * Process the batch being collected if it has waited max latency and no batch is being handled. While one is, a partial
+     * batch could only wait behind it, so it keeps collecting events instead - otherwise a handler slower than max latency
+     * would be handed ever more small batches. {@link #startNextBatchIfIdle()} calls this again once no batch is left
+     */
+    private void processPartialBatchIfDue() {
+        if (nanosUntilPartialBatchIsDue() > 0 || batchInFlight.get() || resumePointHeld || isStopped()) {
+            return;
+        }
+        log.debug("[{}-{}] Processing partial batch of {} events due to max latency ({})",
+                  eventStoreSubscription.subscriberId(),
+                  eventStoreSubscription.aggregateType(),
+                  queueSize,
+                  maxLatency);
+        processBatchIfNotAlreadyProcessing();
     }
 
     /**
@@ -486,20 +576,17 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
      * Process the current batch of events
      */
     private void processBatch() {
+        // Before the events are taken: one added from here on sets it again, see firstEventCollectedAt
+        firstEventCollectedAt.set(NO_EVENT_COLLECTED);
+
         // Return early if queue is empty
         if (eventQueue.isEmpty()) {
             return;
         }
 
-        // Create a list from the current queue and reset queue
-        var            currentBatch = new ArrayList<PersistedEvent>(queueSize.get());
-        PersistedEvent event;
-        while ((event = eventQueue.poll()) != null) {
-            currentBatch.add(event);
-        }
-
-        // Reset the queue size counter
-        queueSize.set(0);
+        var currentBatch = takeCollectedEvents();
+        // Not set(0): an event added since they were taken is still in the queue, and may already be counted
+        queueSize.addAndGet(-currentBatch.size());
 
         // Safety check
         if (currentBatch.isEmpty()) {
@@ -526,6 +613,21 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
         // Started only once the batch before it has ended, I/O retries included - see startNextBatchIfIdle
         pendingBatches.add(new PendingBatch(immutableBatch, () -> handle(immutableBatch, firstEvent, lastEvent, policyRetriesPerformed, attemptsStarted)));
         startNextBatchIfIdle();
+    }
+
+    /**
+     * Take every event out of {@link #eventQueue}. The caller subtracts them from {@link #queueSize}
+     *
+     * @return the events taken, in the order they were collected
+     */
+    // Package-private for BatchedPersistedEventSubscriberDemandTest, which adds an event right after this
+    List<PersistedEvent> takeCollectedEvents() {
+        // The count is below 0 for a moment when an event is taken before hookOnNext has counted it
+        var events = new ArrayList<PersistedEvent>(Math.max(0, queueSize.get()));
+        for (var event = eventQueue.poll(); event != null; event = eventQueue.poll()) {
+            events.add(event);
+        }
+        return events;
     }
 
     private void handle(List<PersistedEvent> immutableBatch,
@@ -622,30 +724,18 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                         // since gap-filled batches can complete out of order and must not rewind it
                         resumePoint.advanceResumeFromAndIncluding(lastEvent.globalEventOrder().increment());
                     }
-
-                    // Reschedule latency check
-                    schedulePartialBatchProcessing();
                 } finally {
                     batchHandlingEnded();
                 }
             })
             .subscribe(requestSize -> {
-                           if (!resumePointHeld) {
-                               // Handled - not a batch ignored because the subscriber had stopped
-                               movedPast(lastEvent);
+                           if (resumePointHeld) {
+                               // The subscriber has stopped: it handles no further events, so it requests none
+                               return;
                            }
-                           // Handle the request for more events
-                           if (requestSize < 0) {
-                               requestSize = 1;
-                           }
-                           log.trace("[{}-{}] (#{}) Requesting {} events from the EventStore",
-                                     eventStoreSubscription.subscriberId(),
-                                     eventStoreSubscription.aggregateType(),
-                                     lastEvent.globalEventOrder(),
-                                     requestSize);
-                           if (requestSize > 0) {
-                               eventStoreSubscription.request(requestSize);
-                           }
+                           noLongerOutstanding(immutableBatch);
+                           movedPast(lastEvent);
+                           requestUpToMaxOutstanding(requestSize, lastEvent);
                        },
                        error -> {
                            // Handle errors for the entire batch
@@ -673,8 +763,9 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                            if (handedOff) {
                                // Taken over by the event handler - done with here
                                acknowledgeGivenUp(immutableBatch);
+                               noLongerOutstanding(immutableBatch);
                                movedPast(lastEvent);
-                               eventStoreSubscription.request(immutableBatch.size());
+                               requestUpToMaxOutstanding(immutableBatch.size(), lastEvent);
                                return;
                            }
                            eventStore.getEventStoreSubscriptionObserver().handleEventBatchFailed(immutableBatch,
@@ -688,8 +779,15 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                            } else {
                                // Skipped - done with
                                acknowledgeGivenUp(immutableBatch);
+                               noLongerOutstanding(immutableBatch);
                                movedPast(lastEvent);
+                               // Requests 1 event itself, unless it is a custom one that requests another number
                                onErrorHandler.accept(lastEvent, failure.getCause());
+                               // The rest of what the batch held: an event handler that returns the size of the batch it was
+                               // given never wins lost demand back. Nothing if the error handler stopped the subscriber
+                               if (immutableBatch.size() > 1 && !isStopped()) {
+                                   requestUpToMaxOutstanding(immutableBatch.size() - 1, lastEvent);
+                               }
                            }
                        });
     }
@@ -711,8 +809,10 @@ public class BatchedPersistedEventSubscriber extends BaseSubscriber<PersistedEve
                 return;
             }
             batchInFlight.set(false);
+            // Re-checked after releasing: a batch added meanwhile by a thread that found batchInFlight set is started by the loop
             if (pendingBatches.isEmpty()) {
-                // Re-checked after releasing: a batch added meanwhile by a thread that found batchInFlight set is started by the loop
+                // A partial batch that became due while a batch was being handled was left for now
+                processPartialBatchIfDue();
                 disposeHandlerSchedulerIfIdle();
                 return;
             }

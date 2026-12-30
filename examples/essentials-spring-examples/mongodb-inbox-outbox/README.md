@@ -114,7 +114,8 @@ its own event back onto Kafka. Neither DTO on the wire uses this application's t
               │                                   ▼
               │                        ┌──────────────────────┐
               │                        │ Outbox consumer      │
-              │                        │  kafkaTemplate.send  │
+              │                        │  kafkaTemplate.send, │
+              │                        │  waits for the broker│
               │                        └──────────┬───────────┘
               ▼                                   ▼
    GET /shipping/orders                Kafka topic "shipping-events"
@@ -158,8 +159,11 @@ Step by step:
    `OrderId`) becomes `ExternalOrderShipped(String orderId)`, appended to the `Outbox`.
 7. Because the `Outbox` is backed by `MongoDurableQueues`, that append is just another document in the same
    transaction. **Either the order is marked shipped and the Kafka message is queued, or neither happens** —
-   which is the whole point of the pattern. A separate consumer thread then forwards it with `KafkaTemplate`,
-   retrying on failure.
+   which is the whole point of the pattern. A separate consumer thread then forwards it with `KafkaTemplate`.
+   The outbox deletes its message when the consumer returns, so the consumer waits for the broker to accept the
+   record; a failed send stays in the outbox and is retried. With the broker down the retries last about two
+   minutes, and then the message is a dead letter in the queue `Outbox:ShippingOrder:KafkaShippingEvents`, kept
+   until someone resurrects it.
 
 > **The Kafka DTOs must keep their plain `String` ids.** `OrderEvent.id()` and
 > `ExternalOrderShippingEvent.orderId()` are deliberately not typed with `OrderId`. Typing them with the domain
@@ -198,6 +202,7 @@ docker compose up -d && mvn spring-boot:run -pl :mongodb-inbox-outbox
 | Test | What it covers |
 |---|---|
 | `shipping/entities/ShippingOrderTest` | the context's only invariant — `markOrderAsShipped()` returns `true` then `false`. No Spring, no container |
+| `shipping/external_systems/order_management/outgoing/ShippingEventKafkaPublisherTest` | the outbox consumer returns only once the broker has accepted the record. No Spring context, no container |
 | `shipping/ShippingFlowIT` | the whole flow: register → Kafka `OrderAccepted` → `Inbox` → ship → `Outbox` → Kafka. Also asserts that shipping twice publishes exactly **one** `ExternalOrderShipped` |
 | `shipping/views/order_status/OrderStatusIT` | the view slice, asserting strong consistency — no `Awaitility` anywhere |
 
@@ -286,7 +291,7 @@ essentials.reactive.queued-task-cap-factor=1.5
 
 # DurableQueues — backs the command bus, the Inbox and the Outbox
 essentials.durable-queues.shared-queue-collection-name=durable_queues
-essentials.durable-queues.message-handling-timeout=5s
+essentials.durable-queues.message-handling-timeout=30s
 essentials.durable-queues.polling-delay-interval-increment-factor=0.5
 essentials.durable-queues.max-polling-interval=2s
 essentials.durable-queues.verbose-tracing=false
@@ -307,10 +312,10 @@ spring.data.mongodb.auto-index-creation=true
 
 Notes on the values this example picks:
 
-- **`message-handling-timeout=5s`** is shorter than the starter default (`30s`). It only applies in
-  `singleoperationtransaction` mode, where it is how long an unacknowledged in-flight message waits before
-  being redelivered — a short value makes the retry behaviour visible in a demo, and is too aggressive for a
-  real workload whose handlers can legitimately take seconds.
+- **`message-handling-timeout=30s`** restates the starter default. It is how old the claim on an unacknowledged
+  message must be before the queue may take the message back and deliver it again, even when its handler is still
+  running. The Outbox consumer can wait up to 22 seconds for Kafka (`KafkaConfiguration.MAX_BLOCK` plus
+  `ShippingEventKafkaPublisher.SEND_RESULT_TIMEOUT`), so keep the timeout above that.
 - **The fenced-lock values restate the starter defaults** (`12s` timeout / `5s` confirmation) rather than
   changing them, so the file doubles as a worked example of the properties. Note that the PostgreSQL starter's
   defaults are different (`15s` / `4s`) — these are per-starter, not global. `lock-confirmation-interval` must
@@ -357,5 +362,5 @@ Two more classes carry example-specific wiring:
 
 | Class | Role |
 |---|---|
-| `config/KafkaConfiguration` | Kafka producer/consumer factories and the trusted-packages prefix, derived from `Application`'s package rather than from a type inside a slice |
+| `config/KafkaConfiguration` | Kafka producer/consumer factories, the producer timeouts the outbox consumer's wait depends on, and the trusted-packages prefix, derived from `Application`'s package rather than from a type inside a slice |
 | `config/ExampleDurableQueuesInterceptor` | a `DurableQueuesInterceptor` bean, collected automatically by the starter — here it only trace-logs queue operations, but the same hook is where you would add auditing or filtering |

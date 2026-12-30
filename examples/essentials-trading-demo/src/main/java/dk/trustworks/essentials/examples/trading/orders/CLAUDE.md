@@ -86,12 +86,64 @@ limit fills at its limit. Per-instance memory: a restart forgets resting orders.
 | `cancel_order` | command | customer (`POST /api/accounts/{accountId}/orders/{orderId}/cancellation`) |
 | `record_exchange_answer`, `record_fill`, `record_cancellation`, `record_expiry` | command | the exchange, through `external_systems/exchange` |
 | `expire_order` | command | the end of the business day with the stub exchange, through `external_systems/exchange` |
-| `external_systems/exchange` | external system | `OrderPlaced`, `OrderCancelRequested`, `OrderExpiryRequested`; the exchange's order events (`POST /webhooks/exchange/orders`, event log); operator (`POST /api/admin/orders/business-day-closed`, stub only) |
-| `apply_order_to_account` | automation | `OrderFilled` → `BookTrade`; `OrderClosed` → `ReleaseHold` / `ReleaseShares` |
+| `external_systems/exchange` | external system | `OrderPlaced`, `OrderCancelRequested`, `OrderExpiryRequested` (and `OrderFilled`, `OrderClosed` under the workflow); the exchange's order events (`POST /webhooks/exchange/orders`, event log); operator (`POST /api/admin/orders/business-day-closed`, stub only) |
+| `apply_order_to_account` | automation | `OrderFilled` → `BookTrade`; `OrderClosed` → `ReleaseHold` / `ReleaseShares`. Not built under the workflow |
 | `orders` | view | customer (own accounts) and operator |
 | `account_owners` | view | order entry's ownership check |
 | `unknown_exchange_orders` | view | operator (`GET /api/admin/orders/unknown-exchange-fills`) |
 | `late_fills` | view | operator (`GET /api/admin/orders/late-fills`) |
+
+## Order flow on a durable workflow (`trading-demo.orders.execution=workflow`)
+
+Set by the `workflows` profile (`application-workflows.yml`, with `event-log`). Every placed order then runs through one
+`OrderExecution` workflow (`external_systems/exchange`, workflow id = order id), which does the router's and the ledger
+processor's work: `ExchangeOrderRouterEventLogReaction` and `OrderLedgerEventLogReaction` carry
+`@ConditionalOnExpression` on the property and are not built, so exactly one flow runs. Without the property nothing
+changes. The classic engine has no workflow flow.
+
+| Class | What |
+|---|---|
+| `OrderExecution` | The definition (decide/evolve, pure). Steps `submit`, `reject-unreachable`, `cancel` (at most once), `book#<executionId>`, `release`; timer `day-safety-net` for `DAY` orders |
+| `OrderExecutionActivities` | The activities, all external (`transactional = false`, no unit of work, no connection held across the exchange call): the configured `ExchangeGateway` and `ExchangeReports`, and `BookTrade` / `ReleaseHold` / `ReleaseShares` on the command bus |
+| `OrderExecutionFeed` | `EventLogInboxProcessor` on `Orders`: `OrderPlaced` starts the workflow, `OrderFilled`, `OrderClosed`, `OrderCancelRequested`, `OrderExpiryRequested` are signals. Uses the router's consumer count and forwarding batch size |
+| `OrderExecutionProperties` | `trading-demo.orders.execution-workflow.*`: the submit retry budgets, one per order type (`submit-*` for a `LIMIT` order: 2 s doubling to 30 s, 8 attempts, about 2 minutes; `market-submit-*` for a `MARKET` order: 250 ms doubling to 2 s, 4 attempts, about 1.75 s, as the router's), and the `DAY` safety net (24 h). Carried in the workflow's input, since a definition takes no configuration |
+| `OrderExecutionWorkflow` | The bean gate: `event-log`, `essentials.workflows.enabled` and the property |
+
+- **The router's and the ledger processor's rules carry over.** Cancel by our `OrderId`; a cancel of an order that is
+  already terminal is skipped (read in its own unit of work); the cancel waits until the submission has finished; a
+  release is scheduled only once the order has closed and none of its bookings is open; when the submission gives up
+  the order is rejected `EXCHANGE_UNAVAILABLE` and the close releases the hold; a fill that arrives after the close is
+  still booked.
+- **A `MARKET` order gets the router's short submit budget, a `LIMIT` order a long one.** The definition picks the
+  schedule by the submission's order type (`ExecuteOrder.submitBudget()`). A market order submitted late fills at a
+  price the customer never saw, so it is rejected `EXCHANGE_UNAVAILABLE` after about 1.75 s, as the router did, and the
+  customer decides again at the current price; a limit order caps its own price and keeps retrying for about 2 minutes.
+  (The short budget is about the fill price only. It is not what kept quotes fresh after the F-4 exchange restart: the
+  36 s without quotes in the F-4 run of 2026-12-24 was the restarted exchange simulator resuming its clock at an
+  earlier simulated time, with its market closed - see `_demo_harness/CLAUDE.md`.)
+- **A retried `LIMIT` order that lands in a closed market stays rejected `MARKET_CLOSED`.** The exchange rejects it,
+  as it rejects any order outside its session; the workflow records the rejection and releases the hold, and does not
+  hold the order for the next session. That is the designed outcome, not a fault: in the F-4 run above the restarted
+  exchange came back with its market closed and the retried limit orders (970) were rejected so.
+- **The `Order` aggregate stays the record.** Reports still go through `Orders:ExchangeReports`; the workflow learns
+  of fills and the close from the order's own events, as signals, in the order they were persisted.
+- **Expiry stays the exchange's** (`OrderExpired` → `record_expiry` → `OrderClosed`). The workflow's `day-safety-net`
+  timer only cancels a `DAY` order the exchange never closed, long after the business day.
+- **A signal to an ended or unknown instance is refused by the engine**, which would dead-letter the feed's message.
+  The feed checks the status first: a fill for an ended or unknown instance is booked directly, a close for an unknown
+  one (an order placed before the property was set) is released directly, the rest is ignored.
+- **A cancel that runs out of retries is given up, not failed**, as the router's dead-lettered cancel was: the order's
+  close still releases. A booking or the release that runs out of retries fails the instance (`FAILED`), and nothing is
+  released behind it.
+- **An admin console *Cancel…* is a customer cancel**: the workflow cancels at the exchange and keeps waiting for the
+  close; the instance shows `CANCELLING` until then. It has no compensation to run.
+- **Throughput:** about 6-7 transitions per filled order, on top of E2's mirror (`_durable_workflows/`) under the same
+  profile. `wf:OrderExecution` runs 16 handlers (`essentials.workflows.types.OrderExecution.parallel-consumers`), as the
+  router ran 16 inbox consumers: the default 4 caps one workflow type at roughly 450-500 transitions/s and left each step
+  waiting ~1 s in the queue (placed -> submitted p50 ~1 s). The pool budget: `_durable_workflows/CLAUDE.md`, "Pool". Not measured under the load driver yet; the engine's measured ceiling (phase 11 gate) suggests a lag at the
+  opening bursts.
+- Tests: `OrderExecutionTest` (the definition, through `ShadowRun`), `OrderExecutionIT` (stub exchange: filled buy,
+  customer cancel, unreachable exchange for a limit and a market order; `-Ddemo.its`).
 
 ## Exchange-simulator adapter
 

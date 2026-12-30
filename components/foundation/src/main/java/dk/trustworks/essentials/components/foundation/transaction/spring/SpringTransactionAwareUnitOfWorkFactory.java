@@ -242,32 +242,39 @@ public abstract class SpringTransactionAwareUnitOfWorkFactory<TRX_MGR extends Pl
 
         @Override
         public void afterCompletion(int status) {
-            if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
-                unitOfWork.status = UnitOfWorkStatus.RolledBack;
-                afterRollbackBeforeCallingLifecycleCallbackResources(unitOfWork);
-                log.trace("Calling UnitOfWorkLifecycleCallbacks#afterRollback and of the Spring Transaction-Aware UnitOfWork");
-                unitOfWork.unitOfWorkLifecycleCallbackResources.forEach((key, resources) -> {
-                    try {
-                        log.trace("AfterRollback: Calling {} with {} associated resource(s)",
-                                  key.getClass().getName(),
-                                  resources.size());
-                        key.afterRollback(unitOfWork, resources, unitOfWork.causeOfRollback);
-                    } catch (RuntimeException e) {
-                        log.error(msg("{} failed during afterRollback", key.getClass().getName()), e);
-                    }
-                });
-                afterRollbackAfterCallingLifecycleCallbackResources(unitOfWork);
-            } else if (status == TransactionSynchronization.STATUS_COMMITTED) {
-                unitOfWork.status = UnitOfWorkStatus.Committed;
-            } else if (status == TransactionSynchronization.STATUS_UNKNOWN) {
-                // We assume unknown status means the transaction didn't complete, hence we will mark is as rolled-back
-                log.warn("Transaction status was UNKNOWN. Marking the UnitOfWork as Rolled-back as its assumed the transaction didn't commit on the DB server");
-                unitOfWork.status = UnitOfWorkStatus.RolledBack;
+            try {
+                if (status == TransactionSynchronization.STATUS_ROLLED_BACK) {
+                    completeAsRolledBack();
+                } else if (status == TransactionSynchronization.STATUS_COMMITTED) {
+                    unitOfWork.status = UnitOfWorkStatus.Committed;
+                } else if (status == TransactionSynchronization.STATUS_UNKNOWN) {
+                    // We assume unknown status means the transaction didn't complete, hence we will mark is as rolled-back.
+                    // The afterRollback callbacks run too, or what they hold for the transaction is never given back
+                    log.warn("Transaction status was UNKNOWN. Marking the UnitOfWork as Rolled-back as its assumed the transaction didn't commit on the DB server");
+                    completeAsRolledBack();
+                }
+            } finally {
+                unitOfWork.cleanup();
+                removeUnitOfWork();
             }
-            unitOfWork.cleanup();
-            removeUnitOfWork();
         }
 
+        private void completeAsRolledBack() {
+            unitOfWork.status = UnitOfWorkStatus.RolledBack;
+            afterRollbackBeforeCallingLifecycleCallbackResources(unitOfWork);
+            log.trace("Calling UnitOfWorkLifecycleCallbacks#afterRollback and of the Spring Transaction-Aware UnitOfWork");
+            unitOfWork.unitOfWorkLifecycleCallbackResources.forEach((key, resources) -> {
+                try {
+                    log.trace("AfterRollback: Calling {} with {} associated resource(s)",
+                              key.getClass().getName(),
+                              resources.size());
+                    key.afterRollback(unitOfWork, resources, unitOfWork.causeOfRollback);
+                } catch (RuntimeException e) {
+                    log.error(msg("{} failed during afterRollback", key.getClass().getName()), e);
+                }
+            });
+            afterRollbackAfterCallingLifecycleCallbackResources(unitOfWork);
+        }
 
     }
 

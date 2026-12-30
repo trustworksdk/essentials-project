@@ -22,7 +22,7 @@ import reactor.core.Disposable;
 import reactor.core.publisher.*;
 import reactor.core.scheduler.*;
 
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.locks.*;
 
@@ -80,7 +80,11 @@ public final class LocalEventBus implements EventBus {
     private final Scheduler                               listenerScheduler;
     private final Flux<Object>                            eventFlux;
     private final ConcurrentMap<EventHandler, Disposable> asyncSubscribers;
-    private final Set<EventHandler>                       syncSubscribers;
+    /**
+     * Sorted by {@link EventHandlerOrder}, and by registration order within the same order. Replaced as a whole on every
+     * change, so {@link #publish(Object)} iterates an unchanging list
+     */
+    private volatile List<EventHandler>                   syncSubscribers;
     private final OnErrorHandler                          onErrorHandler;
     private final int                                     overflowMaxRetries;
     private final Sinks.Many<Object>                      eventSink;
@@ -122,7 +126,7 @@ public final class LocalEventBus implements EventBus {
                                       return Flux.empty();
                                   });
         this.asyncSubscribers = new ConcurrentHashMap<>();
-        this.syncSubscribers = new CopyOnWriteArraySet<>();
+        this.syncSubscribers = List.of();
         start();
     }
 
@@ -408,15 +412,32 @@ public final class LocalEventBus implements EventBus {
     public EventBus addSyncSubscriber(EventHandler subscriber) {
         requireNonNull(subscriber, "You must supply a subscriber instance");
         log.info("[{}] Adding synchronous subscriber {}", busName, subscriber);
-        syncSubscribers.add(subscriber);
+        synchronized (this) {
+            if (!syncSubscribers.contains(subscriber)) {
+                var subscribers = new ArrayList<>(syncSubscribers);
+                subscribers.add(subscriber);
+                // The sort is stable, so subscribers with the same order keep their registration order
+                subscribers.sort(Comparator.comparingInt(LocalEventBus::orderOf));
+                syncSubscribers = List.copyOf(subscribers);
+            }
+        }
         return this;
+    }
+
+    private static int orderOf(EventHandler subscriber) {
+        var order = subscriber.getClass().getAnnotation(EventHandlerOrder.class);
+        return order != null ? order.value() : EventHandlerOrder.DEFAULT_ORDER;
     }
 
     @Override
     public EventBus removeSyncSubscriber(EventHandler subscriber) {
         requireNonNull(subscriber, "You must supply a subscriber instance");
         log.info("[{}] Removing synchronous subscriber {}", busName, subscriber);
-        syncSubscribers.remove(subscriber);
+        synchronized (this) {
+            var subscribers = new ArrayList<>(syncSubscribers);
+            subscribers.remove(subscriber);
+            syncSubscribers = List.copyOf(subscribers);
+        }
         return this;
     }
 

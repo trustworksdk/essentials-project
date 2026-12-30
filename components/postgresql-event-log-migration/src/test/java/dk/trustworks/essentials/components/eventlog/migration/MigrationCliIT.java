@@ -20,6 +20,7 @@ import dk.trustworks.essentials.components.eventlog.AggregateTypeTables;
 import dk.trustworks.essentials.components.eventlog.migration.cli.MigrationCli;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.slf4j.*;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +34,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * fixture ({@link #i8Source()}), from pre-flight to the check for late rows after the cut-over
  */
 class MigrationCliIT extends AbstractMigrationIT {
+    private static final Logger log = LoggerFactory.getLogger(MigrationCliIT.class);
+
     @TempDir
     Path dir;
 
@@ -163,7 +166,9 @@ class MigrationCliIT extends AbstractMigrationIT {
         args[2] = config.toString();
         System.arraycopy(options, 0, args, 3, options.length);
         var exit = cli.run(args);
-        System.out.println("$ " + String.join(" ", args) + " -> " + exit + "\n" + output() + err.toString(StandardCharsets.UTF_8));
+        if (log.isDebugEnabled()) {
+            log.debug("$ {} -> {}\n{}{}", String.join(" ", args), exit, output(), err.toString(StandardCharsets.UTF_8));
+        }
         return exit;
     }
 

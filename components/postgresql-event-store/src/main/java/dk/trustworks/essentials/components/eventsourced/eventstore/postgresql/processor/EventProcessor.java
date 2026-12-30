@@ -48,7 +48,7 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  * <h3>Event Queuing</h3>
  * When events from the {@link EventStore} need to be queued for processing, they are converted to {@link OrderedMessage}s where:
  * <ul>
- *  <li>The event's {@link PersistedEvent#aggregateId()} becomes the {@link OrderedMessage#getKey()}</li>
+ *  <li>{@code <aggregateType>|<aggregateId>} becomes the {@link OrderedMessage#getKey()} in the queue (a {@link MessageHandler} method sees the plain {@link PersistedEvent#aggregateId()})</li>
  *  <li>The event's {@link PersistedEvent#eventOrder()} becomes the {@link OrderedMessage#getOrder()}</li>
  * </ul>
  * <p>
@@ -521,6 +521,7 @@ public abstract class EventProcessor extends AbstractEventProcessor {
     /**
      * The longest a partial batch waits for more events before it is forwarded, when {@link #getForwardBatchSize()} is
      * above {@code 1}. Default {@link #DEFAULT_BATCH_MAX_LATENCY}.
+     * Counted from the batch's first event. While another batch is being forwarded a partial batch waits until that one ends.
      *
      * @return the maximum time a partial batch waits
      */
@@ -686,7 +687,9 @@ public abstract class EventProcessor extends AbstractEventProcessor {
             // Not started: nothing can have been forwarded by this instance, and no subscription exists to be past the event
             return true;
         }
-        return currentInbox.hasOrderedMessageQueuedForKey(serializedAggregateId);
+        // Also the plain aggregate id, the key a version before the aggregate type was part of it forwarded the event under
+        return currentInbox.hasOrderedMessageQueuedForKey(PartitionedViewEventProcessor.qualifiedKey(aggregateType, serializedAggregateId)) ||
+                currentInbox.hasOrderedMessageQueuedForKey(serializedAggregateId);
     }
 
     @Override

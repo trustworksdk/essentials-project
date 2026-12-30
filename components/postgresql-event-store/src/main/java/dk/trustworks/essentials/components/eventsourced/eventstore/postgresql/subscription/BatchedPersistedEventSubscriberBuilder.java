@@ -113,7 +113,8 @@ public final class BatchedPersistedEventSubscriberBuilder {
     }
 
     /**
-     * @param maxLatency the maximum time to wait before processing a partial batch. Required
+     * @param maxLatency the maximum time to wait before processing a partial batch, counted from its first event. While another
+     *                   batch is being handled a partial batch waits until that one ends. Required
      * @return this builder instance for fluent chaining
      */
     public BatchedPersistedEventSubscriberBuilder setMaxLatency(Duration maxLatency) {

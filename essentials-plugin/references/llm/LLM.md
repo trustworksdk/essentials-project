@@ -7,6 +7,7 @@
 > words and links back here for every API; use it for meanings, these docs for signatures.
 
 ## TOC
+
 - [Quick Facts](#quick-facts)
 - [Module Index](#module-index)
 - [Module Selection Guide](#module-selection-guide)
@@ -77,6 +78,7 @@ Consolidated view of all component modules [LLM-components.md](LLM-components.md
 | **spring-postgresql-event-store** | Spring transaction integration for `EventStore` | [LLM-spring-postgresql-event-store.md](LLM-spring-postgresql-event-store.md) |
 | **postgresql-distributed-fenced-lock** | Distributed locking via PostgreSQL | [LLM-postgresql-distributed-fenced-lock.md](LLM-postgresql-distributed-fenced-lock.md) |
 | **postgresql-event-log** / **postgresql-event-log-processor** | New event store engine (preview, 0.62.0): `CONTIGUOUS`/`FRESH` subscriptions, `EventLogViewProcessor`/`EventLogReactor`/`EventLogInboxProcessor`/`EventLogPartitionedViewProcessor`, `EventLogEventStore` adapter, migration tool | [LLM-postgresql-event-log.md](LLM-postgresql-event-log.md) |
+| **durable-workflows** | Unreleased, not on Maven Central: durable, versioned processes on the event log (`StepWorkflow`, `Activity`, `ShadowRun`), with a Spring Boot starter | [LLM-durable-workflows.md](LLM-durable-workflows.md) |
 | **postgresql-queue** | Durable queues with PostgreSQL | [LLM-postgresql-queue.md](LLM-postgresql-queue.md) |
 | **postgresql-queue-shard-owned** | Experimental shard-owned queue engine — no claim write, cross-process ordering. Not published | [LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md) |
 | **postgresql-document-db** | Document database using PostgreSQL | [LLM-postgresql-document-db.md](LLM-postgresql-document-db.md) |
@@ -183,6 +185,7 @@ unitOfWorkFactory.usingUnitOfWork(uow -> {
 Event sourcing infrastructure. The append-only event log is the source of truth; every view is derived from it and
 can be rebuilt by replay. Views fed by asynchronous processors are eventually consistent (they lag the append),
 and delivery is at least once, so handlers must be idempotent.
+
 - Event streams (table per `AggregateType`)
 - Durable subscriptions with gap handling
 - `EventOrder` (per-aggregate) + `GlobalEventOrder` (per-type)
@@ -194,6 +197,7 @@ and delivery is at least once, so handlers must be idempotent.
 **Docs:** [LLM-foundation.md](LLM-foundation.md)
 
 Point-to-point messaging:
+
 - At-Least-Once delivery
 - Competing consumers
 - Ordered delivery via `OrderedMessage`
@@ -205,6 +209,7 @@ Point-to-point messaging:
 **Docs:** [LLM-foundation.md](LLM-foundation.md)
 
 Distributed locking (Martin Kleppmann's fencing pattern):
+
 - Monotonic fence tokens
 - Stale lock prevention
 - Timeout-based release
@@ -216,6 +221,7 @@ Distributed locking (Martin Kleppmann's fencing pattern):
 **Docs:** [LLM-foundation.md](LLM-foundation.md)
 
 Store-and-forward pattern:
+
 - **Inbox**: External → internal (e.g., Kafka → app)
 - **Outbox**: Internal → external (e.g., app → Kafka)
 - Deduplication, guaranteed delivery
@@ -227,6 +233,7 @@ Store-and-forward pattern:
 **Docs:** [LLM-eventsourced-aggregates.md](LLM-eventsourced-aggregates.md)
 
 Domain modeling:
+
 - `StatefulAggregate` - State from events
 - `Aggregate` - Modern aggregate pattern
 - `Decider` (typed errors) / `EventStreamDecider` + `EventStreamEvolver` - Functional style; two separate families, plus Kotlin's `Decider`/`Evolver` (see the note under the Components table)
@@ -443,6 +450,7 @@ public void handle(OrderEvent event) {
 ❌ **NOT for:** Cross-service messaging (Sales ↔ Billing ↔ Shipping)
 
 **Example:**
+
 - ✅ 3 instances of "OrderService" sharing `orders_db`
 - ❌ "OrderService" ↔ "PaymentService" (use Kafka/RabbitMQ/API)
 
@@ -455,6 +463,7 @@ public void handle(OrderEvent event) {
 Components allow customization of table/column/index/function/collection names with are used with **String concatenation** → SQL/NoSQL injection risk.
 
 **User Responsibility:** Sanitize ALL:
+
 - API input parameters
 - Table/column/index/function names (PostgreSQL)
 - Collection names (MongoDB)
@@ -480,6 +489,7 @@ var tableName = userInput + "_events";  // SQL injection!
 ### What Validation Does NOT Protect Against
 
 #### PostgreSQL
+
 - SQL injection via **values** (use parameterized queries)
 - Malicious input that passes naming conventions but exploits application logic
 - Configuration loaded from untrusted external sources without additional validation
@@ -487,6 +497,7 @@ var tableName = userInput + "_events";  // SQL injection!
 - WHERE clauses and raw SQL strings
 
 #### MongoDB
+
 - NoSQL injection via **values** (use Spring Data MongoDB's type-safe query methods)
 - Malicious input that passes naming conventions but exploits application logic
 - Configuration loaded from untrusted external sources without additional validation
@@ -520,16 +531,19 @@ public void processOrder(OrderId orderId, long fenceToken) {
 ### By Module Type
 
 **Core:**
+
 - [LLM-shared.md](LLM-shared.md)
 - [LLM-types.md](LLM-types.md)
 - [LLM-immutable.md](LLM-immutable.md)
 - [LLM-reactive.md](LLM-reactive.md)
 
 **Type Integrations:**
+
 - [LLM-types-integrations.md](LLM-types-integrations.md) - Overview + all integrations
 - Individual: [LLM-types-jackson.md](LLM-types-jackson.md), [LLM-types-jdbi.md](LLM-types-jdbi.md), [LLM-types-avro.md](LLM-types-avro.md), [LLM-types-spring-web.md](LLM-types-spring-web.md), [LLM-types-springdata-mongo.md](LLM-types-springdata-mongo.md), [LLM-types-springdata-jpa.md](LLM-types-springdata-jpa.md), [LLM-immutable-jackson.md](LLM-immutable-jackson.md)
 
 **Components:**
+
 - [LLM-foundation.md](LLM-foundation.md), [LLM-foundation-types.md](LLM-foundation-types.md), [LLM-foundation-test.md](LLM-foundation-test.md)
 - [LLM-postgresql-event-store.md](LLM-postgresql-event-store.md), [LLM-postgresql-queue.md](LLM-postgresql-queue.md), [LLM-postgresql-distributed-fenced-lock.md](LLM-postgresql-distributed-fenced-lock.md), [LLM-postgresql-document-db.md](LLM-postgresql-document-db.md)
 - [LLM-postgresql-queue-shard-owned.md](LLM-postgresql-queue-shard-owned.md) (experimental, not published)
@@ -539,6 +553,7 @@ public void processOrder(OrderId orderId, long fenceToken) {
 - [LLM-admin-api.md](LLM-admin-api.md)
 
 **Spring Boot:**
+
 - [LLM-spring-boot-starter-modules.md](LLM-spring-boot-starter-modules.md)
 
 ### By Use Case
@@ -551,6 +566,7 @@ public void processOrder(OrderId orderId, long fenceToken) {
 ### README Files
 
 For detailed explanations and design rationale:
+
 - [README.md](https://github.com/trustworksdk/essentials-project/blob/0.61.1/README.md) - Project overview
 - [components/README.md](https://github.com/trustworksdk/essentials-project/blob/0.61.1/components/README.md) - Components overview
 - Individual module READMEs in respective directories

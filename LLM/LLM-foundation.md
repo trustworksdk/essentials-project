@@ -88,7 +88,8 @@ public interface UnitOfWork {
     UnitOfWorkStatus status();
 
     // Every resource registered via registerLifecycleCallbackForResource(...), across all callbacks - in-memory
-    // state the UnitOfWork may act on at commit, which rolling back to a savepoint does not undo.
+    // state the UnitOfWork may act on at commit, which rolling back to a savepoint on the JDBI Handle does not undo
+    // (HandleAwareUnitOfWork.rollbackToSavepoint does, see below).
     // The default throws UnsupportedOperationException. All Essentials implementations override it.
     List<Object> getAllUnitOfWorkLifecycleCallbackResources();
 
@@ -98,6 +99,27 @@ public interface UnitOfWork {
     // UnsupportedOperationException - callers must read that as "pending changes". All Essentials implementations
     // override it. ViewEventProcessor uses it to decide whether a failed direct handler can be queued.
     boolean hasLifecycleCallbackResourcesWithPendingChanges();
+}
+
+// dk.trustworks.essentials.components.foundation.transaction.jdbi.HandleAwareUnitOfWork (also EventStoreUnitOfWork)
+public interface HandleAwareUnitOfWork extends UnitOfWork {
+    Handle handle();
+
+    // Savepoints the UnitOfWork knows about. Use these, never handle().savepoint(...), when the code between the
+    // savepoint and a rollback to it may load/save aggregates through a repository or append events:
+    // rollbackToSavepoint rolls the database back AND unregisters the resources registered since the savepoint (their
+    // lifecycle callbacks never run, so a repository appends nothing for them) AND, on an EventStoreUnitOfWork, drops
+    // the events persisted since it, so they are published at neither BeforeCommit nor AfterCommit.
+    // A markAsRollbackOnly made since the savepoint (a nested usingUnitOfWork/withUnitOfWork that throws makes one) is
+    // taken back too: status() is Started again. A mark made before the savepoint stays, and so does a rollback-only
+    // flag a failing inner @Transactional method set on the Spring transaction itself.
+    // A Handle savepoint only rolls the database back: the commit would still persist and publish them.
+    // Not restored: a resource registered BEFORE the savepoint and changed after it (an aggregate loaded earlier keeps
+    // its applied events). The savepoint is gone after a rollback to it - don't release it. Savepoints nest.
+    // The defaults throw UnsupportedOperationException. All Essentials implementations override them.
+    void savepoint(String name);            // name is used as an SQL identifier: pass a constant
+    void rollbackToSavepoint(String name);
+    void releaseSavepoint(String name);
 }
 
 // dk.trustworks.essentials.components.foundation.transaction.UnitOfWorkLifecycleCallback<RESOURCE_TYPE>
@@ -961,9 +983,10 @@ Outbox kafkaOutbox = outboxes.getOrCreateOutbox(
         .setMessageConsumptionMode(MessageConsumptionMode.SingleGlobalConsumer)
         .setNumberOfParallelMessageConsumers(1)
         .build(),
-    message -> {
-        kafkaTemplate.send("order-events", message.getPayload());
-    });
+    // dk.trustworks.essentials.shared.functional.CheckedConsumer: rethrows the checked exceptions of get(...) unchecked
+    CheckedConsumer.safe("Kafka did not confirm the record",
+                         message -> kafkaTemplate.send("order-events", message.getPayload())
+                                                 .get(12, TimeUnit.SECONDS)));  // wait until the broker has accepted it
 
 // Atomic with database update
 unitOfWorkFactory.usingUnitOfWork(() -> {
@@ -971,6 +994,19 @@ unitOfWorkFactory.usingUnitOfWork(() -> {
     kafkaOutbox.sendMessage(new OrderCreatedEvent(order.getId()));
 });
 ```
+
+**Wait for the send result.** `KafkaTemplate.send` returns before the broker has the record, and the outbox deletes its
+message when the consumer returns. Without the wait, a failed send goes unnoticed and the message is lost. With it, a
+failed send throws and the `RedeliveryPolicy` applies. Set the producer's timeouts to fit the wait:
+
+- `max.block.ms` (how long `send` itself can block) plus the wait stays below the queue's `message-handling-timeout`
+  (30 s by default), and `delivery.timeout.ms` stays below the wait. For the 12 s wait above, 10 s for each.
+- `request.timeout.ms`, for example 4 s. With its default of 30 s the producer refuses to start when
+  `delivery.timeout.ms` is set to 10 s: it must be at least `linger.ms` plus `request.timeout.ms`.
+
+An `Outbox` runs its consumer inside a `UnitOfWork` and does not support `UnitOfWorkMode.NONE`, so on PostgreSQL each
+parallel consumer holds a database connection while it waits: size the pool for that. The record can be sent more than
+once, so its consumers must tolerate duplicates.
 
 ### Message Consumption Modes
 

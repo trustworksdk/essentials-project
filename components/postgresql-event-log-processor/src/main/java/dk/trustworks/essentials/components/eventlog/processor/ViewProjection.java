@@ -123,6 +123,13 @@ public final class ViewProjection {
      * the subscription to its start ({@link StartFrom#globalOrder}, else {@code 1}), commit, and start again if it ran. At
      * every point the view matches its resume point. Needs an application page source; with
      * {@link PageTransactionSource#engine()} use {@link #rebuild(DataSource, Truncate)}.
+     * <p>
+     * A projection that ran is started again after a failed rebuild too, with one exception: when its handler outlives the
+     * stop, which is bounded, the rebuild is refused with an {@link IllegalStateException} and the projection is not started
+     * again. It ends when that handler returns; call {@link #start()} after that.
+     * <p>
+     * If the start after a failed rebuild throws an exception (not an {@link Error}), the projection stays stopped and that
+     * exception is added as suppressed to the rebuild's. After a rebuild that did not fail, it is thrown.
      *
      * @return {@code false} if the subscription has no progress row yet (nothing to rebuild; {@code truncate} rolled back)
      */
@@ -176,39 +183,60 @@ public final class ViewProjection {
     private boolean rebuildStopped(PageTransactionSource in, Truncate truncate) throws SQLException {
         var wasRunning = isRunning();
         stopSubscription();
+        boolean reset;
         try {
-            if (isRunning()) {
-                // stop() is bounded: a handler that ignores interrupts can outlive it and would apply pages to the view
-                // being cleared (as EventLogViewProcessor refuses)
-                throw new IllegalStateException(key() + " did not stop: its handler is still running, so its view cannot be rebuilt now");
-            }
-            var open = in.begin();
-            boolean reset;
-            try {
-                // The guarded connection, as a page gets: a truncate that commits would commit the clear before the reset
-                truncate.truncate(PageTransaction.guarded(open).connection());
-                reset = resetProgress(open.connection());
-            } catch (Exception | Error e) {
-                open.rollback();
-                if (e instanceof SQLException sql) {
-                    throw sql;
-                }
-                if (e instanceof Error error) {
-                    throw error;
-                }
-                throw new IllegalStateException("Rebuilding " + key() + " failed", e);
-            }
-            if (reset) {
-                open.commit();
-            } else {
-                open.rollback();
-            }
-            return reset;
-        } finally {
+            reset = truncateAndReset(in, truncate);
+        } catch (Throwable t) {
             // A failed rebuild must not leave a projection that ran stopped for good (as EventLogViewProcessor does)
             if (wasRunning) {
-                subscribeIfNotRunning();
+                try {
+                    subscribeIfNotRunning();
+                } catch (SQLException | RuntimeException restartFailure) {
+                    t.addSuppressed(restartFailure);
+                }
             }
+            throw t;
+        }
+        if (wasRunning) {
+            subscribeIfNotRunning();
+        }
+        return reset;
+    }
+
+    /** {@code truncate} and the subscription's reset, in one transaction of {@code in}; refuses while the subscription still runs */
+    private boolean truncateAndReset(PageTransactionSource in, Truncate truncate) throws SQLException {
+        if (isRunning()) {
+            // stop() is bounded: a handler that ignores interrupts can outlive it and would apply pages to the view
+            // being cleared (as EventLogViewProcessor refuses)
+            throw new IllegalStateException(key() + " did not stop: its handler is still running, so its view cannot be rebuilt now");
+        }
+        var open = in.begin();
+        boolean reset;
+        try {
+            // The guarded connection, as a page gets: a truncate that commits would commit the clear before the reset
+            truncate.truncate(PageTransaction.guarded(open).connection());
+            reset = resetProgress(open.connection());
+        } catch (SQLException | Error e) {
+            rollbackAfter(e, open);
+            throw e;
+        } catch (Exception e) {
+            rollbackAfter(e, open);
+            throw new IllegalStateException("Rebuilding " + key() + " failed", e);
+        }
+        if (reset) {
+            open.commit();
+        } else {
+            open.rollback();
+        }
+        return reset;
+    }
+
+    /** Roll {@code open} back after {@code failure}; a failed rollback becomes a suppressed exception of {@code failure} */
+    private static void rollbackAfter(Throwable failure, PageTransactionSource.OpenPage open) {
+        try {
+            open.rollback();
+        } catch (RuntimeException rollbackFailure) {
+            failure.addSuppressed(rollbackFailure);
         }
     }
 

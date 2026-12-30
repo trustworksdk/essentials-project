@@ -4,7 +4,8 @@ Consumer-facing API docs are in [`../LLM/`](../LLM/LLM.md). This folder holds th
 documents, release notes and migration guides.
 
 - **[`design/`](design)** — documents that describe how a built framework feature works, and why. Where one of
-  them disagrees with the code, the code is right; fix the document.
+  them disagrees with the code, the code is right; fix the document. The [Design](#design) table marks the ones
+  about a preview, an unreleased module or work that is not started.
 - **[`releases/`](releases)** — the release record: the working draft of the next release's notes, the notes of
   every released version, and the migration guides.
 - **[`plans/`](plans/README.md)** — plans and improvement proposals that are not built yet, with an index of every
@@ -37,6 +38,7 @@ Elsewhere in the repository:
 | Document | Covers |
 |---|---|
 | [cdc.md](design/cdc.md) | CDC EventStore: design and operations |
+| [event-log.md](design/event-log.md) | The new event store engine (`postgresql-event-log`), its processors, starter and migration tool. **Preview**, off by default |
 | [event-causation.md](design/event-causation.md) | Event causation (`causedByEventId`) end to end |
 | [event-processor-specializations.md](design/event-processor-specializations.md) | `PartitionedEventProcessor` / `PartitionedViewEventProcessor` and the start-up refusal |
 | [key-partitioned-event-processing.md](design/key-partitioned-event-processing.md) | Key-partitioned event processing on the shard-owned queue engine |
@@ -44,7 +46,12 @@ Elsewhere in the repository:
 | [durable-queue-shard-owned.md](design/durable-queue-shard-owned.md) | The shard-owned PostgreSQL queue engine |
 | [durable-queue-ordered-routing-design.md](design/durable-queue-ordered-routing-design.md) | The shard-owned engine's ordered lane |
 | [durable-queue-measurements.md](design/durable-queue-measurements.md) | Current measurements of the queue engines |
+| [durable-workflows.md](design/durable-workflows.md) | Durable workflows on the event log (`durable-workflows`). **Unreleased module** |
+| [durable-workflows-e1-baseline-comparison.md](design/durable-workflows-e1-baseline-comparison.md) | The trade reconciliation import as a durable workflow (**unreleased module**) and built by hand from an aggregate and a durable queue |
+| [durable-workflows-e3-webshop-comparison.md](design/durable-workflows-e3-webshop-comparison.md) | The webshop order flow as a durable workflow (**unreleased module**) and as event processors |
 | [database-schema-harness.md](design/database-schema-harness.md) | The schema harness (`SchemaChange`, appliers, `essentials.schema.mode`) |
+| [interceptor-operation-replacement.md](design/interceptor-operation-replacement.md) | How interceptors replace the input of the operation they intercept, per interceptor family |
+| [scoped-values-migration.md](design/scoped-values-migration.md) | Moving the remaining `ThreadLocal`s to `ScopedValue`. **Plan, not started** |
 | [constructor-ergonomics-and-optional-policy.md](design/constructor-ergonomics-and-optional-policy.md) | Construction ergonomics and the `Optional` policy |
 | [slice-atlas-design.md](design/slice-atlas-design.md), [slice-enrich-design.md](design/slice-enrich-design.md) | Design rationale for the plugin's Slice Atlas and `/essentials:slice-enrich` |
 

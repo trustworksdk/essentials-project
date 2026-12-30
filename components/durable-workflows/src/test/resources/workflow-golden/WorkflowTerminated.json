@@ -1,0 +1,7 @@
+{
+  "eventName" : "wf.WorkflowTerminated",
+  "payload" : {
+    "reason" : "operator stopped it",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
+}

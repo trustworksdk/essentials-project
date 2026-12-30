@@ -66,6 +66,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class EventProcessorReForwardOnShardOwnedIT {
     private static final String        PROCESSOR = "ReForwardProcessor";
     private static final AggregateType ORDERS    = AggregateType.of("ReForwardOrders");
+    private static final AggregateType INVOICES  = AggregateType.of("ReForwardInvoices");
     private static final int           EVENTS    = 10;
 
     @Container
@@ -73,6 +74,14 @@ class EventProcessorReForwardOnShardOwnedIT {
 
     private final List<AutoCloseable>              toClose  = new ArrayList<>();
     private final CountDownLatch                   release  = new CountDownLatch(1);
+    /**
+     * What the processor subscribes to - a test may replace it before it creates an instance
+     */
+    private       List<AggregateType>              reactsTo = List.of(ORDERS);
+    /**
+     * The key each handled event's message had in the handler
+     */
+    private final Queue<String>                    keys     = new ConcurrentLinkedQueue<>();
     /**
      * "orderDetails@instance" per handled event
      */
@@ -119,6 +128,7 @@ class EventProcessorReForwardOnShardOwnedIT {
                                          })
                                          .build();
         eventStore.addAggregateEventStreamConfiguration(ORDERS, AggregateIdSerializer.serializerFor(OrderId.class));
+        eventStore.addAggregateEventStreamConfiguration(INVOICES, AggregateIdSerializer.serializerFor(OrderId.class));
     }
 
     @AfterEach
@@ -164,6 +174,27 @@ class EventProcessorReForwardOnShardOwnedIT {
                           .isEqualTo(EVENTS + 1));
         System.out.printf("%nRe-forward after an unclean reader failover: %d deliveries of %d events: %s; stops: %s%n%n", handled.size(), EVENTS + 1, handled, stops);
         assertThat(stops).as("the reader stopped by its error policy - the re-forward of a still queued event was refused").isEmpty();
+    }
+
+    /**
+     * The first events of an order and an invoice with the same id, both at event order 0 and queued at the same time: two
+     * messages, not one identity the queue refuses the second time
+     */
+    @Test
+    void events_of_two_aggregate_types_sharing_an_id_are_both_queued_and_handled() {
+        reactsTo = List.of(ORDERS, INVOICES);
+        var a     = instance("a");
+        var id    = OrderId.random();
+        var inbox = InboxName.of(PROCESSOR).asQueueName();
+        unitOfWorkFactory.usingUnitOfWork(() -> eventStore.appendToStream(ORDERS, id, new OrderPlacedEvent(id, "order")));
+        Awaitility.await().atMost(Duration.ofSeconds(20)).until(() -> a.durableQueues.getTotalMessagesQueuedFor(inbox) == 1);
+        unitOfWorkFactory.usingUnitOfWork(() -> eventStore.appendToStream(INVOICES, id, new OrderPlacedEvent(id, "invoice")));
+
+        Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(a.durableQueues.getTotalMessagesQueuedFor(inbox)).isEqualTo(2));
+        release.countDown();
+        Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(handled).containsExactlyInAnyOrder("order@a", "invoice@a"));
+        assertThat(keys).as("the handlers see the plain aggregate id").containsExactly(id.toString(), id.toString());
+        assertThat(stops).as("the reader stopped by its error policy").isEmpty();
     }
 
     private static void sleep(Duration duration) {
@@ -246,7 +277,7 @@ class EventProcessorReForwardOnShardOwnedIT {
 
         @Override
         protected List<AggregateType> reactsToEventsRelatedToAggregateTypes() {
-            return List.of(ORDERS);
+            return reactsTo;
         }
 
         @Override
@@ -255,8 +286,9 @@ class EventProcessorReForwardOnShardOwnedIT {
         }
 
         @MessageHandler
-        void on(OrderPlacedEvent event) throws InterruptedException {
+        void on(OrderPlacedEvent event, OrderedMessage message) throws InterruptedException {
             release.await();
+            keys.add(message.getKey());
             handled.add(event.orderDetails + "@" + instance);
         }
     }

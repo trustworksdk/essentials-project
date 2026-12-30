@@ -328,6 +328,8 @@ When Spring initializes beans, the post-processor:
 | `EventHandler` | (none) | `EventBus.addSyncSubscriber()` |
 | `EventHandler` | `@AsyncEventHandler` | `EventBus.addAsyncSubscriber()` |
 
+Annotate a synchronous `EventHandler` with `@EventHandlerOrder` to control when it runs: the lowest value runs first, the default is 10, and handlers with the same order run in registration order.
+
 **Requirements:**
 - One `CommandBus` bean must exist in the context (for command handlers)
 - One or more `EventBus` beans must exist (event handlers register with all of them)

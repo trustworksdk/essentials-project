@@ -21,10 +21,11 @@ import dk.trustworks.essentials.components.foundation.transaction.spring.jdbi.Sp
 import dk.trustworks.essentials.components.foundation.transaction.spring.jdbi.SpringTransactionAwareJdbiUnitOfWorkFactory.SpringTransactionAwareHandleAwareUnitOfWork;
 import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.*;
+import org.springframework.transaction.support.*;
 
-import java.sql.SQLException;
-import java.util.List;
+import java.sql.*;
+import java.util.*;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.mock;
@@ -106,6 +107,56 @@ class SpringTransactionAwareUnitOfWorkTest {
         unitOfWork.registerLifecycleCallbackForResource("unknown", new NoOpCallback<String>());
 
         assertThat(unitOfWork.hasLifecycleCallbackResourcesWithPendingChanges()).isTrue();
+    }
+
+    /**
+     * A commit that throws a {@link TransactionException} completes the transaction with an unknown status, which used to
+     * drop the registered resources without calling afterRollback
+     */
+    @Test
+    void a_commit_that_ends_with_an_unknown_status_calls_after_rollback_once() {
+        var factory     = new SpringTransactionAwareJdbiUnitOfWorkFactory(Jdbi.create(() -> mock(Connection.class)), new FailingCommitTransactionManager());
+        var rolledBack  = new ArrayList<List<String>>();
+        var unitsOfWork = new ArrayList<UnitOfWork>();
+        var callback = new NoOpCallback<String>() {
+            @Override
+            public void afterRollback(UnitOfWork unitOfWork, List<String> associatedResources, Throwable causeOfTheRollback) {
+                rolledBack.add(List.copyOf(associatedResources));
+            }
+        };
+
+        assertThatThrownBy(() -> factory.usingUnitOfWork(unitOfWork -> {
+            unitsOfWork.add(unitOfWork);
+            unitOfWork.registerLifecycleCallbackForResource("resource", callback);
+        })).hasRootCauseInstanceOf(TransactionSystemException.class);
+
+        assertThat(rolledBack).containsExactly(List.of("resource"));
+        assertThat(unitsOfWork).singleElement().satisfies(unitOfWork -> assertThat(unitOfWork.status()).isEqualTo(UnitOfWorkStatus.RolledBack));
+        assertThat(factory.getCurrentUnitOfWork()).isEmpty();
+    }
+
+    private static final class FailingCommitTransactionManager extends AbstractPlatformTransactionManager {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected Object doGetTransaction() {
+            return new Object();
+        }
+
+        @Override
+        protected void doBegin(Object transaction, TransactionDefinition definition) {
+            // No transaction to begin: only the commit matters
+        }
+
+        @Override
+        protected void doCommit(DefaultTransactionStatus status) {
+            throw new TransactionSystemException("connection lost");
+        }
+
+        @Override
+        protected void doRollback(DefaultTransactionStatus status) {
+            throw new AssertionError("The commit was attempted, so nothing rolls back");
+        }
     }
 
     private static class PendingWhenStartsWithChangedCallback extends NoOpCallback<String> {

@@ -3,6 +3,7 @@
 > Quick reference for integrating `SingleValueType` across frameworks. For detailed explanations, see individual module README files.
 
 ## TOC
+
 - [Quick Facts](#quick-facts)
 - [Integration Matrix](#integration-matrix)
 - [Module Selection](#module-selection)
@@ -144,6 +145,7 @@ Map<ProductId, Quantity> items;
 ### Architecture
 
 Two components per type:
+
 1. **ArgumentFactory** - Query params (INSERT/UPDATE/WHERE)
 2. **ColumnMapper** - Result mapping (SELECT)
 
@@ -218,6 +220,7 @@ Base package: `dk.trustworks.essentials.types.jdbi`
 ### Architecture
 
 3-class system per type:
+
 1. **LogicalTypeFactory** - Creates LogicalType from schema
 2. **LogicalType** - Schema validation
 3. **Conversion** - Runtime ser/deser
@@ -596,17 +599,20 @@ public class OrderController {
 ## Gotchas
 
 ### Jackson
+
 - ⚠️ Jackson 3 only (`types-jackson3`); `com.fasterxml.jackson.databind` imports become `tools.jackson.databind`
 - ⚠️ `JSR310SingleValueType` needs `@JsonCreator` on constructor
 - ⚠️ Map keys typed by value types need no annotation; J2 `@JsonDeserialize(keyUsing = ...)` is silently ignored
 - ⚠️ `Money` serializes as object `{"amount":<number>,"currency":"..."}`, not single value
 
 ### JDBI
+
 - ⚠️ Register **both** ArgumentFactory (params) and ColumnMapper (results)
 - ⚠️ Registration is one-time at `Jdbi` creation, not per-query
 - ⚠️ ColumnMappers return `null` for SQL NULL (no Optional wrapping)
 
 ### Avro
+
 - ⚠️ Must create 3 classes: LogicalTypeFactory, LogicalType, Conversion
 - ⚠️ Avro primitive must match LogicalType expectation (`string`/`long`/`int`)
 - ⚠️ Register **both** `customLogicalTypeFactories` and `customConversions` in Maven plugin
@@ -614,16 +620,19 @@ public class OrderController {
 - ⚠️ JSR-310 converters use UTC; nanoseconds truncated
 
 ### Spring Web
+
 - ⚠️ Only handles `@PathVariable`/`@RequestParam`; JSON bodies require `types-jackson3` on the web mapper
 - ⚠️ `ZonedDateTimeType` must be URL-encoded (converter auto-decodes)
 
 ### Spring Data MongoDB
+
 - ⚠️ `CharSequenceType` wrapping ObjectId requires explicit registration
 - ⚠️ `random()` method required for ID generation
 - ⚠️ JSR-310 converters use UTC; MongoDB ISODate doesn't support nanoseconds
 - ⚠️ `OffsetDateTimeType`/`ZonedDateTimeType` unsupported
 
 ### Spring Data JPA
+
 - ⚠️ **EXPERIMENTAL** - prefer `types-jdbi` for SQL databases
 - ⚠️ No ID autogeneration - generate IDs manually
 - ⚠️ Cannot use `@Id` on `SingleValueType` fields (use Java primitives)
@@ -634,6 +643,7 @@ public class OrderController {
 ## See Also
 
 ### Module Documentation
+
 - [LLM-types.md](LLM-types.md) - Core types module
 - [LLM-types-jackson.md](LLM-types-jackson.md) - Jackson integration
 - [LLM-types-jdbi.md](LLM-types-jdbi.md) - JDBI integration
@@ -643,6 +653,7 @@ public class OrderController {
 - [LLM-types-springdata-jpa.md](LLM-types-springdata-jpa.md) - JPA integration
 
 ### README Files
+
 - [types-jackson3 README](../types-jackson3/README.md)
 - [types-jdbi README](../types-jdbi/README.md)
 - [types-avro README](../types-avro/README.md)

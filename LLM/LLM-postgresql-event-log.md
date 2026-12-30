@@ -17,6 +17,7 @@
 | **Replaces** | Nothing yet. It runs instead of the classic engine in one application, never beside it on the same aggregate types |
 
 ## TOC
+
 - [When to use it](#when-to-use-it)
 - [Enabling it with the starter](#enabling-it-with-the-starter)
 - [Processors](#processors)
@@ -97,6 +98,17 @@ Enabled, the starter (`EventLogAutoConfiguration`) declares:
 Its subscription manager, gap handler, CDC beans, `EventProcessorDependencies` and `ViewEventProcessorDependencies` are
 then not declared. Snapshot, closing-books and aggregate admin configurations stay and run on `EventLogEventStore`.
 With the property unset or `false`, nothing is removed.
+
+**One serializer, and old event shapes.** The starter gives the same `JSONEventSerializer` bean to `EventLogEventStore`
+and to `EventLogProcessorDependencies`, so appends, stream loads and every processor (views, reactors, inbox
+processors) read and write events through one instance. There is no upcasting, and processors do not run
+`EventStoreInterceptor`s, so an interceptor converts only what goes through the `EventStore`. The supported shared place
+to convert an old event shape is therefore the serializer: declare a `JSONEventSerializer` bean of your own that wraps
+the default one and converts in `deserialize`; the starter backs off and hands your bean to both. Outside Spring, pass
+the same instance to the event store and to `EventDeserializer`. Use it for a conversion that is the same for every
+reader (a retyped, split or merged field). When subscribers should treat an old event differently, convert in each
+handler instead; a central upcaster registry is not planned. `BeforeCommit` subscribers receive the events just
+appended, which are already in the current shape.
 
 **Schema modes.** `create`: the engine creates its tables; registering an aggregate type creates that type's tables.
 `validate`: the engine's schema is validated when the `EventLog` bean is built, so a missing one fails start-up with
@@ -231,8 +243,14 @@ public class PaymentRouterReaction extends EventLogInboxProcessor {
 A page of up to `forwardPageSize()` events is enqueued in one page transaction that also moves the resume point, so
 each event is forwarded **exactly once**. The `unitOfWorkFactory` passed in must be the one the page transactions and
 the inbox's queues share (in Spring, the transaction-aware one); outside a page the enqueue fails. The forwarded message
-carries the payload, is keyed by aggregate id and ordered by event order, and carries the event's metadata plus its event
-id under `EventLogInboxProcessor.EVENT_ID_METADATA_KEY`. Hooks, named as the classic ones without `get`:
+carries the payload, is queued under the key `<aggregateType>|<aggregateId>` (`EventLogPartitionedViewProcessor.qualifiedKey`)
+and ordered by event order, and carries the event's metadata plus its aggregate type and event id under
+`EventLogInboxProcessor.AGGREGATE_TYPE_METADATA_KEY` / `EVENT_ID_METADATA_KEY`, and the event id also under
+`MessageMetaData.CAUSED_BY_EVENT_ID` unless the event's metadata already holds that key. A handler's `OrderedMessage.getKey()` is the
+plain aggregate id; ask `inbox().hasOrderedMessageQueuedForKey(...)` with the qualified key. Events of two aggregate types
+sharing an id have no order between them and may be handled at the same time when more than one consumer, in one instance
+or across instances, serves the inbox: a handler that reads and saves one row for both types must guard against a lost
+update. Hooks, named as the classic ones without `get`:
 `inboxMessageConsumptionMode()`, `numberOfParallelInboxMessageConsumers()`, `inboxRedeliveryPolicy()` (a
 `FailoverRedeliveryPolicy` by default), `forwardPageSize()` (the classic `getForwardBatchSize()`; the engine's
 `page-size` by default), `errorSettings()`, `startFrom()` (see [Processors](#processors)).
@@ -571,6 +589,18 @@ cut-over except restoring a backup; rehearse it on a copy first. Each `copyEpoch
 the database's older transactions and for every prepared two-phase transaction (`pg_prepared_xacts`): an orphaned
 prepared transaction holds the copy until it is committed or rolled back, and is named in the report's blockers.
 
+The migration's role must see the transactions of every session connected to the database, whichever role the session
+belongs to; PostgreSQL can hide those of other roles. If it does, run `GRANT pg_read_all_stats TO <role>` for the
+migration's role, or migrate as a role that may see all of the sessions. The classic engine's role is enough only if no
+session is hidden from it: another role's session, such as a monitoring tool's, can be. While hidden sessions are
+connected, `preflight()` refuses with `SESSIONS_HIDDEN` and `copyEpoch()` throws `IllegalStateException`, copying
+nothing; both messages name the grant.
+
+They refuse the same way while a session is connected with the PostgreSQL setting `track_activities` off. Such a session
+reports its transactions to no role, so the grant does not help: turn the setting on (`postgresql.conf`,
+`ALTER DATABASE`, `ALTER ROLE` or the session's own `SET`) and reconnect the session. Both messages then name the setting
+and the sessions' roles.
+
 ## Known limits
 
 - **Preview.** API, properties and table layout may change in a minor release.
@@ -580,6 +610,8 @@ prepared transaction holds the copy until it is committed or rolled back, and is
   measured 1.04× the classic engine's PostgreSQL CPU per order with one instance and 1.11× with two. Size the database
   for it.
 - **Aggregate types are strings** in the processor constructors and builders, not `AggregateType`.
+- **No upcasting.** The event revision is only stored. Convert old shapes in a shared `JSONEventSerializer` wrapper or in
+  the handler: [Enabling it with the starter](#enabling-it-with-the-starter).
 - **No polling, CDC, `EventStoreSubscriptionManager`, in-transaction event processors or multi-type subscriptions.**
 - **One `EventLog` per `DataSource`.**
 

@@ -24,6 +24,7 @@ import dk.trustworks.essentials.examples.webshop.payment.use_cases.record_captur
 import dk.trustworks.essentials.examples.webshop.payment.views.captures_awaiting_outcome.CaptureAwaitingOutcomeViewRepository
 import dk.trustworks.essentials.examples.webshop.sales.types.OrderId
 import dk.trustworks.essentials.reactive.command.CommandBus
+import dk.trustworks.essentials.examples.webshop.config.ProcessorOrderFlow
 import org.slf4j.LoggerFactory
 import org.springframework.scheduling.annotation.Scheduled
 import org.springframework.stereotype.Service
@@ -59,6 +60,7 @@ import java.time.OffsetDateTime
  * keep the moving parts visible.
  */
 @Service
+@ProcessorOrderFlow
 class CaptureReconciler(
     private val pendingCaptures: CaptureAwaitingOutcomeViewRepository,
     private val paymentGateway: PaymentGateway,

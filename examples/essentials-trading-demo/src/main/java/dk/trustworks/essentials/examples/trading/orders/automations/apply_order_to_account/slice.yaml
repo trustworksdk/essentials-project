@@ -4,7 +4,7 @@ kind: automation
 bc: orders
 owner: orders-team
 status: live
-summary: "Books every fill on the order's account and releases what is left of its hold or reservation when the order closes."
+summary: "Books every fill on the order's account and releases what is left of its hold or reservation when the order closes. Not running with trading-demo.orders.execution=workflow (profiles event-log,workflows): the OrderExecution workflow in external_systems/exchange does this work then."
 generator: essentials
 language: java
 

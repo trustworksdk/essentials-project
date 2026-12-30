@@ -22,7 +22,6 @@ import dk.trustworks.essentials.components.foundation.messaging.queue.operations
 import dk.trustworks.essentials.components.foundation.test.messaging.queue.test_data.*;
 import dk.trustworks.essentials.components.foundation.transaction.*;
 import dk.trustworks.essentials.components.foundation.types.CorrelationId;
-import dk.trustworks.essentials.shared.time.StopWatch;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.*;
 
@@ -31,7 +30,6 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
 
-import static dk.trustworks.essentials.shared.MessageFormatter.msg;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -105,8 +103,7 @@ public abstract class DurableQueuesLoadIT<DURABLE_QUEUES extends DurableQueues, 
                                                                   .setQueueMessageHandler(msgHandler)
                                                                   .build());
 
-        var count     = 20000;
-        var stopwatch = StopWatch.start();
+        var count = 20000;
         unitOfWorkFactory.usingUnitOfWork(uow -> {
             IntStream.range(0, count).forEach(i -> {
                 durableQueues.queueMessage(queueName,
@@ -115,7 +112,6 @@ public abstract class DurableQueuesLoadIT<DURABLE_QUEUES extends DurableQueues, 
                                                                          "trace_id", UUID.randomUUID().toString())));
             });
         });
-        System.out.println(msg("Queueing {} messages took {}", count, stopwatch.stop()));
 
         // The consumer runs while the messages are queued, so it may already have handled (and deleted) some by the
         // time we count. The handler counts before the message is acknowledged and deleted, so reading the handled

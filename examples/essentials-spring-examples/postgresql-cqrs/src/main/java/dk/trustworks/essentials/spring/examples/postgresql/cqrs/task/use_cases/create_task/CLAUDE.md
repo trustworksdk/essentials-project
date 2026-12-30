@@ -34,4 +34,4 @@ that the task was accepted — there is no view slice in this BC to poll.
 ## Tests
 - `src/test/java/.../cqrs/task/TaskProcessorIT.java#create_task_and_comment_in_same_unit_of_work`
   sends `CreateTask` on the command bus and asserts `TaskCreated` is persisted for the task id.
-  No unit tests exist in this module.
+  No unit tests exist for this slice.

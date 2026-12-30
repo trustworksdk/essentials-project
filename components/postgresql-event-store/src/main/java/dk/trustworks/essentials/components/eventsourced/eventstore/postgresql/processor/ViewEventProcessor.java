@@ -71,7 +71,7 @@ import static dk.trustworks.essentials.shared.MessageFormatter.msg;
  * <h3>Event Queuing</h3>
  * When events from the {@link EventStore} need to be queued for processing, they are converted to {@link OrderedMessage}s where:
  * <ul>
- *  <li>The event's {@link PersistedEvent#aggregateId()} becomes the {@link OrderedMessage#getKey()}</li>
+ *  <li>{@code <aggregateType>|<aggregateId>} becomes the {@link OrderedMessage#getKey()} in the queue (a {@link MessageHandler} method sees the plain {@link PersistedEvent#aggregateId()})</li>
  *  <li>The event's {@link PersistedEvent#eventOrder()} becomes the {@link OrderedMessage#getOrder()}</li>
  * </ul>
  * <p>
@@ -406,6 +406,7 @@ public abstract class ViewEventProcessor extends AbstractEventProcessor {
     /**
      * The longest a partial batch waits for more events before it is handled, when {@link #getDirectHandlingBatchSize()}
      * is above {@code 1}. Default {@link #DEFAULT_BATCH_MAX_LATENCY}.
+     * Counted from the batch's first event. While another batch is being handled a partial batch waits until that one ends.
      *
      * @return the maximum time a partial batch waits
      */
@@ -469,7 +470,7 @@ public abstract class ViewEventProcessor extends AbstractEventProcessor {
         }
         var             aggregateType = event.aggregateType();
         var             serializer    = resolveAggregateIdSerializer(aggregateType);
-        var             key           = serializer.serialize(event.aggregateId());
+        var             aggregateId   = serializer.serialize(event.aggregateId());
         var             order         = event.eventOrder().longValue();
         MessageMetaData meta          = null;
 
@@ -479,16 +480,16 @@ public abstract class ViewEventProcessor extends AbstractEventProcessor {
         }
         try {
             meta = new MessageMetaData(event.metaData().deserialize());
-            if ((keysQueuedInBatch != null && keysQueuedInBatch.contains(key)) || (!checkedUpFront && durableQueues.hasOrderedMessageQueuedForKey(durableQueueName, key))) {
-                logger.debug("[{}:{}] The queue already has ordered message queued for key '{}'. Queueing message with event-order '{}'", aggregateType, key, key, order);
+            if (isQueuedInBatch(keysQueuedInBatch, aggregateType, aggregateId) || (!checkedUpFront && isQueued(durableQueueName, aggregateType, aggregateId))) {
+                logger.debug("[{}:{}] The queue already has an ordered message queued for the aggregate. Queueing message with event-order '{}'", aggregateType, aggregateId, order);
                 durableQueues.queueMessage(durableQueueName,
-                                           new EventReferenceOrderedMessage(aggregateType, key, event.eventOrder(), meta));
+                                           new EventReferenceOrderedMessage(aggregateType, aggregateId, event.eventOrder(), meta));
                 if (keysQueuedInBatch != null) {
-                    keysQueuedInBatch.add(key);
+                    keysQueuedInBatch.add(PartitionedViewEventProcessor.qualifiedKey(aggregateType, aggregateId));
                 }
             } else {
                 var payload = event.event().deserialize();
-                var msg     = OrderedMessage.of(payload, key, order, meta);
+                var msg     = OrderedMessage.of(payload, aggregateId, order, meta);
                 CausationContext.where(event.eventId())
                                 .run(() -> handleDirectlyUnderSavepoint(msg));
             }
@@ -496,20 +497,40 @@ public abstract class ViewEventProcessor extends AbstractEventProcessor {
             throw e;
         } catch (Exception e) {
             logger.debug("[{}:{}] Direct handling failed for event '{}', enqueuing for retry.",
-                         aggregateType, key, event.event().getEventTypeOrNamePersistenceValue(), e);
+                         aggregateType, aggregateId, event.event().getEventTypeOrNamePersistenceValue(), e);
             durableQueues.queueMessage(durableQueueName, new EventReferenceOrderedMessage(
-                    aggregateType, key, event.eventOrder(), meta != null ? meta : new MessageMetaData()));
+                    aggregateType, aggregateId, event.eventOrder(), meta != null ? meta : new MessageMetaData()));
             if (keysQueuedInBatch != null) {
-                keysQueuedInBatch.add(key);
+                keysQueuedInBatch.add(PartitionedViewEventProcessor.qualifiedKey(aggregateType, aggregateId));
             }
         }
     }
 
     /**
-     * The keys of the batch's events - those this processor has a handler for - that the queue already holds an ordered
-     * message for, asked in one {@link DurableQueues#getKeysWithOrderedMessagesQueued(QueueName, Collection)} instead of
-     * once per event. Asked inside the batch's {@link UnitOfWork}, so an implementation answers it on that unit of
-     * work's connection. A batch of 100 used to ask up to 100 times, each a round trip and - on an engine that took its
+     * The keys an aggregate's events can be queued under: {@code <aggregateType>|<aggregateId>}, which this version queues
+     * them under, and the plain aggregate id, which versions up to 0.61.1 did - their retries and dead letters keep it.
+     */
+    private static List<String> possibleKeys(AggregateType aggregateType, String serializedAggregateId) {
+        return List.of(PartitionedViewEventProcessor.qualifiedKey(aggregateType, serializedAggregateId), serializedAggregateId);
+    }
+
+    /**
+     * Asks for both key forms in one call, which the PostgreSQL engines answer in one query: it is asked per event when
+     * handling event by event.
+     */
+    private boolean isQueued(QueueName queueName, AggregateType aggregateType, String serializedAggregateId) {
+        return !durableQueues.getKeysWithOrderedMessagesQueued(queueName, possibleKeys(aggregateType, serializedAggregateId)).isEmpty();
+    }
+
+    private static boolean isQueuedInBatch(Set<String> keysQueuedInBatch, AggregateType aggregateType, String serializedAggregateId) {
+        return keysQueuedInBatch != null && possibleKeys(aggregateType, serializedAggregateId).stream().anyMatch(keysQueuedInBatch::contains);
+    }
+
+    /**
+     * The keys of the batch's events - those this processor has a handler for, each in both forms, see
+     * {@link #possibleKeys(AggregateType, String)} - that the queue already holds an ordered message for, asked in one
+     * {@link DurableQueues#getKeysWithOrderedMessagesQueued(QueueName, Collection)} instead of once per event.
+     * Asked inside the batch's {@link UnitOfWork}, so an implementation answers it on that unit of work's connection. A batch of 100 used to ask up to 100 times, each a round trip and - on an engine that took its
      * own connection for it - a second pooled connection while the batch's sat idle in its transaction.
      *
      * @return the keys queued, or {@link Optional#empty()} if the queue could not answer, in which case every event asks for itself
@@ -519,7 +540,7 @@ public abstract class ViewEventProcessor extends AbstractEventProcessor {
         var keys = new LinkedHashSet<String>();
         for (var event : events) {
             if (!hasNoHandlerFor(patternMatchingMessageHandlerDelegate, event)) {
-                keys.add(resolveAggregateIdSerializer(event.aggregateType()).serialize(event.aggregateId()));
+                keys.addAll(possibleKeys(event.aggregateType(), resolveAggregateIdSerializer(event.aggregateType()).serialize(event.aggregateId())));
             }
         }
         if (keys.isEmpty()) {
@@ -721,7 +742,7 @@ public abstract class ViewEventProcessor extends AbstractEventProcessor {
             // Not started: no subscription exists to be past the event
             return true;
         }
-        return durableQueues.hasOrderedMessageQueuedForKey(queueName, serializedAggregateId);
+        return isQueued(queueName, aggregateType, serializedAggregateId);
     }
 
     @Override

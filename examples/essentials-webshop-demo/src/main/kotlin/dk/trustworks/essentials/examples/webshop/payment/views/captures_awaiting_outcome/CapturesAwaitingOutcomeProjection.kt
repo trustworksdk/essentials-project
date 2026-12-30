@@ -16,7 +16,6 @@
 
 package dk.trustworks.essentials.examples.webshop.payment.views.captures_awaiting_outcome
 
-import dk.trustworks.essentials.components.eventlog.processor.DeliveredEvent
 import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorDependencies
 import dk.trustworks.essentials.components.eventlog.processor.EventLogViewProcessor
 import dk.trustworks.essentials.components.eventlog.processor.ProjectionContext
@@ -47,7 +46,7 @@ class CapturesAwaitingOutcomeProjection(
 ) {
 
     @MessageHandler
-    fun on(e: FundsCaptureRequested, event: DeliveredEvent) {
+    fun on(e: FundsCaptureRequested) {
         repository.save(
             CaptureAwaitingOutcomeView(
                 id = e.id.toString(),
@@ -59,10 +58,10 @@ class CapturesAwaitingOutcomeProjection(
     }
 
     @MessageHandler
-    fun on(e: FundsCaptured, event: DeliveredEvent) = repository.deleteById(e.id.toString())
+    fun on(e: FundsCaptured) = repository.deleteById(e.id.toString())
 
     @MessageHandler
-    fun on(e: FundsCaptureFailed, event: DeliveredEvent) = repository.deleteById(e.id.toString())
+    fun on(e: FundsCaptureFailed) = repository.deleteById(e.id.toString())
 
     override fun onRebuild(context: ProjectionContext) {
         repository.deleteAll()

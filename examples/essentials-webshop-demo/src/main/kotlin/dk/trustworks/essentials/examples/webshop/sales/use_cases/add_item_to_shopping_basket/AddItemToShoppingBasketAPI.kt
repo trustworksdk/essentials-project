@@ -20,27 +20,35 @@ import dk.trustworks.essentials.examples.webshop.sales.events.ItemAddedToShoppin
 import dk.trustworks.essentials.examples.webshop.sales.types.ProductId
 import dk.trustworks.essentials.examples.webshop.sales.types.ShoppingBasketId
 import dk.trustworks.essentials.reactive.command.CommandBus
-import dk.trustworks.essentials.types.Amount
+import org.springframework.http.HttpStatus
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RestController
 
+/**
+ * The shopper says which product; the server says what it costs. The request has no price field, because whatever the
+ * browser sends is the shopper's to change.
+ */
 @RestController
-class AddItemToShoppingBasketAPI(private val commandBus: CommandBus) {
+class AddItemToShoppingBasketAPI(
+    private val commandBus: CommandBus,
+    private val productPriceLookup: ProductPriceLookup
+) {
 
-    data class AddItemRequest(val product: ProductId, val price: Amount)
+    data class AddItemRequest(val product: ProductId)
 
     @PostMapping("/api/shopping-baskets/{basketId}/items")
     fun addItem(
         @PathVariable basketId: ShoppingBasketId,
         @RequestBody request: AddItemRequest
     ): ResponseEntity<Void> {
+        val price = productPriceLookup.currentPriceOf(request.product)
         val event: ItemAddedToShoppingBasket? =
-            commandBus.send(AddItemToShoppingBasket(basketId, request.product, request.price))
+            commandBus.send(AddItemToShoppingBasket(basketId, request.product, price))
         // 201 when a line was added, 200 when the command was a no-op. Typing the result is also how the
         // caller learns the decider's answer at all - `send` returns whatever the decider returned.
-        return if (event != null) ResponseEntity.status(201).build() else ResponseEntity.ok().build()
+        return if (event != null) ResponseEntity.status(HttpStatus.CREATED).build() else ResponseEntity.ok().build()
     }
 }

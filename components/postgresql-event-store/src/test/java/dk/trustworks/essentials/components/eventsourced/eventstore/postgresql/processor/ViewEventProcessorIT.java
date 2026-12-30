@@ -37,6 +37,7 @@ import dk.trustworks.essentials.components.foundation.messaging.*;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.MessageHandlerInterceptor;
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.operation.InvokeMessageHandlerMethod;
 import dk.trustworks.essentials.components.foundation.messaging.queue.*;
+import dk.trustworks.essentials.components.foundation.messaging.queue.operations.QueueMessage;
 import dk.trustworks.essentials.components.foundation.postgresql.SqlExecutionTimeLogger;
 import dk.trustworks.essentials.components.foundation.reactive.command.*;
 import dk.trustworks.essentials.components.foundation.transaction.*;
@@ -335,7 +336,7 @@ public class ViewEventProcessorIT {
             @Override
             public void logAfterExecution(StatementContext context) {
                 var sql = context.getRenderedSql();
-                if (sql != null && sql.contains("delivery_mode = 'IN_ORDER'") && sql.contains("count(*)")) {
+                if (sql != null && sql.contains("delivery_mode = 'IN_ORDER'") && sql.contains("SELECT k.key FROM unnest(")) {
                     queuedForKeyChecks.incrementAndGet();
                 }
             }
@@ -422,7 +423,7 @@ public class ViewEventProcessorIT {
         assertThat(deadLetterMessages.get(0).getMessage()).isInstanceOf(OrderedMessage.class);
         assertThat(deadLetterMessages.get(0).getPayload()).isInstanceOf(AggregateType.class);
         assertThat(deadLetterMessages.get(0).getPayload()).isEqualTo(TEST_ORDERS);
-        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(orderId.toString());
+        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + orderId);
         assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getOrder()).isEqualTo(0);
     }
 
@@ -452,7 +453,7 @@ public class ViewEventProcessorIT {
         var deadLetterMessages = durableQueues.getDeadLetterMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);
         assertThat(deadLetterMessages).hasSize(1);
         assertThat(deadLetterMessages.get(0).getMessage()).isInstanceOf(OrderedMessage.class);
-        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(orderId.toString());
+        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + orderId);
         assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getOrder()).isEqualTo(0);
     }
 
@@ -493,7 +494,7 @@ public class ViewEventProcessorIT {
         // No polling: the barrier only returns once the queued redelivery has written the view row
         assertThat(testProcessor.getSqlFailureAttempts(orderId)).isEqualTo(2);
         assertThat(orderViewStatuses(orderId)).containsExactly("done");
-        assertThat(durableQueues.hasOrderedMessageQueuedForKey(testProcessor.getDurableQueueName(), orderId.toString())).isFalse();
+        assertThat(durableQueues.hasOrderedMessageQueuedForKey(testProcessor.getDurableQueueName(), TEST_ORDERS + "|" + orderId)).isFalse();
     }
 
     /**
@@ -857,7 +858,7 @@ public class ViewEventProcessorIT {
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .untilAsserted(() -> assertThat(durableQueues.getTotalDeadLetterMessagesQueuedFor(queueName)).isEqualTo(1));
         var deadLetterMessages = durableQueues.getDeadLetterMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);
-        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(orderId.toString());
+        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + orderId);
         assertThat(handleEventFailedEvents).isEmpty();
         assertOnlyTheOrderPlacedEventIsPersisted(orderId);
     }
@@ -902,7 +903,7 @@ public class ViewEventProcessorIT {
         Awaitility.waitAtMost(Duration.ofSeconds(10))
                   .untilAsserted(() -> assertThat(durableQueues.getTotalDeadLetterMessagesQueuedFor(queueName)).isEqualTo(1));
         var deadLetterMessages = durableQueues.getDeadLetterMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);
-        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(orderId.toString());
+        assertThat(((OrderedMessage) deadLetterMessages.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + orderId);
         assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isZero();
         assertThat(handleEventFailedEvents).isEmpty();
     }
@@ -959,7 +960,7 @@ public class ViewEventProcessorIT {
         assertThat(queuedMessages.get(0).getMessage()).isInstanceOf(OrderedMessage.class);
         assertThat(queuedMessages.get(0).getPayload()).isInstanceOf(AggregateType.class);
         assertThat(queuedMessages.get(0).getPayload()).isEqualTo(TEST_ORDERS);
-        assertThat(((OrderedMessage) queuedMessages.get(0).getMessage()).getKey()).isEqualTo(orderId.toString());
+        assertThat(((OrderedMessage) queuedMessages.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + orderId);
         // EventOrder 2: the handled event, not the passed-over OrderConfirmedEvent at 1
         assertThat(((OrderedMessage) queuedMessages.get(0).getMessage()).getOrder()).isEqualTo(2);
         assertThat(testProcessor.getOrderPlacedEventCounter().get()).as("handled directly despite the dead letter").isEqualTo(0);
@@ -1002,7 +1003,7 @@ public class ViewEventProcessorIT {
             assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isEqualTo(1);
         });
         var queued = durableQueues.getQueuedMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);
-        assertThat(((OrderedMessage) queued.get(0).getMessage()).getKey()).isEqualTo(failedId.toString());
+        assertThat(((OrderedMessage) queued.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + failedId);
         assertThat(((OrderedMessage) queued.get(0).getMessage()).getOrder()).isEqualTo(1);
         assertThat(countedFor(failedId)).as("queued behind the dead letter, not handled directly").isZero();
         assertThat(countedMoreThanOnce()).isZero();
@@ -1033,9 +1034,65 @@ public class ViewEventProcessorIT {
             assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isEqualTo(1);
         });
         var queued = durableQueues.getQueuedMessages(queueName, DurableQueues.QueueingSortOrder.ASC, 0, 10);
-        assertThat(((OrderedMessage) queued.get(0).getMessage()).getKey()).isEqualTo(failedId.toString());
+        assertThat(((OrderedMessage) queued.get(0).getMessage()).getKey()).isEqualTo(TEST_ORDERS + "|" + failedId);
         assertThat(((OrderedMessage) queued.get(0).getMessage()).getOrder()).isEqualTo(1);
         assertThat(countedFor(failedId)).as("queued behind the dead letter, not handled directly").isZero();
+    }
+
+    /**
+     * Up to 0.61.1 an event was queued under the plain aggregate id, and a message queued then keeps that key: the view
+     * handles it, and queues a new event of the aggregate - under the new key - instead of handling it directly
+     */
+    @Test
+    void an_event_is_queued_when_its_order_has_a_message_queued_under_the_key_of_an_earlier_version() {
+        assertEventIsQueuedWhenAMessageIsQueuedUnderThePlainAggregateId();
+        assertThat(durableQueues.getTotalMessagesQueuedFor(testProcessor.getDurableQueueName())).as("the delayed message").isEqualTo(1);
+    }
+
+    @Test
+    @WithDirectHandlingBatchSize(50)
+    void an_event_in_a_batch_is_queued_when_its_order_has_a_message_queued_under_the_key_of_an_earlier_version() {
+        assertEventIsQueuedWhenAMessageIsQueuedUnderThePlainAggregateId();
+        assertThat(durableQueues.getTotalMessagesQueuedFor(testProcessor.getDurableQueueName())).as("the delayed message").isEqualTo(1);
+    }
+
+    private void assertEventIsQueuedWhenAMessageIsQueuedUnderThePlainAggregateId() {
+        var queueName  = testProcessor.getDurableQueueName();
+        var queuedKeys = new CopyOnWriteArrayList<String>();
+        durableQueues.addInterceptor(new DurableQueuesInterceptor() {
+            @Override
+            public void setDurableQueues(DurableQueues ignored) {
+                // Only reads the operation
+            }
+
+            @Override
+            public QueueEntryId intercept(QueueMessage operation, InterceptorChain<QueueMessage, QueueEntryId, DurableQueuesInterceptor> interceptorChain) {
+                if (operation.getQueueName().equals(queueName) && operation.getMessage() instanceof OrderedMessage ordered) {
+                    queuedKeys.add(ordered.getKey());
+                }
+                return interceptorChain.proceed();
+            }
+        });
+        var orderId = EventProcessorIT.OrderId.random();
+        unitOfWorkFactory.usingUnitOfWork(uow -> eventStore.appendToStream(TEST_ORDERS, orderId, List.of(new EventProcessorIT.OrderPlacedEvent(orderId, COUNTED))));
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(countedFor(orderId)).isEqualTo(1));
+        assertThat(queuedKeys).as("nothing queued for the order: handled directly").isEmpty();
+
+        // As an earlier version queued it: the event at event order 0 under the plain aggregate id
+        durableQueues.queueMessage(queueName, plainKeyReference(orderId));
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(countedFor(orderId)).as("the earlier version's message is handled").isEqualTo(2));
+
+        durableQueues.queueMessage(queueName, plainKeyReference(orderId), Duration.ofHours(1));
+        queuedKeys.clear();
+        unitOfWorkFactory.usingUnitOfWork(uow -> eventStore.appendToStream(TEST_ORDERS, orderId, List.of(new EventProcessorIT.OrderPlacedEvent(orderId, COUNTED))));
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(countedFor(orderId)).isEqualTo(3));
+        assertThat(queuedKeys).as("queued, under the new key").containsExactly(TEST_ORDERS + "|" + orderId);
+        Awaitility.waitAtMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(durableQueues.getTotalMessagesQueuedFor(queueName)).isEqualTo(1));
+    }
+
+    private static OrderedMessage plainKeyReference(EventProcessorIT.OrderId orderId) {
+        return OrderedMessage.of(TEST_ORDERS, orderId.toString(), 0,
+                                 MessageMetaData.of(AbstractEventProcessor.EventReferenceOrderedMessage.EVENT_REFERENCE_METADATA_KEY, "true"));
     }
 
     /**

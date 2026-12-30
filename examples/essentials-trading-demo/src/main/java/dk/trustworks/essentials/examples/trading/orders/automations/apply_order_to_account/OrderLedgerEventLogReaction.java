@@ -24,6 +24,7 @@ import dk.trustworks.essentials.examples.trading.orders.config.OrderForwardingPr
 import dk.trustworks.essentials.examples.trading.orders.config.OrderProcessingProperties;
 import dk.trustworks.essentials.examples.trading.orders.events.*;
 import dk.trustworks.essentials.examples.trading.config.*;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Service;
 
 import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
@@ -32,8 +33,12 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  * Feeds {@link OrderLedgerProcessor} on the event-log engine: a {@link EventLogInboxProcessor} that forwards the events
  * from the event log into its inbox and hands each one to {@link OrderLedgerProcessor}, each handler in its own unit of work as
  * declared. Same processor name, inbox and handlers as {@link OrderLedgerClassicReaction}.
+ * <p>
+ * Not built when {@code trading-demo.orders.execution=workflow} (profile {@code workflows}): the {@code OrderExecution}
+ * durable workflow in {@code external_systems/exchange} then does this work, and exactly one of the two may run.
  */
 @EventLogEngine
+@ConditionalOnExpression("'${trading-demo.orders.execution:router}' != 'workflow'")
 @Service
 public class OrderLedgerEventLogReaction extends EventLogInboxProcessor {
     private final OrderLedgerProcessor      ledger;

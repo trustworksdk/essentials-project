@@ -15,6 +15,8 @@ mvn verify -pl examples/essentials-webshop-demo -am -Dfailsafe.forkCount=1 \
   -Dsurefire.failIfNoSpecifiedTests=false -Dfailsafe.failIfNoSpecifiedTests=false   # unit + ITs (Docker), upstream built but its tests skipped
 mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose
 #   shop: /shop/index.html   admin: /essentials/admin
+mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose,workflow
+#   same shop, order flow run by the durable workflow instead of the event processors (see below)
 mvn spring-boot:run -pl :essentials-webshop-demo -Dspring-boot.run.profiles=compose,compose-fresh
 #   same, but throws the data away on stop (down -v) — before a talk, or when old state confuses a run
 ./run-demo.sh            # same as the plain run; Ctrl-C stops the containers and KEEPS the data
@@ -34,6 +36,43 @@ an empty database every run. `down -v` changes nothing for `mvn verify`; it is o
 which persists across runs on purpose.
 
 `docs/ui-flow.md` — which command each shop-page button sends, and which projection feeds each panel (Mermaid + table).
+
+## Two versions of the order flow (E3)
+
+The flow after placement (hold, capture, re-asking an unanswered capture) exists twice, switched by
+`webshop-demo.order-flow` (`config/OrderFlow.kt`):
+
+- `processors` (default): `HoldFundsOnOrderPlacedPolicy`, `CaptureFundsWhenPackagedPolicy`, `CaptureReconciler`,
+  each marked `@ProcessorOrderFlow`. Everything under Gotchas about the payment automations is about these.
+- `workflow` (profile `workflow`, `application-workflow.yml`): the durable workflow `fulfilment/workflow/OrderFulfilment`
+  (Kotlin on the Java step DSL), its activities, and `OrderFulfilmentSignals`, the inbox processor that starts an
+  instance on `OrderPlaced` and turns later events into signals, each with event's id as signal id (inbox may deliver
+  an event twice). Beans marked `@WorkflowOrderFlow`.
+
+Both use the same deciders, commands, events, gateway and views, so they record the same events; `WebshopFlowIT` and
+`WebshopWorkflowFlowIT` run the same scenarios (`AbstractWebshopFlowIT`), each on its own container, and
+`OrderFulfilmentShadowTest` covers every path of the workflow without a database. Comparison and line counts:
+`docs/design/durable-workflows-e3-webshop-comparison.md`.
+
+- **Keep the two in step.** A change to the payment flow is made in both versions, or the ITs disagree. Add a
+  scenario to `AbstractWebshopFlowIT`, never to one subclass, unless it asserts one version's own bookkeeping.
+- **`OrderFulfilment` is a persisted contract.** Its history holds every message class in
+  `OrderFulfilmentMessages.kt` as JSON with its class name: never rename one, its package or a property while instances
+  run; change the flow as a new `WorkflowType` version. The definition stays pure: no services, no clock, value-type
+  fields only, so constants are top-level `private const val`s, not a `companion object`.
+- **No transaction during a gateway call, for free.** Every activity here is non-`transactional`: it runs with no unit
+  of work, and a command it sends commits on its own. Don't mark one `transactional = true` around a gateway call;
+  `RecordingPaymentGateway` would fail as it does for a `REQUIRED` capture handler.
+- **The payment terms come from the order summary view** (`LookUpPaymentTermsActivity`), retried until the view has
+  the placement; the answer is then fixed in the history. `OrderPlaced` still carries only the id.
+- **Never switch a database with orders in flight.** Neither version takes over the other's open orders. The
+  workflow's signal processor, like every inbox processor here, reads from the start of the event log, so switching an
+  existing database to `workflow` starts a workflow for every order ever placed and re-asks the gateway for holds
+  (the deciders keep the events correct; the gateway calls are real). Same caveat as "A new automation must not act on
+  history" below.
+- `essentials.workflows.activity-tokens.enabled: false` in the profile: no activity here completes from outside the
+  process. The admin console's *Workflows* view comes from the two `spring-boot-starter-durable-workflows-admin*`
+  starters and shows only with the engine on.
 
 ## Bounded contexts
 
@@ -126,8 +165,8 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   not a projection bug; "New basket" is the way on.
 - **Money loses its scale in the browser, not in the stack.** Column is `numeric(19,2)`, event JSON says
   `1999.50`, response body says `1999.50` — then `JSON.parse` makes it a binary double and it renders `1999.5`.
-  `shop/index.html` formats every money field through its own `money()` helper and posts prices as strings. Don't
-  "fix" the converter for this.
+  `shop/index.html` formats every money field through its own `money()` helper and posts add-product price as string.
+  Don't "fix" the converter for this.
 - **Money uses `config/MoneyAttributeConverter.kt`, not the framework's converter.**
   `AmountAttributeConverter` extends a base declared `AttributeConverter<T, Double>` → `double precision`
   column, `1999.50` back as `1999.5`, `sum()` in float. Ours maps to `numeric`; every money field names it plus
@@ -170,6 +209,10 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   method on `PaymentDetailsAdded`. Don't copy them onto it — second competing copy of permanent facts.
 - **`ItemRemovedFromShoppingBasket` carries removed unit's price.** Without it, basket view and checkout total each
   guess which unit left, both wrong when two units went in at different prices.
+- **Basket price comes from server, never from request.** `AddItemToShoppingBasketAPI` takes product id only;
+  `ProductPriceLookup` (same slice) reads last `HasProductPrice` event on `Products` stream, unknown product →
+  `ProductIsNotForSaleException` (409). Throw it inside `withUnitOfWork`, else no `UnitOfWorkException` wrapper → 500.
+  Not read from `products_for_sale_view`: internal to its slice, and lags.
 - **Decider sees only its own stream.** `PackageOrderDecider` can't check order was placed — that's `sales`'
   stream — and can't check the card cleared, which is `payment`'s. To-do view is the guard for both: it projects
   `CreditCardHoldRejected` onto the row, the API derives `BLOCKED`, and the screen offers no button. Same shape in
@@ -197,12 +240,20 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
   `nullable = false`), as `OrderSummaryView` and `OrderReadyForPackagingView` have: without it the slower save
   silently overwrites the other's columns with stale values (`WebshopFlowIT`'s capture scenario saw `paymentStatus`
   stay `NOT_REQUIRED` after `CreditCardHoldPlaced`). With it the stale page fails and is retried (10 ms backoff).
-  Consumer-facing: `LLM/LLM-traps.md#ess-152`.
+  Consumer-facing: `LLM/LLM-traps.md#ess-152`. Payment automations' rows `OrderAwaitingHold` and
+  `OrderAwaitingCapture` have same `@Version`: inbox keys hold aggregate type, so events of two types for one order
+  run concurrently once more than one consumer serves inbox (`numberOfParallelInboxMessageConsumers()` > 1, or
+  shard-owned queues with several instances; not demo default: `PostgresqlDurableQueues` = `SingleGlobalConsumer`,
+  one consumer). Slower save fails, inbox redelivers.
+  `HoldFundsOnOrderPlacedPolicy` must `saveAndFlush`: gateway call sits in same transaction, after save.
 - **Automations and the Kafka publisher** extend `EventLogInboxProcessor`: each event a handler takes is forwarded,
   exactly once, into the `Inbox` named after the processor, and consumed under the inbox's `RedeliveryPolicy` —
   so `WorkItemNotReadyException`/`CaptureNotYetRequestedException` retries, `UnitOfWorkMode.NONE`, `OrderedMessage`
   and the `IllegalArgumentException` permanent-error rule all behave as before. `withUnitOfWork` comes from the
   injected `EventStoreUnitOfWorkFactory` (Kotlin needs `{ _ -> }` to pick the function overload).
+- **`OrderShippedKafkaPublisher` waits for send result** — inbox deletes message when handler returns, so ignored
+  `KafkaTemplate.send` future = lost event. Keep `DELIVERY_TIMEOUT` < `SEND_RESULT_TIMEOUT`, and `MAX_BLOCK` +
+  `SEND_RESULT_TIMEOUT` < `message-handling-timeout` (30s); `OrderShippedKafkaPublisherTest` checks both.
 - **Deciders** are unchanged: `DeciderAndAggregateTypeConfigurator` takes `ConfigurableEventStore<*>`, which
   `EventLogEventStore` is.
 - **Event-log view handlers have no permanent-error list**: a failing view event is retried, then parked, then
@@ -213,7 +264,7 @@ external_systems/<slice>/`, plus `events/ types/ routing/ config/` as context's 
 
 ## Event model, in order
 
-```
+```text
 catalog   AddProduct                → ProductAdded               → products_for_sale (view)
           ChangeProductPrice        → ProductPriceChanged
 basket    AddItemToShoppingBasket   → ItemAddedToShoppingBasket   → shopping_basket (view)

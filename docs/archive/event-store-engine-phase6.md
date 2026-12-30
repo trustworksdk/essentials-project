@@ -472,6 +472,7 @@ S1 and CDC 3.0 (today's append path). WAL per event at 100 ev/s: 1 050 B backsto
 commit (one `CONTIGUOUS` page transaction per event per subscription instead of per batch), S1 1 053 B, CDC 2 174-2 178 B.
 
 **Verdict.**
+
 - Tier 1 below S1 at both `max-delay` values and at or below CDC, at every rate: **passes** by one to two orders of
   magnitude (p50 0.9-2.8 ms against S1's 48-338 ms and CDC's 27-33 ms; p99 2.2-6.0 ms against 103-805 ms and 56-61 ms).
   S1 does not improve on its 100 ms poll floor at 10 and 100 ev/s: a notification only shortens the *next* poll's delay.
@@ -607,6 +608,7 @@ distinct flush texts at 50 active types, above the 64-entry statement LRU. No de
 except the two test knobs in `ReaderLoop`.
 
 **Final verdict per row, after unit D (§10.8).** The maintainer chose "add coalescing, re-measure".
+
 - §7.1 latency (tier 1 below S1 and at or below CDC; tier 2 at or below tier 1; `CONTIGUOUS` within one woken probe wait
   of `FRESH`): **passes**, unchanged by unit D.
 - §7.1 reader statements per delivered event: **passes at 1 ev/s, fails at 100 ev/s** with every interval measured (0, 2
@@ -674,6 +676,7 @@ against its own NONE:
 No arm sampled a writer in `Lock:object`.
 
 **Verdict.**
+
 - **§7.2 passes at every interval in this run, including 0.** At 0, 20 writers cost −3.6 % and −5.3 %, against §10.2's
   −14.5 % and −6.3 %. Counting both measurements, the uncoalesced notifier stayed inside 10 % in 3 of 4 runs at 20
   writers: the VM's noise sits around the limit. The 2 ms interval cuts sends from about 10 000 to 486 a second

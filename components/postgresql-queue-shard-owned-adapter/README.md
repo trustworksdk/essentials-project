@@ -207,12 +207,13 @@ separator.** `decode` splits on the **last** colon — a `MessageId` never conta
 ### Browsing reports a stable order, not a chronological one
 
 `getQueuedMessages` pages this queue's rows ordered by `(lane, shard, sequence)` — which *is* the
-message id, so it satisfies the contract's "sort order for `getId()`" exactly. There is no global
+message id - in the direction the caller's `QueueingSortOrder` asks for. There is no global
 arrival order to report; each shard carries its own sequence. What it guarantees is the property paging
 needs: a row is never returned on two pages and never skipped between them.
 
-`PostgresqlDurableQueues` answers the same call in id order, which is equally not arrival order. **Do
-not present either engine's listing to an operator as "oldest first".**
+`PostgresqlDurableQueues` answers the same call ordered by the time each message was added. **Do not
+present this engine's listing of queued messages to an operator as "oldest first".** `getDeadLetterMessages`
+returns dead letters in the order they were dead-lettered, and ignores the `QueueingSortOrder`.
 
 ## The Partial `QueuedMessage`
 
@@ -346,7 +347,7 @@ their queues:
 | `<processorName>:queue` | `ViewEventProcessor.handlePersistedEvent` handles inline, queues only what it could not | an **error signal**. Zero is the healthy state |
 
 It is self-reinforcing in both directions: nothing enters a `ViewEventProcessor` queue unless inline
-handling throws, and once nothing is in it `hasOrderedMessageQueuedForKey` keeps answering false,
+handling throws, and once nothing is in it the check for already queued messages keeps finding none,
 which keeps the inline path in use.
 
 Measured on the demo: 2 254 account events, the projection current to within two seconds of the last

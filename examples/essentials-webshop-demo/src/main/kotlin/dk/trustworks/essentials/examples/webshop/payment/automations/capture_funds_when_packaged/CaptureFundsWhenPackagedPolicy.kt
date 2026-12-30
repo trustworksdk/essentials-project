@@ -23,7 +23,6 @@ import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.tr
 import dk.trustworks.essentials.components.foundation.messaging.eip.store_and_forward.Inboxes
 import dk.trustworks.essentials.components.foundation.messaging.MessageHandler
 import dk.trustworks.essentials.components.foundation.messaging.UnitOfWorkMode
-import dk.trustworks.essentials.components.foundation.messaging.queue.OrderedMessage
 import dk.trustworks.essentials.examples.webshop.payment.config.PaymentAggregateTypes
 import dk.trustworks.essentials.examples.webshop.payment.events.CreditCardHoldPlaced
 import dk.trustworks.essentials.examples.webshop.payment.events.FundsCaptureFailed
@@ -36,6 +35,7 @@ import dk.trustworks.essentials.examples.webshop.sales.types.OrderId
 import dk.trustworks.essentials.examples.webshop.shipping.config.ShippingAggregateTypes
 import dk.trustworks.essentials.examples.webshop.shipping.events.OrderPackagingRequested
 import dk.trustworks.essentials.reactive.command.CommandBus
+import dk.trustworks.essentials.examples.webshop.config.ProcessorOrderFlow
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 
@@ -84,6 +84,7 @@ import org.springframework.stereotype.Service
  *   simulated gateway's `capture-request-latency` is 800ms.
  */
 @Service
+@ProcessorOrderFlow
 class CaptureFundsWhenPackagedPolicy(
     dependencies: EventLogProcessorDependencies,
     inboxes: Inboxes,
@@ -115,20 +116,20 @@ class CaptureFundsWhenPackagedPolicy(
     override fun startFrom(): StartFrom = StartFrom.head()
 
     @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
-    fun on(e: CreditCardHoldPlaced, message: OrderedMessage) =
+    fun on(e: CreditCardHoldPlaced) =
         updateThenCapture(e.id) { it.authorizedAmount = e.amount }
 
     @MessageHandler(unitOfWork = UnitOfWorkMode.NONE)
-    fun on(e: OrderPackagingRequested, message: OrderedMessage) =
+    fun on(e: OrderPackagingRequested) =
         updateThenCapture(e.id) { it.packaged = true }
 
     @MessageHandler
-    fun on(e: FundsCaptured, message: OrderedMessage) {
+    fun on(e: FundsCaptured) {
         update(e.id) { it.outcome = "CAPTURED" }
     }
 
     @MessageHandler
-    fun on(e: FundsCaptureFailed, message: OrderedMessage) {
+    fun on(e: FundsCaptureFailed) {
         update(e.id) { it.outcome = "FAILED" }
     }
 
@@ -148,6 +149,10 @@ class CaptureFundsWhenPackagedPolicy(
         callGateway(orderId, requested)
     }
 
+    /**
+     * A stale row fails at the latest when the unit of work commits ([OrderAwaitingCapture.version]). That is before
+     * the gateway call in [updateThenCapture], so no flush is needed here.
+     */
     private fun update(orderId: OrderId, change: (OrderAwaitingCapture) -> Unit): OrderAwaitingCapture {
         val row = awaitingCapture.findById(orderId.toString())
             .orElseGet { OrderAwaitingCapture(id = orderId.toString()) }

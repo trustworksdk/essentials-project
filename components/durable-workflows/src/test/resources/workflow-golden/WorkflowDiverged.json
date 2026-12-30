@@ -1,0 +1,7 @@
+{
+  "eventName" : "wf.WorkflowDiverged",
+  "payload" : {
+    "reason" : "step 'reserve' is in the history with another request",
+    "at" : "2026-12-14T09:00:00.123456Z"
+  }
+}

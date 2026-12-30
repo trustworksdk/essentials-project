@@ -18,8 +18,10 @@ package dk.trustworks.essentials.components.eventlog.migration;
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.*;
 import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.*;
 
 import static dk.trustworks.essentials.components.eventlog.migration.MigrationMutant.*;
@@ -117,6 +119,121 @@ class MigrationEpochIT extends AbstractMigrationIT {
         }
         assertThat(migration.copyEpoch().rows()).isEqualTo(12);
         assertThat(differingRows(old, TYPE, oldMax(old, TYPE))).isZero();
+    }
+
+    @Test
+    void the_epoch_refuses_while_another_roles_transactions_are_hidden() throws Exception {
+        // PostgreSQL redacts xact_start for another role's session: the epoch took the held append for no transaction, copied
+        // past its global_order, and the append, committed afterwards below copied_through, was never copied
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        old.streams(TYPE, 2, 5);                                   // 1-10
+        migration(old).prepare();
+        var held = old.held(TYPE);                                 // 11, in flight
+        held.awaitInserted();
+        old.stream(TYPE, 1);                                       // 12, committed
+        execute("CREATE ROLE migrator LOGIN PASSWORD 'migrator'");
+        try {
+            execute("GRANT ALL ON SCHEMA public TO migrator");
+            execute("GRANT ALL ON ALL TABLES IN SCHEMA public TO migrator");
+            execute("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO migrator");
+            var asMigrator = new PGSimpleDataSource();
+            asMigrator.setUrl(postgres.getJdbcUrl());
+            asMigrator.setUser("migrator");
+            asMigrator.setPassword("migrator");
+            var settings  = CopySettings.defaults().withEpochWaitTimeout(Duration.ofMillis(300));
+            var migration = new Migration(new MigrationPlan(asMigrator, eventLog, List.of(SourceTable.of(TYPE, old.table(TYPE))), settings));
+
+            assertThatThrownBy(migration::copyEpoch).isInstanceOf(IllegalStateException.class).hasMessageContaining("GRANT pg_read_all_stats TO migrator");
+            assertThat(migration.status(TYPE).orElseThrow().copiedThrough()).isZero();
+            assertThat(migration.preflight().planRefusals()).extracting(PreflightReport.Refusal::kind).containsExactly(PreflightReport.RefusalKind.SESSIONS_HIDDEN);
+
+            // Membership of the other role shows its sessions too: the epoch sees the held append and waits for it
+            execute("GRANT \"" + postgres.getUsername() + "\" TO migrator");
+            assertThat(migration.preflight().passed()).as("no grant needed when nothing is hidden").isTrue();
+            assertThat(migration.copyEpoch().blockers()).as("seen as a member of the old engine's role").isNotEmpty();
+            execute("REVOKE \"" + postgres.getUsername() + "\" FROM migrator");
+
+            execute("GRANT pg_read_all_stats TO migrator");
+            assertThat(migration.copyEpoch().blockers()).as("seen with pg_read_all_stats").isNotEmpty();
+            held.releaseAndJoin();
+            assertThat(migration.copyEpoch().rows()).isEqualTo(12);
+            assertThat(differingRows(old, TYPE, oldMax(old, TYPE))).isZero();
+        } finally {
+            held.releaseAndJoin();
+            execute("DROP OWNED BY migrator");
+            execute("DROP ROLE migrator");
+        }
+    }
+
+    @Test
+    void the_epoch_refuses_while_a_session_with_track_activities_off_has_an_append_in_flight() throws Exception {
+        // Such a session reports no xact_start, not even to a superuser: the epoch took the held append for no transaction
+        // and copied past its global_order
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        old.streams(TYPE, 2, 5);                                   // 1-10
+        var migration = migration(old);
+        migration.prepare();
+        var role = "\"" + postgres.getUsername() + "\"";
+        execute("ALTER ROLE " + role + " SET track_activities = off");
+        HeldWriter held;
+        try {
+            held = old.held(TYPE);                                 // 11, in flight
+            held.awaitInserted();
+        } finally {
+            execute("ALTER ROLE " + role + " RESET track_activities");
+        }
+        try {
+            old.stream(TYPE, 1);                                   // 12, committed
+            assertThatThrownBy(migration::copyEpoch).isInstanceOf(IllegalStateException.class)
+                                                    .hasMessageContaining("track_activities")
+                                                    .hasMessageContaining("roles: " + postgres.getUsername())
+                                                    .hasMessageNotContaining("GRANT");
+            assertThat(migration.status(TYPE).orElseThrow().copiedThrough()).isZero();
+            assertThat(migration.preflight().planRefusals()).extracting(PreflightReport.Refusal::kind).containsExactly(PreflightReport.RefusalKind.SESSIONS_HIDDEN);
+        } finally {
+            held.releaseAndJoin();
+        }
+        assertThat(migration.copyEpoch().rows()).isEqualTo(12);
+        assertThat(differingRows(old, TYPE, oldMax(old, TYPE))).isZero();
+    }
+
+    @Test
+    void preflight_refuses_a_transaction_begun_before_its_session_turned_track_activities_on() throws Exception {
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        try (var session = dataSource.getConnection(); var statement = session.createStatement()) {
+            statement.execute("SET track_activities = off");
+            session.setAutoCommit(false);
+            statement.execute("SELECT 1");
+            statement.execute("SET track_activities = on");
+            assertThat(migration(old).preflight().planRefusals()).extracting(PreflightReport.Refusal::kind).containsExactly(PreflightReport.RefusalKind.SESSIONS_HIDDEN);
+            session.commit();
+            assertThat(migration(old).preflight().passed()).isTrue();
+        }
+    }
+
+    @Test
+    void the_epoch_refuses_when_a_transaction_it_waits_for_turns_track_activities_off() throws Exception {
+        var old = new OldEngine(IdentifierColumnType.TEXT, JSONColumnType.JSONB, TYPE);
+        old.streams(TYPE, 2, 5);
+        var migration = migration(CopySettings.defaults().withEpochWaitTimeout(Duration.ofSeconds(20)), old);
+        migration.prepare();
+        try (var session = dataSource.getConnection(); var statement = session.createStatement()) {
+            session.setAutoCommit(false);
+            statement.execute("SELECT 1");
+            var epoch = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return migration.copyEpoch();
+                } catch (Exception e) {
+                    throw new CompletionException(e);
+                }
+            });
+            // The epoch's connection has asked for older transactions at least once
+            await(() -> queryLong("SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%pg_prepared_xacts%'") > 0, Duration.ofSeconds(10));
+            statement.execute("SET track_activities = off");
+            assertThatThrownBy(() -> epoch.get(30, TimeUnit.SECONDS)).hasCauseInstanceOf(IllegalStateException.class).hasMessageContaining("track_activities");
+            session.rollback();
+        }
+        assertThat(migration.status(TYPE).orElseThrow().copiedThrough()).isZero();
     }
 
     @Test

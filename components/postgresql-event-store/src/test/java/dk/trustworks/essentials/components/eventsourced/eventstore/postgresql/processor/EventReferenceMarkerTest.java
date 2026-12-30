@@ -53,7 +53,26 @@ class EventReferenceMarkerTest {
                                                             .build());
 
         assertThat(api.referencedAggregateType()).isEqualTo("Payments");
-        assertThat(api.orderedMessageKey()).isEqualTo("payment-1042");
+        assertThat(api.orderedMessageKey()).as("the aggregate id, not the key in the queue").isEqualTo("payment-1042");
         assertThat(api.orderedMessageOrder()).isEqualTo(2L);
+    }
+
+    @Test
+    void events_of_two_aggregate_types_sharing_an_id_and_event_order_have_different_keys() {
+        var payment = new AbstractEventProcessor.EventReferenceOrderedMessage(AggregateType.of("Payments"), "1042", EventOrder.of(2));
+        var refund  = new EventProcessor.EventReferenceOrderedMessage(AggregateType.of("Refunds"), "1042", EventOrder.of(2));
+
+        assertThat(payment.getKey()).isEqualTo("Payments|1042");
+        assertThat(refund.getKey()).isEqualTo("Refunds|1042");
+    }
+
+    @Test
+    void the_aggregate_id_is_read_from_the_key_of_this_and_of_an_earlier_version() {
+        var payments = AggregateType.of("Payments");
+
+        assertThat(AbstractEventProcessor.EventReferenceOrderedMessage.serializedAggregateId(payments, OrderedMessage.of(payments, "Payments|1042", 2))).isEqualTo("1042");
+        assertThat(AbstractEventProcessor.EventReferenceOrderedMessage.serializedAggregateId(payments, OrderedMessage.of(payments, "1042", 2))).isEqualTo("1042");
+        assertThat(AbstractEventProcessor.EventReferenceOrderedMessage.serializedAggregateId(payments, OrderedMessage.of(payments, "Payments|Payments|1042", 2)))
+                .as("only the first prefix is the key's").isEqualTo("Payments|1042");
     }
 }

@@ -42,5 +42,5 @@ it is not auto-configuration. Dropping that import turns these endpoints into HT
 
 ## Tests
 `views/account_balance/AccountBalanceViewIT` covers catch-up, the folded balance, and the idempotency
-invariant. There is no unit test — this module has none. Note that with no `open_account` command slice
+invariant. This slice has no unit test. Note that with no `open_account` command slice
 (see the BC `CLAUDE.md`), the test has to open accounts through `Accounts.openNewAccount` directly.

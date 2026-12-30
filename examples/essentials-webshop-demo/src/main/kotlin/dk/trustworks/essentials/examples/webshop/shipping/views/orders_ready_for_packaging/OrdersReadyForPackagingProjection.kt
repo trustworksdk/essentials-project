@@ -16,7 +16,6 @@
 
 package dk.trustworks.essentials.examples.webshop.shipping.views.orders_ready_for_packaging
 
-import dk.trustworks.essentials.components.eventlog.processor.DeliveredEvent
 import dk.trustworks.essentials.components.eventlog.processor.EventLogProcessorDependencies
 import dk.trustworks.essentials.components.eventlog.processor.EventLogViewProcessor
 import dk.trustworks.essentials.components.eventlog.processor.ProjectionContext
@@ -62,6 +61,7 @@ import org.springframework.stereotype.Service
  * and no handler needs to compare event orders.
  */
 @Service
+@Suppress("TooManyFunctions") // one handler per event type the packing list is built from; they all maintain the same row
 class OrdersReadyForPackagingProjection(
     dependencies: EventLogProcessorDependencies,
     private val repository: OrderReadyForPackagingViewRepository
@@ -76,7 +76,7 @@ class OrdersReadyForPackagingProjection(
     }
 
     @MessageHandler
-    fun on(e: ShippingDetailsAdded, event: DeliveredEvent) =
+    fun on(e: ShippingDetailsAdded) =
         update(e.id.toString()) {
             // Also the correction case: overwriting both fields with the event's own values is idempotent, so a
             // corrected address needs no special handling and no event-order comparison.
@@ -85,11 +85,11 @@ class OrdersReadyForPackagingProjection(
         }
 
     @MessageHandler
-    fun on(e: OrderPlaced, event: DeliveredEvent) =
+    fun on(e: OrderPlaced) =
         update(e.id.toString()) { it.readyToPack = true }
 
     @MessageHandler
-    fun on(e: CreditCardHoldRejected, event: DeliveredEvent) =
+    fun on(e: CreditCardHoldRejected) =
         // The work item stays on the list and stops being actionable. Dropping it instead would hide an order
         // that someone still has to decide about, which is how a customer ends up waiting for a parcel nobody
         // is ever going to pack.
@@ -99,13 +99,13 @@ class OrdersReadyForPackagingProjection(
         }
 
     @MessageHandler
-    fun on(e: CreditCardHoldPlaced, event: DeliveredEvent) =
+    fun on(e: CreditCardHoldPlaced) =
         // An authorization after an earlier decline unblocks the row, and on the far more common first-time
         // authorization this writes the null that was already there.
         update(e.id.toString()) { it.paymentDeclineReason = null }
 
     @MessageHandler
-    fun on(e: PaymentDetailsAdded, event: DeliveredEvent) =
+    fun on(e: PaymentDetailsAdded) =
         // An order that is not paid by card has nothing to capture, so nothing for dispatch to wait for. This
         // is the one line that keeps the settlement gate from stranding every invoice order on the bench.
         update(e.id.toString()) {
@@ -115,14 +115,14 @@ class OrdersReadyForPackagingProjection(
         }
 
     @MessageHandler
-    fun on(e: FundsCaptured, event: DeliveredEvent) =
+    fun on(e: FundsCaptured) =
         update(e.id.toString()) {
             it.paymentSettled = true
             it.captureFailureReason = null
         }
 
     @MessageHandler
-    fun on(e: FundsCaptureFailed, event: DeliveredEvent) =
+    fun on(e: FundsCaptureFailed) =
         // The parcel is packed and the money is not coming. Nothing here undoes the packing - it stops the
         // dispatch, which is the only step that has not happened yet and the only one that is still cheap.
         update(e.id.toString()) {
@@ -131,18 +131,18 @@ class OrdersReadyForPackagingProjection(
         }
 
     @MessageHandler
-    fun on(e: OrderPackagingRequested, event: DeliveredEvent) =
+    fun on(e: OrderPackagingRequested) =
         update(e.id.toString()) { it.packaged = true }
 
     @MessageHandler
-    fun on(e: OrderShipped, event: DeliveredEvent) {
+    fun on(e: OrderShipped) {
         // The work is finished, so the row leaves the list. Deleting an already-deleted row is a no-op, which is
         // what makes this handler idempotent without a version check.
         repository.deleteById(e.id.toString())
     }
 
     @MessageHandler
-    fun on(e: OrderCancelled, event: DeliveredEvent) {
+    fun on(e: OrderCancelled) {
         // `sales` called the order off. `shipping` was not asked to do this and holds no opinion about why - it
         // simply stops carrying work that no longer needs doing.
         logger.info("Order '{}' was cancelled by sales - dropping it from the packing list", e.id)

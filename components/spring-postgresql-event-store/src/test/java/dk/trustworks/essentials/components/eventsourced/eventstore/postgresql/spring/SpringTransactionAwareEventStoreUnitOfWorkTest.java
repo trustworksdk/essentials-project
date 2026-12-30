@@ -18,15 +18,17 @@ package dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.s
 
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.eventstream.PersistedEvent;
 import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.spring.SpringTransactionAwareEventStoreUnitOfWorkFactory.SpringTransactionAwareEventStoreUnitOfWork;
+import dk.trustworks.essentials.components.eventsourced.eventstore.postgresql.transaction.*;
 import dk.trustworks.essentials.components.foundation.transaction.*;
 import org.jdbi.v3.core.Jdbi;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import java.sql.SQLException;
-import java.util.List;
+import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -110,6 +112,68 @@ class SpringTransactionAwareEventStoreUnitOfWorkTest {
         unitOfWork.registerLifecycleCallbackForResource("unknown", new NoOpCallback<String>());
 
         assertThat(unitOfWork.hasLifecycleCallbackResourcesWithPendingChanges()).isTrue();
+    }
+
+    /**
+     * A callback (the event bus' synchronous subscribers) that appends directly to the event store registers no resource,
+     * so nothing else would report the events it appended before the commit
+     */
+    @Test
+    void events_appended_by_a_before_commit_callback_get_their_own_before_commit_round() {
+        var first    = mock(PersistedEvent.class);
+        var second   = mock(PersistedEvent.class);
+        var callback = new RecordingPersistedEventsCallback() {
+            @Override
+            public void beforeCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+                super.beforeCommit(unitOfWork, persistedEvents);
+                if (persistedEvents.contains(first)) {
+                    unitOfWork.registerEventsPersisted(List.of(second));
+                }
+            }
+        };
+        unitOfWorkFactory.registerPersistedEventsCommitLifeCycleCallback(callback);
+        var unitOfWork = new SpringTransactionAwareEventStoreUnitOfWork(unitOfWorkFactory);
+        unitOfWork.registerEventsPersisted(List.of(first));
+
+        unitOfWorkFactory.beforeCommitAfterCallingLifecycleCallbackResources(unitOfWork);
+        unitOfWorkFactory.afterCommitAfterCallingLifecycleCallbackResources(unitOfWork);
+
+        assertThat(callback.beforeCommit).containsExactly(List.of(first), List.of(second));
+        assertThat(callback.committed).containsExactly(List.of(first, second));
+    }
+
+    @Test
+    void a_callback_that_appends_in_every_round_fails_the_commit_instead_of_looping_forever() {
+        unitOfWorkFactory.registerPersistedEventsCommitLifeCycleCallback(new RecordingPersistedEventsCallback() {
+            @Override
+            public void beforeCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+                unitOfWork.registerEventsPersisted(List.of(mock(PersistedEvent.class)));
+            }
+        });
+        var unitOfWork = new SpringTransactionAwareEventStoreUnitOfWork(unitOfWorkFactory);
+
+        assertThatThrownBy(() -> unitOfWorkFactory.beforeCommitAfterCallingLifecycleCallbackResources(unitOfWork))
+                .isInstanceOf(UnitOfWorkException.class)
+                .hasMessageContaining("rounds of beforeCommit");
+    }
+
+    private static class RecordingPersistedEventsCallback implements PersistedEventsCommitLifecycleCallback {
+        final List<List<PersistedEvent>> beforeCommit = new ArrayList<>();
+        final List<List<PersistedEvent>> committed    = new ArrayList<>();
+
+        @Override
+        public void beforeCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+            beforeCommit.add(List.copyOf(persistedEvents));
+        }
+
+        @Override
+        public void afterCommit(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+            committed.add(List.copyOf(persistedEvents));
+        }
+
+        @Override
+        public void afterRollback(EventStoreUnitOfWork unitOfWork, List<PersistedEvent> persistedEvents) {
+        }
     }
 
     private static class PendingWhenStartsWithChangedCallback extends NoOpCallback<String> {

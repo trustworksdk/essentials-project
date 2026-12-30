@@ -50,7 +50,7 @@
              the framework's tests: the default build skips them and runs the demo's unit tests only. Run them with
              -Ddemo.its (the demo-its profile below), e.g. `mvn verify -pl examples/essentials-trading-demo -Ddemo.its`. -->
         <skipITs>true</skipITs>
-        <loki-logback-appender.version>2.1.0</loki-logback-appender.version>
+        <loki-logback-appender.version>2.1.1</loki-logback-appender.version>
         <!-- The simulators' OpenAPI documents are copied into src/main/openapi, so the build needs nothing outside this
              repository. This is the version they were copied from; refresh them with
              `mvn -pl examples/essentials-trading-demo initialize -P refresh-simulator-specs` after raising it. -->
@@ -74,6 +74,33 @@
         <dependency>
             <groupId>dk.trustworks.essentials.components</groupId>
             <artifactId>spring-boot-starter-postgresql-event-log</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!--
+            Durable workflows (unreleased, design/durable-workflows): E2, the order lifecycle, runs here on the event-log
+            profile next to a hand-written baseline (_durable_workflows/, phase 11 of the plan). Off unless
+            essentials.workflows.enabled=true (the `workflows` profile sets it).
+        -->
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>spring-boot-starter-durable-workflows</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>durable-workflows</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!-- The console's Workflows page (instances, timeline, flow) and the admin API behind it. Both stay inert unless
+             the workflows profile registers the engine: the API is conditional on the EventLogDurableWorkflows bean. -->
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>spring-boot-starter-durable-workflows-admin</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>dk.trustworks.essentials.components</groupId>
+            <artifactId>spring-boot-starter-durable-workflows-admin-ui</artifactId>
             <version>${project.version}</version>
         </dependency>
         <!--

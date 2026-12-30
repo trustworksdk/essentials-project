@@ -1235,7 +1235,7 @@ export default defineConfig({
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.1.2</version>
+        <version>4.1.4</version>
         <relativePath/>
     </parent>
 
@@ -1268,7 +1268,7 @@ export default defineConfig({
         <awaitility.version>4.3.0</awaitility.version>
         <!-- The MongoDB driver, held above Spring Boot's managed release as Essentials itself is built and
              tested; Spring Boot imports the driver BOM at this property. -->
-        <mongodb.version>5.13.0</mongodb.version>
+        <mongodb.version>5.17.0</mongodb.version>
         <!-- Not managed by Spring Boot: imported as BOMs below. -->
         <jdbi3-bom.version>3.55.0</jdbi3-bom.version>
         <jqwik.version>1.9.3</jqwik.version>

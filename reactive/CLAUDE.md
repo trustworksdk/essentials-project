@@ -6,7 +6,7 @@ In-process event bus + command bus for JVM-local messaging. Maven: `essentials-r
 
 | Package | Contents |
 |---------|----------|
-| `dk.trustworks.essentials.reactive` | `EventBus`, `LocalEventBus`, `EventHandler`, `AnnotatedEventHandler`, `Handler`, `OnErrorHandler` |
+| `dk.trustworks.essentials.reactive` | `EventBus`, `LocalEventBus`, `EventHandler`, `EventHandlerOrder`, `AnnotatedEventHandler`, `Handler`, `OnErrorHandler` |
 | `dk.trustworks.essentials.reactive.command` | `CommandBus`, `LocalCommandBus`, `AbstractCommandBus`, `CommandHandler`, `AnnotatedCommandHandler`, `CmdHandler`, `SendAndDontWaitErrorHandler` + exception types |
 | `dk.trustworks.essentials.reactive.command.interceptor` | `CommandBusInterceptor`, `CommandBusInterceptorChain` |
 | `dk.trustworks.essentials.reactive.spring` | `ReactiveHandlersBeanPostProcessor`, `AsyncEventHandler` annotation |
@@ -15,7 +15,7 @@ In-process event bus + command bus for JVM-local messaging. Maven: `essentials-r
 
 | Class | Internal role |
 |-------|---------------|
-| `LocalEventBus` | `Sinks.Many` multicast with `onBackpressureBuffer`; single shared `Flux` fan-out to per-subscriber `flatMap` chains; sync subscribers called inline on publisher thread |
+| `LocalEventBus` | `Sinks.Many` multicast with `onBackpressureBuffer`; single shared `Flux` fan-out to per-subscriber `flatMap` chains; sync subscribers called inline on publisher thread, sorted by `@EventHandlerOrder` (ties: registration order) |
 | `AnnotatedEventHandler` | Wraps `PatternMatchingMethodInvoker` + `SingleArgumentAnnotatedMethodPatternMatcher`; dispatches to most-specific `@Handler` method; unmatched events silently ignored |
 | `AbstractCommandBus` | Maintains `commandHandlers` (`CopyOnWriteArraySet`, registration order) + `ConcurrentMap` type→handler cache; add/remove change both under `commandHandlerRegistrationLock`'s write lock, a cache miss resolves under its read lock; WARNs on add when `findCommandTypesHandledByMoreThanOneCommandHandler` finds an overlap; runs interceptor chain via `CommandBusInterceptorChain.newInterceptorChain` |
 | `LocalCommandBus` | Concrete `AbstractCommandBus`; `sendAndDontWait` = fire-and-forget via `Mono.fromCallable` on `boundedElastic`; delayed send via single-thread `ScheduledExecutorService` |

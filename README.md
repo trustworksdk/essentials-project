@@ -569,6 +569,8 @@ Components [LLM Documentation](LLM/LLM-components.md)
 |---------|------------------|-------------------|
 | [spring-boot-starter-postgresql](components/spring-boot-starter-postgresql/README.md) | UnitOfWork, FencedLocks, DurableQueues, Inbox/Outbox, CommandBus | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
 | [spring-boot-starter-postgresql-event-store](components/spring-boot-starter-postgresql-event-store/README.md) | All above + EventStore, Subscriptions, EventProcessors, Aggregates | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
+| [spring-boot-starter-postgresql-event-log](components/spring-boot-starter-postgresql-event-log/README.md) | **Preview, off by default.** With `essentials.event-log.enabled=true`: `spring-boot-starter-postgresql`'s components + the new event store engine (`EventLog`) and its `EventStore` adapter. Runs instead of the classic event store, never beside it on the same aggregate types | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
+| [spring-boot-starter-durable-workflows](components/durable-workflows/README.md#modules) | **Unreleased, not on Maven Central.** With `essentials.workflows.enabled=true`: the workflow engine on top of `spring-boot-starter-postgresql-event-log` | [LLM](LLM/LLM-durable-workflows.md#enabling-it-with-the-starter) |
 | [spring-boot-starter-mongodb](components/spring-boot-starter-mongodb/README.md) | MongoDB equivalents of foundation components | [LLM](LLM/LLM-spring-boot-starter-modules.md) |
 
 **Component Modules:**
@@ -576,6 +578,10 @@ Components [LLM Documentation](LLM/LLM-components.md)
 | Module | Purpose                                                       | LLM Documentation |
 |--------|---------------------------------------------------------------|-------------------|
 | [postgresql-event-store](components/postgresql-event-store/README.md) | Full-featured Event Store with subscriptions, gap handling, and optional Hybrid CDC (`pgoutput` default, `wal2json` optional) | [LLM](LLM/LLM-postgresql-event-store.md) |
+| [postgresql-event-log](components/postgresql-event-log/README.md) | **Preview.** New event store engine: append, stream loads and subscriptions without CDC or a gap handler. Runs instead of `postgresql-event-store`, never beside it on the same aggregate types | [LLM](LLM/LLM-postgresql-event-log.md) |
+| [postgresql-event-log-processor](components/postgresql-event-log-processor/README.md) | **Preview.** Processors for the new engine (`EventLogViewProcessor`, `EventLogReactor`, `EventLogInboxProcessor`, `EventLogPartitionedViewProcessor`) and its `EventStore` adapter (`EventLogEventStore`) | [LLM](LLM/LLM-postgresql-event-log.md) |
+| [postgresql-event-log-migration](components/postgresql-event-log-migration/README.md) | **Preview.** Moves aggregate types one way from the classic event store's tables to the new engine's, in the same database | [LLM](LLM/LLM-postgresql-event-log.md#migrating-existing-data) |
+| [durable-workflows](components/durable-workflows/README.md) | **Unreleased, not on Maven Central.** Long-running processes as plain Java on the event log: durable steps, timers, signals, compensation, versioning and shadow runs | [LLM](LLM/LLM-durable-workflows.md) |
 | [eventsourced-aggregates](components/eventsourced-aggregates/README.md) | AggregateRoot, Decider, Evolver patterns for DDD              | [LLM](LLM/LLM-eventsourced-aggregates.md) |
 | [postgresql-distributed-fenced-lock](components/postgresql-distributed-fenced-lock/README.md) | PostgreSQL distributed locking with fence tokens              | [LLM](LLM/LLM-postgresql-distributed-fenced-lock.md) |
 | [postgresql-queue](components/postgresql-queue/README.md) | PostgreSQL durable message queues with retry and DLQ          | [LLM](LLM/LLM-postgresql-queue.md) |
@@ -818,7 +824,7 @@ carry major version 69 and a Java 21 runtime rejects them with `UnsupportedClass
 itself requires JDK 25–27 (`maven-enforcer` pins `[25,28)`); CI runs the full build on JDK 25 and the unit tests on
 JDK 26 and 27.
 
-**Spring Boot 4.1.x.** The starters resolve `org.springframework.boot:spring-boot:4.1.2`. Spring Boot 3.x is not
+**Spring Boot 4.1.x.** The starters resolve `org.springframework.boot:spring-boot:4.1.4`. Spring Boot 3.x is not
 supported — 4.0 moved to Jackson 3 and Jakarta EE 11, so a 3.x application cannot consume these starters unchanged.
 
 **PostgreSQL 15+.** Essentials supports the PostgreSQL majors the PostgreSQL community still patches

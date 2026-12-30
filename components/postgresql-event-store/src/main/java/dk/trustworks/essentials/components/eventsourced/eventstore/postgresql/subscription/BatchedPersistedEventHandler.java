@@ -49,12 +49,13 @@ public interface BatchedPersistedEventHandler {
      * and is automatically retried for IO related exceptions according to the retry policy
      * configured in the {@link BatchedPersistedEventSubscriber}.
      * <p>
-     * The method can return an integer indicating the number of events to request from
-     * the event store after processing this batch. A value of 0 or negative means
-     * to request a default of 1 event.
+     * The returned number is an upper limit on how many events to request from the event store after this batch; 0 or a
+     * negative number counts as 1. The {@link BatchedPersistedEventSubscriber} requests fewer, or none, when that many would
+     * bring the events requested and not yet handled above {@code max(eventStorePollingBatchSize, 2 * maxBatchSize)}.
+     * Returning the maximum batch size, also for a smaller batch, is therefore safe and keeps full batches possible.
      *
      * @param events the batch of events to handle, guaranteed to be non-empty and in order
-     * @return number of events to request next (0 or negative values will request 1 event)
+     * @return the most events to request next (0 or negative values count as 1)
      */
     int handleBatch(List<PersistedEvent> events);
 

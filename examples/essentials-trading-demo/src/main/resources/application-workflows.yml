@@ -1,0 +1,44 @@
+# Durable workflows on the demo (phase 11 of docs/plans/durable-workflows-implementation-plan.md): E2, one OrderLifecycle
+# workflow per order, and the hand-written baseline beside it (_durable_workflows/CLAUDE.md). Needs the event-log engine:
+# run as `event-log,workflows` (with `compose` or `compose,simulators` for a local run).
+trading-demo:
+  orders:
+    # Every real order runs through the OrderExecution durable workflow (orders/external_systems/exchange): submit,
+    # cancel at the exchange, book each fill, release the hold. ExchangeOrderRouterEventLogReaction and
+    # OrderLedgerEventLogReaction are then not built. Remove (or set to router) for the processors instead.
+    execution: workflow
+  workflows:
+    # Which side a new order starts on: E2, BASELINE or OFF (switchable at run time, GateModes)
+    mode: E2
+    # The compressed business clock: the close one minute after the order, T+2 two minutes after it (a business day per
+    # real minute, as the simulators' clock runs)
+    day-close-after: PT1M
+    settlement-after: PT2M
+    # The OrderLifecycle version a new order's workflow starts on. Version 2 (OrderLifecycleV2) is registered beside
+    # version 1 with the upgrade OrderLifecycleV1ToV2, so orders started on 1 can be upgraded from the admin console's
+    # Workflows page (shadow with version 2, Check upgrade, Upgrade all); 2 starts new orders on version 2
+    start-version: 1
+
+essentials:
+  workflows:
+    enabled: true
+    definitions:
+      - dk.trustworks.essentials.examples.trading._durable_workflows.e2.OrderLifecycle
+      # Version 2: the submit step and the close timer renamed; the upgrade from 1 is the OrderLifecycleV1ToV2 bean
+      - dk.trustworks.essentials.examples.trading._durable_workflows.e2.OrderLifecycleV2
+      # The real order flow (trading-demo.orders.execution=workflow)
+      - dk.trustworks.essentials.examples.trading.orders.external_systems.exchange.OrderExecution
+    # Handlers of the OrderExecution queue (wf:OrderExecution) per instance. The global default of 4
+    # (essentials.workflows.parallel-consumers) caps one type at roughly 450-500 transitions/s, and the order flow
+    # schedules ~500/s under load: OrderExecution steps then waited p50 ~0.8-1 s in the queue before they ran
+    # (placed -> submitted ~1 s). ExchangeOrderRouter, which this workflow replaces, ran 16 inbox consumers, so it gets
+    # the same. Only this type: E2's OrderLifecycle mirror stays at the default 4. The connection budget still fits:
+    # under this profile the router's and the ledger's 16 + 16 inbox consumers are not built (_durable_workflows/CLAUDE.md,
+    # "Pool").
+    types:
+      OrderExecution:
+        parallel-consumers: 16
+    # No activity is asynchronous (OrderExecution's are external but synchronous): no activity token leaves the
+    # process, so there is nothing to sign
+    activity-tokens:
+      enabled: false

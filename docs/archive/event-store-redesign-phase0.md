@@ -674,7 +674,7 @@ The design delivered a late commit below the cursor only from the hole read that
 §4.5's "A#5 is visible no later than A#6" is true, but the tail read never looks below its cursor, so being visible
 does not get A#5 delivered. Shortest counterexample (`core`, 11 steps plus a drain):
 
-```
+```text
 w0.xid, w0.insert            w0 holds A#0 @ g1, uncommitted
 w1.xid                       w1 (aggregate A) takes its xid
 w2.xid, w2.insert, w2.commit B#0 @ g2 committed
@@ -693,7 +693,7 @@ Delivering the hole read's rows ahead of the same probe's batch is not enough: i
 candidate from retiring at all, so A#1 is delivered and A#0 waits for the unrelated writer. With several events per
 transaction `multi` fails the same way, both of the late writer's events arriving after A#2:
 
-```
+```text
 w0.xid, w0.insert, w0.insert2   w0 holds A#0 @ g1 and A#1 @ g2, uncommitted
 w1.xid, w1.insert, w1.commit    B#0 @ g3 committed
 w2.xid                          w2 (aggregate A) takes its xid
@@ -736,7 +736,7 @@ read each time: a cost, not a loss, and not measured.
 
 Starting at the head with the watermark at the head (`READER_RESTART_AT_HEAD`) loses events:
 
-```
+```text
 w0.xid, w0.insert            w0 holds g1, uncommitted
 w1.xid, w1.insert, w1.commit g2 committed
 CRASH+restart                reader starts at the head: cursor 2, watermark 2

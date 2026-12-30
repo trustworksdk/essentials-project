@@ -264,7 +264,10 @@ abstract class AbstractSubscriptionIT extends AbstractEventLogIT {
         }
     }
 
-    /** A writer whose transaction stays open: it holds an xid and its global_orders until committed or rolled back */
+    /**
+     * A writer whose transaction stays open: it holds an xid and its global_orders until committed or rolled back, which
+     * also closes its connection, so a test with many writers stays below the server's {@code max_connections}
+     */
     record OpenWriter(Connection connection, AppendResult result) {
         long globalOrder() {
             return result.events().getFirst().globalOrder();
@@ -272,10 +275,12 @@ abstract class AbstractSubscriptionIT extends AbstractEventLogIT {
 
         void commit() throws SQLException {
             connection.commit();
+            connection.close();
         }
 
         void rollback() throws SQLException {
             connection.rollback();
+            connection.close();
         }
     }
 

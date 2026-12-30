@@ -63,6 +63,7 @@ path that `false` selects. Kept as worked examples of the properties, not as tun
 | Test | Scope |
 |---|---|
 | `shipping/entities/ShippingOrderTest` | unit — the BC's only invariant, no Spring, no container |
+| `shipping/external_systems/order_management/outgoing/ShippingEventKafkaPublisherTest` | unit — the outbox consumer returns only once the broker has accepted the record |
 | `shipping/ShippingFlowIT` | the whole flow: register → Kafka `OrderAccepted` → `Inbox` → ship → `Outbox` → Kafka |
 | `shipping/views/order_status/OrderStatusIT` | the view slice, asserting strong consistency with no `Awaitility` |
 | `shipping/LoadOrderShippingProcessorIT` | 15 000 rows through the `Inbox` — ~45 s (was ~2 min on the legacy polling path) |

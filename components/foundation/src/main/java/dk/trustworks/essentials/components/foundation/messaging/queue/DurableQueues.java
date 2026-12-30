@@ -146,15 +146,21 @@ import static dk.trustworks.essentials.shared.FailFast.requireNonNull;
  */
 public interface DurableQueues extends Lifecycle {
     /**
-     * The sorting order for the {@link QueuedMessage#getId()}
+     * The order {@link #getQueuedMessages(GetQueuedMessages)} and {@link #getDeadLetterMessages(GetDeadLetterMessages)}
+     * return messages in.
+     * <p>
+     * {@code PostgresqlDurableQueues} and {@code MongoDurableQueues} order both by {@link QueuedMessage#getAddedTimestamp()},
+     * and messages with the same timestamp by {@link QueuedMessage#getId()}.<br>
+     * {@code ShardOwnedDurableQueues} orders queued messages by its message id (lane, shard, sequence), which is not the
+     * order they were added in. It returns dead letters in the order they were dead-lettered, whichever order is asked for.
      */
     enum QueueingSortOrder {
         /**
-         * Ascending order
+         * Ascending order: the message added first comes first, where the implementation orders by added timestamp
          */
         ASC,
         /**
-         * Descending order
+         * Descending order: the message added last comes first, where the implementation orders by added timestamp
          */
         DESC
     }
@@ -885,8 +891,9 @@ public interface DurableQueues extends Lifecycle {
 
     /**
      * Which of the given keys have ordered messages queued (ignoring the dead letter message flag) in the given queue -
-     * {@link #hasOrderedMessageQueuedForKey(QueueName, String)} asked once for many keys. A batched
-     * {@code ViewEventProcessor} asks it once per batch instead of once per event.
+     * {@link #hasOrderedMessageQueuedForKey(QueueName, String)} asked once for many keys. A
+     * {@code ViewEventProcessor} asks it once per event for the keys the event's aggregate can be queued under, and a
+     * batched one once per batch.
      * <p>
      * The default asks {@link #hasOrderedMessageQueuedForKey(QueueName, String)} for each key; an implementation
      * answers it in one query where it can. Called inside a {@link UnitOfWork}, an implementation should answer it on
@@ -966,7 +973,7 @@ public interface DurableQueues extends Lifecycle {
      * Query Queued Messages (i.e. not including any Dead Letter Messages) for the given Queue
      *
      * @param queueName         the name of the Queue where we will query for queued messages
-     * @param queueingSortOrder the sort order for the {@link QueuedMessage#getId()}
+     * @param queueingSortOrder the order to return the messages in, see {@link QueueingSortOrder}
      * @param startIndex        the index of the first message to include in the result (used for pagination)
      * @param pageSize          how many messages to include in the result (used for pagination)
      * @return the messages matching the criteria
@@ -995,7 +1002,7 @@ public interface DurableQueues extends Lifecycle {
      * Query Dead Letter Messages (i.e. not normal Queued Messages) for the given Queue
      *
      * @param queueName         the name of the Queue where we will query for Dead letter messages
-     * @param queueingSortOrder the sort order for the {@link QueuedMessage#getId()}
+     * @param queueingSortOrder the order to return the messages in, see {@link QueueingSortOrder}
      * @param startIndex        the index of the first message to include in the result (used for pagination)
      * @param pageSize          how many messages to include in the result (used for pagination)
      * @return the dead letter messages matching the criteria
