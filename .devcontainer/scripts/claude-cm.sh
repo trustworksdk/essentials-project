@@ -40,10 +40,13 @@
 
 set -euo pipefail
 
+# Every print to stderr below ends in `|| :`: under `set -e` a note that cannot be
+# written (stderr closed, or its disk full) would otherwise stop the launch.
+
 min_version="2.1.323"
 
 command -v claude >/dev/null 2>&1 || {
-  echo "claude-cm: ERROR — 'claude' not found on PATH." >&2
+  echo "claude-cm: ERROR — 'claude' not found on PATH." >&2 || :
   exit 127
 }
 
@@ -53,11 +56,11 @@ command -v claude >/dev/null 2>&1 || {
 for arg in "$@"; do
   case "$arg" in
     remote-control|--remote-control|--rc)
-      echo "claude-cm: ERROR — Code Mode can't be used with Remote Control." >&2
-      echo "  Use claude-rc for a Remote Control session." >&2
+      echo "claude-cm: ERROR — Code Mode can't be used with Remote Control." >&2 || :
+      echo "  Use claude-rc for a Remote Control session." >&2 || :
       exit 2 ;;
     -p|--print)
-      echo "claude-cm: ERROR — Code Mode works only in an interactive session, not with $arg." >&2
+      echo "claude-cm: ERROR — Code Mode works only in an interactive session, not with $arg." >&2 || :
       exit 2 ;;
   esac
 done
@@ -65,11 +68,12 @@ done
 # ---------------------------------------------------------------------------
 # 2. Version gate — an older Claude Code starts without Code Mode.
 # ---------------------------------------------------------------------------
-version="$(claude --version 2>/dev/null | awk 'NR==1 {print $1}')"
+# `|| :`: a `claude --version` that fails counts as an unknown version below.
+version="$(claude --version 2>/dev/null | awk 'NR==1 {print $1}')" || :
 if [[ -z "$version" ]] ||
    [[ "$(printf '%s\n%s\n' "$min_version" "$version" | sort -V | sed -n 1p)" != "$min_version" ]]; then
-  echo "claude-cm: ERROR — Code Mode needs Claude Code ${min_version} or later (found ${version:-unknown})." >&2
-  echo "  Run: claude update" >&2
+  echo "claude-cm: ERROR — Code Mode needs Claude Code ${min_version} or later (found ${version:-unknown})." >&2 || :
+  echo "  Run: claude update" >&2 || :
   exit 1
 fi
 
@@ -93,12 +97,12 @@ if [[ -n "${DO_NOT_TRACK:-}" || -n "${DISABLE_TELEMETRY:-}" ]]; then
   } > "$env_file"
   export CLAUDE_ENV_FILE="$env_file"
   unset DO_NOT_TRACK DISABLE_TELEMETRY
-  echo "claude-cm: DO_NOT_TRACK cleared for this claude process only; Bash commands keep it." >&2
+  echo "claude-cm: DO_NOT_TRACK cleared for this claude process only; Bash commands keep it." >&2 || :
 fi
 
 if [[ -n "${CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS:-}" ]]; then
   unset CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS
-  echo "claude-cm: agent teams off for this session (Code Mode can't run with them)." >&2
+  echo "claude-cm: agent teams off for this session (Code Mode can't run with them)." >&2 || :
 fi
 
 export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1
@@ -109,20 +113,20 @@ export CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1
 # Checks, not fixes: silently rewriting auth, routing or an observability setup
 # would be worse than saying why Code Mode will not start.
 if [[ -n "${CLAUDE_CODE_ENABLE_TELEMETRY:-}" || -n "${ENABLE_BETA_TRACING_DETAILED:-}" ]]; then
-  echo "claude-cm: WARNING — OpenTelemetry export is on; Code Mode will not start." >&2
-  echo "  Run: env -u CLAUDE_CODE_ENABLE_TELEMETRY -u ENABLE_BETA_TRACING_DETAILED claude-cm" >&2
+  echo "claude-cm: WARNING — OpenTelemetry export is on; Code Mode will not start." >&2 || :
+  echo "  Run: env -u CLAUDE_CODE_ENABLE_TELEMETRY -u ENABLE_BETA_TRACING_DETAILED claude-cm" >&2 || :
 fi
 if [[ -n "${ANTHROPIC_BASE_URL:-}" && "${ANTHROPIC_BASE_URL}" != *"api.anthropic.com"* ]]; then
-  echo "claude-cm: WARNING — ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL}" >&2
-  echo "  Code Mode works only with the Anthropic API. Run: env -u ANTHROPIC_BASE_URL claude-cm" >&2
+  echo "claude-cm: WARNING — ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL}" >&2 || :
+  echo "  Code Mode works only with the Anthropic API. Run: env -u ANTHROPIC_BASE_URL claude-cm" >&2 || :
 fi
 if [[ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]]; then
-  echo "claude-cm: WARNING — ANTHROPIC_AUTH_TOKEN is set; Code Mode doesn't work with it." >&2
-  echo "  Sign in with \`claude auth login\` or use ANTHROPIC_API_KEY, then run: env -u ANTHROPIC_AUTH_TOKEN claude-cm" >&2
+  echo "claude-cm: WARNING — ANTHROPIC_AUTH_TOKEN is set; Code Mode doesn't work with it." >&2 || :
+  echo "  Sign in with \`claude auth login\` or use ANTHROPIC_API_KEY, then run: env -u ANTHROPIC_AUTH_TOKEN claude-cm" >&2 || :
 fi
 for provider in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
   if [[ -n "${!provider:-}" ]]; then
-    echo "claude-cm: WARNING — $provider is set; Code Mode works only with the Anthropic API." >&2
+    echo "claude-cm: WARNING — $provider is set; Code Mode works only with the Anthropic API." >&2 || :
   fi
 done
 # Settings files can refuse it too; the environment can't override them.
@@ -130,13 +134,13 @@ settings_files=("${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" ".claude/set
 for f in "${settings_files[@]}"; do
   [[ -f "$f" ]] || continue
   if grep -q '"apiKeyHelper"' "$f"; then
-    echo "claude-cm: WARNING — $f sets apiKeyHelper; Code Mode doesn't work with an API key helper." >&2
+    echo "claude-cm: WARNING — $f sets apiKeyHelper; Code Mode doesn't work with an API key helper." >&2 || :
   fi
   if grep -q '"CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"' "$f"; then
-    echo "claude-cm: WARNING — $f turns on agent teams; Code Mode can't run with them." >&2
+    echo "claude-cm: WARNING — $f turns on agent teams; Code Mode can't run with them." >&2 || :
   fi
   if grep -qE '"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"[[:space:]]*:[[:space:]]*"0"' "$f"; then
-    echo "claude-cm: WARNING — $f sets CLAUDE_CODE_EXPERIMENTAL_CODE_MODE to 0, which keeps Code Mode off." >&2
+    echo "claude-cm: WARNING — $f sets CLAUDE_CODE_EXPERIMENTAL_CODE_MODE to 0, which keeps Code Mode off." >&2 || :
   fi
 done
 

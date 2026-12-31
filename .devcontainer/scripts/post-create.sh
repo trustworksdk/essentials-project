@@ -38,6 +38,7 @@ directories=(
     "$HOME/.config"
     "$HOME/.claude"
     "$HOME/.java"
+    "$HOME/.github-token"
 )
 
 for dir in "${directories[@]}"; do
@@ -243,6 +244,29 @@ if [ "${INSTALL_CLAUDE:-false}" = "true" ]; then
 fi
 
 # =============================================================================
+# login-github-pat — the container's own GitHub token (every config)
+# Puts `login-github-pat` on PATH: a shim that runs the sibling
+# login-github-pat.sh, the guided way to store a fine-grained token for this one
+# repository (see its header). Nothing runs it automatically. A shim for the
+# same reasons as claude-rc and claude-cm above. From the
+# devcontainer-generator template (v5.4.0+).
+# =============================================================================
+LOGIN_PAT_SH="$(cd "$(dirname "$0")" && pwd)/login-github-pat.sh"
+if [ -f "$LOGIN_PAT_SH" ]; then
+    mkdir -p "$HOME/.local/bin"
+    printf '#!/usr/bin/env bash\nexec bash %q "$@"\n' "$LOGIN_PAT_SH" > "$HOME/.local/bin/login-github-pat"
+    chmod 0755 "$HOME/.local/bin/login-github-pat"
+    echo "  → login-github-pat → $LOGIN_PAT_SH"
+fi
+
+# A token stored before a rebuild is still on its volume, but ~/.gitconfig is new:
+# point git back at it. login-github-pat writes the same setting.
+if [ -s "$HOME/.github-token/git-credentials" ]; then
+    git config --global credential.https://github.com.helper "store --file=$HOME/.github-token/git-credentials"
+    echo "  → GitHub token found on its volume; git uses it"
+fi
+
+# =============================================================================
 # graphify Knowledge Graph (Conditional) — knowledge-graph indexer slot
 # https://github.com/safishamsi/graphify (MIT). A whole-system knowledge graph
 # (code + SQL + infra + docs) delivered as an agent skill + CLI. Installed as a
@@ -295,7 +319,7 @@ if [ "${INSTALL_GRAPHIFY:-false}" = "true" ]; then
                     || echo "  INFO: 'graphify hook install' skipped (not a git repo yet?)."
 
                 # Refresh the graph when a FAST-FORWARD rebase ends. graphify's own
-                # hooks (checked on 0.9.96) already cover the other sequence ends: post-rewrite
+                # hooks (checked on 0.9.96, again on 0.9.127) already cover the other sequence ends: post-rewrite
                 # after a rebase, post-merge after a merge or pull (a pull --rebase
                 # with no local commits fast-forwards and fires post-merge), and the
                 # last pick of a cherry-pick range in post-commit. What none of them
@@ -1152,6 +1176,69 @@ if [ "${INSTALL_REVIEW_TOOLS:-false}" = "true" ]; then
     require_tool markdownlint "post-create.sh: npm ci in .devcontainer/tools/markdownlint"
     require_tool semgrep "post-create.sh: uv tool install semgrep"
 fi
+# Body left unindented: the probe is a Python program in a shell string.
+if [ "${INSTALL_REVIEW_TOOLS:-false}" = "true" ]; then
+# PyYAML is what refac's readers use (its scripts/lib/pyyaml_host.py): `import yaml`
+# succeeds, yaml.SafeLoader is a class, yaml.load is callable. Asked twice, as
+# refac's /refac:doctor does: from the working directory, where `python3 -`
+# readers look first, and with it off sys.path (PYTHONSAFEPATH=1), where
+# `python3 <script>` entry points look. Either answer short of PyYAML is a problem
+# and names the `yaml` it found. A Python before 3.11 ignores PYTHONSAFEPATH and
+# repeats the first answer, as refac's doctor does. PYTHONDONTWRITEBYTECODE keeps
+# a __pycache__ out of the project. The probe's last line is `ok|not <file>`,
+# `none` or `raises <error>` (a sitecustomize or .pth may print before it); a
+# python3 that fails to run it counts as no PyYAML.
+_PYYAML_PROBE='import contextlib, io, os, sys
+def get(m, n):
+    try:
+        return getattr(m, n, None)
+    except Exception:
+        return None
+try:
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        import yaml
+except ImportError as e:
+    print("none" if getattr(e, "name", None) == "yaml" else "raises " + type(e).__name__)
+    sys.exit(0)
+except BaseException as e:
+    print("raises " + type(e).__name__)
+    sys.exit(0)
+where = get(yaml, "__file__") or ", ".join(str(d) for d in (get(yaml, "__path__") or [])) or "<unknown location>"
+where = str(where).replace("\n", " ")
+try:
+    cwd = os.getcwd() + os.sep
+except OSError:
+    cwd = None
+if cwd and where.startswith(cwd):
+    where = "./" + where[len(cwd):]
+ok = isinstance(get(yaml, "SafeLoader"), type) and callable(get(yaml, "load"))
+print(("ok " if ok else "not ") + where)'
+_pyyaml_problem() {  # $1 = what `import yaml` found, or empty
+    SETUP_PROBLEMS+=("PyYAML is missing from python3${1:+: $1} (post-create.sh: pip install pyyaml)")
+}
+_pyyaml_found() {  # $1 = a probe answer → its note, empty for none
+    case "$1" in
+        "not "*) echo "import yaml finds ${1#not }, not PyYAML" ;;
+        "raises "*) echo "import yaml ${1}" ;;
+    esac
+}
+if _pyyaml_cwd="$(PYTHONDONTWRITEBYTECODE=1 python3 -c "$_PYYAML_PROBE" 2>/dev/null)" \
+    && _pyyaml_safe="$(PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 python3 -c "$_PYYAML_PROBE" 2>/dev/null)"; then
+    _pyyaml_cwd="${_pyyaml_cwd##*$'\n'}" _pyyaml_safe="${_pyyaml_safe##*$'\n'}"
+    case "$_pyyaml_cwd" in
+        "not "* | "raises "* | none) _pyyaml_problem "$(_pyyaml_found "$_pyyaml_cwd")" ;;
+        *) case "$_pyyaml_safe" in
+               "not "* | "raises "*) _pyyaml_problem "$(_pyyaml_found "$_pyyaml_safe")" ;;
+               none) _pyyaml_problem "import yaml (cwd only, PyYAML-like): ${_pyyaml_cwd#ok }" ;;
+           esac ;;
+    esac
+else
+    _pyyaml_problem ""
+fi
+python3 -c 'import jsonschema' &> /dev/null \
+    || SETUP_PROBLEMS+=("jsonschema is missing from python3 (post-create.sh: pip install jsonschema)")
+fi
+if [ "${INSTALL_GH:-false}" = "true" ]; then require_tool gh "Dockerfile"; fi
 
 if [ "${#SETUP_PROBLEMS[@]}" -gt 0 ]; then
     echo "============================================================================"

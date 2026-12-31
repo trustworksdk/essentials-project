@@ -35,13 +35,16 @@
 
 set -euo pipefail
 
+# Every print to stderr below ends in `|| :`: under `set -e` a note that cannot be
+# written (stderr closed, or its disk full) would otherwise stop the launch.
+
 # ---------------------------------------------------------------------------
 # 1. Clear the variables that always block Remote Control.
 # ---------------------------------------------------------------------------
 unset CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_GROWTHBOOK
 
 command -v claude >/dev/null 2>&1 || {
-  echo "claude-rc: ERROR — 'claude' not found on PATH." >&2
+  echo "claude-rc: ERROR — 'claude' not found on PATH." >&2 || :
   exit 127
 }
 
@@ -49,7 +52,8 @@ command -v claude >/dev/null 2>&1 || {
 # 2. DO_NOT_TRACK / DISABLE_TELEMETRY — only when they still block.
 # ---------------------------------------------------------------------------
 min_version="2.1.283"
-version="$(claude --version 2>/dev/null | awk 'NR==1 {print $1}')"
+# `|| :`: a `claude --version` that fails counts as an unknown version below.
+version="$(claude --version 2>/dev/null | awk 'NR==1 {print $1}')" || :
 clear_optout=0
 if [[ "${CLAUDE_RC_CLEAR_TELEMETRY_OPTOUT:-}" == "1" ]]; then
   clear_optout=1
@@ -74,7 +78,7 @@ if [[ $clear_optout -eq 1 && ( -n "${DO_NOT_TRACK:-}" || -n "${DISABLE_TELEMETRY
   export CLAUDE_ENV_FILE="$env_file"
   unset DO_NOT_TRACK DISABLE_TELEMETRY
   echo "claude-rc: DO_NOT_TRACK cleared for this claude process only (Claude Code ${version:-unknown}" \
-       "${CLAUDE_RC_CLEAR_TELEMETRY_OPTOUT:+, Trusted Devices override}); Bash commands keep it." >&2
+       "${CLAUDE_RC_CLEAR_TELEMETRY_OPTOUT:+, Trusted Devices override}); Bash commands keep it." >&2 || :
 fi
 
 # ---------------------------------------------------------------------------
@@ -83,14 +87,14 @@ fi
 # Checks, not fixes: silently rewriting auth or API routing would be worse than
 # saying why Remote Control will refuse.
 if [[ -n "${ANTHROPIC_BASE_URL:-}" && "${ANTHROPIC_BASE_URL}" != *"api.anthropic.com"* ]]; then
-  echo "claude-rc: WARNING — ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL}" >&2
-  echo "  Remote Control needs requests to go directly to api.anthropic.com." >&2
-  echo "  Run: env -u ANTHROPIC_BASE_URL claude-rc" >&2
+  echo "claude-rc: WARNING — ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL}" >&2 || :
+  echo "  Remote Control needs requests to go directly to api.anthropic.com." >&2 || :
+  echo "  Run: env -u ANTHROPIC_BASE_URL claude-rc" >&2 || :
 fi
 if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-  echo "claude-rc: WARNING — CLAUDE_CODE_OAUTH_TOKEN is set." >&2
-  echo "  A \`claude setup-token\` token can only make model requests, not Remote Control" >&2
-  echo "  sessions. Sign in with \`claude auth login\`, then run: env -u CLAUDE_CODE_OAUTH_TOKEN claude-rc" >&2
+  echo "claude-rc: WARNING — CLAUDE_CODE_OAUTH_TOKEN is set." >&2 || :
+  echo "  A \`claude setup-token\` token can only make model requests, not Remote Control" >&2 || :
+  echo "  sessions. Sign in with \`claude auth login\`, then run: env -u CLAUDE_CODE_OAUTH_TOKEN claude-rc" >&2 || :
 fi
 
 # ---------------------------------------------------------------------------

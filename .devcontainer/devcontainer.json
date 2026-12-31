@@ -45,6 +45,11 @@
             // INSTALL_JAVA=true. Pins and why gitleaks is built from source: the
             // Dockerfile's ARG block.
             "INSTALL_REVIEW_TOOLS": "true",
+            // GitHub CLI (gh) — issues, pull requests and releases from the container. A
+            // pinned, checksum-verified binary (GH_VERSION in the Dockerfile). It holds
+            // no credential until the developer runs login-github-pat, which logs it in
+            // with the per-repository token.
+            "INSTALL_GH": "true",
 
             // Git identity is in containerEnv (not here) to avoid leaking PII into image layers.
 
@@ -68,7 +73,7 @@
             // Kept installed alongside the default for the Java 17 branches. Build those
             // with JAVA_HOME=/usr/lib/jvm/temurin-17-jdk-$(dpkg --print-architecture).
             "ADDITIONAL_JAVA_VERSIONS": "17",
-            "MAVEN_VERSION": "3.10.1",
+            "MAVEN_VERSION": "3.10.3",
 
             // JetBrains IDE backend — for reference/scripts only.
             // To change the actual IDE, edit customizations.jetbrains.backend below.
@@ -95,7 +100,7 @@
         "ghcr.io/devcontainers/features/node:1": {
             // Exact release, not the bare major: 26.13.1 is a Node.js security release
             // (16 CVEs, 7 High).
-            "version": "26.13.1",
+            "version": "26.15.1",
             "nodeGypDependencies": true
         },
         // Python via DevContainer feature
@@ -234,6 +239,9 @@
         // they honour DO_NOT_TRACK=1 only when it is exactly "1";
         // SCARF_ANALYTICS=false is the dedicated switch.
         "SCARF_ANALYTICS": "false",
+        // GitHub CLI: its telemetry honours DO_NOT_TRACK, and this dedicated switch
+        // takes precedence over it.
+        "GH_TELEMETRY": "false",
         // npm's own once-a-day "new npm available" registry check.
         "NPM_CONFIG_UPDATE_NOTIFIER": "false",
         // semgrep (review tools) makes no outbound call with these two set:
@@ -326,7 +334,22 @@
     // would otherwise write root-owned entries into the cache volume and break
     // every `uv` command for vscode, across rebuilds.
     "remoteEnv": {
-        "UV_CACHE_DIR": "/home/vscode/.uv-cache"
+        "UV_CACHE_DIR": "/home/vscode/.uv-cache",
+        // gh keeps its login beside git's, on the token volume (see mounts). In remoteEnv
+        // because it points into vscode's home.
+        "GH_CONFIG_DIR": "/home/vscode/.github-token/gh",
+        // What scripts/check-host-credentials.sh (postAttachCommand) does when it
+        // still finds a host credential channel: "warn" prints a banner and the
+        // container starts; "strict" fails the postAttachCommand; "off" skips it.
+        "HOST_CREDENTIALS_CHECK": "warn",
+        // "on": after the check, delete the Dev Containers IPC socket with its client
+        // helper and the forwarded ssh-agent socket, so a process here cannot find
+        // them by name (VS Code keeps working: the listeners stay, and VS Code's own
+        // vscode-ipc-* sockets are never touched; deleting all of /tmp breaks the
+        // window). Defence in depth, not a boundary: a reconnect makes new ones until
+        // the next attach, and a process running as vscode can still reach them
+        // through the VS Code process. Try it on one attach before relying on it.
+        "HOST_CREDENTIALS_UNLINK": "off"
     },
 
     // ==========================================================================
@@ -361,6 +384,10 @@
         // memory DB, reversible-compression originals, savings ledger, logs.
         // Persists across rebuilds (HEADROOM_WORKSPACE_DIR=~/.headroom).
         "source=essentials-project-headroom,target=/home/vscode/.headroom,type=volume",
+
+        // The container's own GitHub token (login-github-pat), for git and gh. A volume so
+        // it survives Rebuild Container; empty until the developer runs that command.
+        "source=essentials-project-github-token,target=/home/vscode/.github-token,type=volume",
         // NOTE: graphify's output (graphify-out/) lives in-repo (gitignored) — no named volume needed.
 
         // .devcontainer/ is READ-ONLY inside the container. The workspace mount is
@@ -496,6 +523,13 @@
                 ],
                 // Python settings
                 "python.defaultInterpreterPath": "/usr/local/python/current/bin/python",
+                // Never auto-activate a project venv in new terminals: Claude Code started
+                // there inherits VIRTUAL_ENV, and a bare python3 loses the PyYAML and
+                // jsonschema post-create installed for the plugins' scripts. Call a venv's
+                // interpreter explicitly (.venv/bin/python). One setting per extension:
+                // the classic Python extension, and the Python Environments extension.
+                "python.terminal.activateEnvironment": false,
+                "python-envs.terminal.autoActivationType": "off",
                 "[python]": {
                     "editor.defaultFormatter": "charliermarsh.ruff"
                 },
@@ -541,6 +575,11 @@
     // worktree as "dubious ownership"). --replace-all --fixed-value keeps one
     // entry each instead of appending a duplicate on every start.
     "postStartCommand": "git config --global --replace-all --fixed-value safe.directory /workspace /workspace 2>/dev/null; git config --global --replace-all --fixed-value safe.directory '/workspace/.claude/worktrees/*' '/workspace/.claude/worktrees/*' 2>/dev/null; true",
+    // Reports any host credential channel still open (VS Code's IPC socket, a
+    // forwarded ssh-agent, an askpass socket, a VS Code credential helper). Runs on
+    // every ATTACH, not start: VS Code sets these up per connection. Warns and exits 0
+    // unless remoteEnv HOST_CREDENTIALS_CHECK is "strict".
+    "postAttachCommand": "if [ -f /workspace/.devcontainer/scripts/check-host-credentials.sh ]; then bash /workspace/.devcontainer/scripts/check-host-credentials.sh; fi",
     "waitFor": "postStartCommand",
     "shutdownAction": "stopContainer"
 }

@@ -43,6 +43,10 @@ ARG INSTALL_PLAYWRIGHT="false"
 # other one, redundant, so yq is not installed. detekt, spotbugs and PMD run on
 # the JVM and need INSTALL_JAVA=true.
 ARG INSTALL_REVIEW_TOOLS="false"
+# GitHub CLI (gh) — issues and pull requests from the container. A pinned,
+# checksum-verified binary. It holds no credential until the developer runs
+# login-github-pat, which logs it in with the per-repository token.
+ARG INSTALL_GH="false"
 
 # Git identity is passed via containerEnv in devcontainer.json (not build args)
 # to avoid leaking PII into image layers. post-create.sh reads it at runtime.
@@ -62,23 +66,23 @@ ARG ADDITIONAL_JAVA_VERSIONS=""
 ARG JAVA_PACKAGE_VERSION=""
 # MAVEN_SHA512 must match MAVEN_VERSION — update both together.
 # Get the SHA512 from: https://archive.apache.org/dist/maven/maven-3/<version>/binaries/
-ARG MAVEN_VERSION="3.10.1"
-ARG MAVEN_SHA512="8af2fcc48ee6b8f8fc0b21054226e14404b88500df6483cdeb3ae603408f6de27b1397ac591a9fb0d98fee64f4f624fee1383efd25b8998786cda1598fb9ea39"
+ARG MAVEN_VERSION="3.10.3"
+ARG MAVEN_SHA512="7d3df2acfb4fd2a6e0e2bd19509e336484cc7c205e6c26bdba4cf5656a6513ee64d97e8de0350eb484b8e905c9b4b0058b9a14086293fed788599b593a3c16ff"
 # JDT-LS (Eclipse Java LSP). SHA-256 must match the pinned tarball — update both
 # together. The build-date suffix is part of the filename. Get the SHA from:
 # https://download.eclipse.org/jdtls/milestones/<version>/<tarball>.sha256
-ARG JDTLS_VERSION="1.63.0"
-ARG JDTLS_BUILD_DATE="202610191322"
-ARG JDTLS_SHA256="b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4"
+ARG JDTLS_VERSION="1.64.0"
+ARG JDTLS_BUILD_DATE="202612071418"
+ARG JDTLS_SHA256="3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd"
 # kotlin-language-server (official JetBrains Kotlin LSP). Tarballs are hosted on
 # JetBrains' CDN (the GitHub release page just links out). Each tarball ships a
 # sibling .sha256 file; values below were captured at the pinned version.
 # Refresh recipe:
 #   curl -fsSL https://download.jetbrains.com/language-server/kotlin-server/<ver>/kotlin-server-<ver>.tar.gz.sha256
 #   curl -fsSL https://download.jetbrains.com/language-server/kotlin-server/<ver>/kotlin-server-<ver>-aarch64.tar.gz.sha256
-ARG KOTLIN_LS_VERSION="271.2085.0"
-ARG KOTLIN_LS_SHA256_AMD64="e398e799027f41749ea33faa57470307d13d40f910961858c7e30adbd778ae08"
-ARG KOTLIN_LS_SHA256_ARM64="877aee612a17dab48144466282a6414ec58ab428a10b97c7e13edd9b6b3dc96e"
+ARG KOTLIN_LS_VERSION="271.3588.0"
+ARG KOTLIN_LS_SHA256_AMD64="0232cf959ff59e138c7ce2e8665018ca4622cad1088d63aa727e5b4f6ce73717"
+ARG KOTLIN_LS_SHA256_ARM64="a31835754904fb6286a974bb415edbde971a19fb81646fd431601f57cf33ff52"
 # rtk (Rust Token Killer). Per-arch release tarball from GitHub (amd64 → musl,
 # arm64 → gnu). SHA-256 = GitHub's published per-asset digest for the pinned tag,
 # verified at build. Refresh recipe (after bumping RTK_VERSION):
@@ -92,12 +96,21 @@ ARG KOTLIN_LS_SHA256_ARM64="877aee612a17dab48144466282a6414ec58ab428a10b97c7e13e
 # the hook core and every command filter, which is all this container uses; it
 # lacks only the pipeline engine and the llm-proxy setup that `rtk init -g`
 # would otherwise offer. Take the digests of the rtk-oss-* assets.
-ARG RTK_VERSION="1.2.0"
-ARG RTK_SHA256_AMD64="a28407dc13038bdc9c2a1f5a047b0c636e0c1d495b15523576e2adb992a06a17"
+ARG RTK_VERSION="1.3.0"
+ARG RTK_SHA256_AMD64="e24a74d05cc66fe7e4eaa31421198314bbb68ad434570141808c58ee2bf4035a"
+ARG RTK_SHA256_ARM64="3b25b27eb22eb07d0d2f65cff338efb93aa96aae6f2e37c92e5c824db848f125"
+# GitHub CLI. SHA-256 = GitHub's published per-asset digest for the pinned tag; the
+# build VERIFIES it, and an empty SHA arg fails the build.
+# Refresh recipe (after bumping GH_VERSION):
+#   curl -fsSL -H "Accept: application/vnd.github+json" \
+#     https://api.github.com/repos/cli/cli/releases/tags/v<ver> \
+#     | python3 -c "import sys,json;[print(a['name'],a.get('digest')) for a in json.load(sys.stdin)['assets']]"
+ARG GH_VERSION="2.108.0"
+ARG GH_SHA256_AMD64="09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e"
+ARG GH_SHA256_ARM64="46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02"
 # Playwright release whose chromium-headless-shell post-create.sh downloads. Run with
 # npx, never added to the project: the Essentials build stays JVM-only.
-ARG PLAYWRIGHT_VERSION="1.55.0"
-ARG RTK_SHA256_ARM64="6d176358458801879b445f1b420e3a9b47d2f0898b4c590f99ff94518654091c"
+ARG PLAYWRIGHT_VERSION="1.64.0"
 # Review tools (INSTALL_REVIEW_TOOLS). Every pin below was checked against
 # OSV and the project's GitHub security advisories before it was added; re-check
 # both when bumping one.
@@ -139,7 +152,7 @@ ARG PMD_SHA256="f974ba571f7bc01c73fffe11bade25fbc1f438698f9e9c00e416e8d65e9fbac2
 # semgrep and PyYAML are Python packages; post-create.sh installs them at these
 # versions once the Python feature is present (pins reach it through ENV below).
 ARG SEMGREP_VERSION="1.181.0"
-ARG PYYAML_VERSION="6.0.3"
+ARG PYYAML_VERSION="6.0.4"
 # jsonschema goes into python3 next to PyYAML (tw-code-review and refac validate
 # with it and fall back to weaker checks without it).
 ARG JSONSCHEMA_VERSION="4.26.0"
@@ -156,8 +169,8 @@ ARG JSONSCHEMA_VERSION="4.26.0"
 ARG TYPESCRIPT_VERSION="6.0.3"
 ARG TS_LANGUAGE_SERVER_VERSION="6.1.0"
 ARG PYRIGHT_VERSION="1.1.414"
-ARG GRAPHIFY_VERSION="0.9.112"
-ARG HEADROOM_VERSION="0.44.0"
+ARG GRAPHIFY_VERSION="0.9.127"
+ARG HEADROOM_VERSION="0.46.0"
 
 # -----------------------------------------------------------------------------
 # JetBrains Configuration
@@ -197,7 +210,7 @@ RUN mkdir -p /out && if [ "${INSTALL_REVIEW_TOOLS}" = "true" ]; then \
 # -----------------------------------------------------------------------------
 # Pinned tag, not the floating :debian — a rebuild otherwise picks up whatever
 # base Microsoft published that day.
-FROM mcr.microsoft.com/devcontainers/base:2.2.6-trixie AS base
+FROM mcr.microsoft.com/devcontainers/base:2.2.7-trixie AS base
 
 # Re-declare ARGs after FROM (they don't persist across stages)
 ARG PROJECT_NAME
@@ -210,6 +223,10 @@ ARG INSTALL_RTK
 ARG INSTALL_JETBRAINS
 ARG INSTALL_PLAYWRIGHT
 ARG INSTALL_REVIEW_TOOLS
+ARG INSTALL_GH
+ARG GH_VERSION
+ARG GH_SHA256_AMD64
+ARG GH_SHA256_ARM64
 ARG PLAYWRIGHT_VERSION
 ARG JAVA_VERSION
 ARG JAVA_PACKAGE_VERSION
@@ -247,8 +264,7 @@ ARG JETBRAINS_BACKEND
 # GIT_USER_NAME and GIT_USER_EMAIL are intentionally NOT stored as ENV —
 # they're applied by post-create.sh via git config and don't need to persist
 # in image layers (which would leak PII if the image is shared).
-ENV PROJECT_NAME=${PROJECT_NAME} \
-    INSTALL_JAVA=${INSTALL_JAVA} \
+ENV INSTALL_JAVA=${INSTALL_JAVA} \
     INSTALL_KOTLIN_LSP=${INSTALL_KOTLIN_LSP} \
     INSTALL_CLAUDE=${INSTALL_CLAUDE} \
     INSTALL_GRAPHIFY=${INSTALL_GRAPHIFY} \
@@ -257,6 +273,7 @@ ENV PROJECT_NAME=${PROJECT_NAME} \
     INSTALL_JETBRAINS=${INSTALL_JETBRAINS} \
     INSTALL_PLAYWRIGHT=${INSTALL_PLAYWRIGHT} \
     INSTALL_REVIEW_TOOLS=${INSTALL_REVIEW_TOOLS} \
+    INSTALL_GH=${INSTALL_GH} \
     PLAYWRIGHT_VERSION=${PLAYWRIGHT_VERSION} \
     SEMGREP_VERSION=${SEMGREP_VERSION} \
     PYYAML_VERSION=${PYYAML_VERSION} \
@@ -266,7 +283,8 @@ ENV PROJECT_NAME=${PROJECT_NAME} \
     PYRIGHT_VERSION=${PYRIGHT_VERSION} \
     GRAPHIFY_VERSION=${GRAPHIFY_VERSION} \
     HEADROOM_VERSION=${HEADROOM_VERSION} \
-    JETBRAINS_BACKEND=${JETBRAINS_BACKEND}
+    JETBRAINS_BACKEND=${JETBRAINS_BACKEND} \
+    PROJECT_NAME=${PROJECT_NAME}
 
 # -----------------------------------------------------------------------------
 # System Setup
@@ -435,6 +453,32 @@ RUN if [ "${INSTALL_KOTLIN_LSP}" = "true" ]; then \
 # -----------------------------------------------------------------------------
 
 # -----------------------------------------------------------------------------
+# GitHub CLI (Conditional)
+# Per-arch release tarball from GitHub. Lands in /usr/local/bin (system path, not
+# a mounted home dir — safe at build time). The image holds no GitHub credential:
+# login-github-pat logs gh in, at the developer's request, inside the container.
+# -----------------------------------------------------------------------------
+RUN if [ "${INSTALL_GH}" = "true" ]; then \
+    set -eux && \
+    ARCH=$(dpkg --print-architecture) && \
+    case "$ARCH" in \
+    amd64) GH_SHA256="${GH_SHA256_AMD64}" ;; \
+    arm64) GH_SHA256="${GH_SHA256_ARM64}" ;; \
+    *) echo "ERROR: unsupported architecture for gh: $ARCH" >&2; exit 1 ;; \
+    esac && \
+    if [ -z "${GH_SHA256}" ]; then \
+    echo "ERROR: no GH_SHA256 pinned for ${ARCH} — re-pin it with the refresh recipe above." >&2; exit 1; \
+    fi && \
+    echo "Installing gh ${GH_VERSION} (${ARCH})..." && \
+    GH_DIR="gh_${GH_VERSION}_linux_${ARCH}" && \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_DIR}.tar.gz" -o /tmp/gh.tar.gz && \
+    echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/gh.tar.gz -C /tmp "${GH_DIR}/bin/gh" && \
+    install -m 0755 "/tmp/${GH_DIR}/bin/gh" /usr/local/bin/gh && \
+    rm -rf /tmp/gh.tar.gz "/tmp/${GH_DIR}"; \
+    fi
+
+# -----------------------------------------------------------------------------
 # rtk — Rust Token Killer (Conditional, part of the local-first stack)
 # Transparent CLI-output compression. Per-arch release tarball from GitHub
 # (amd64 → x86_64-unknown-linux-musl, arm64 → aarch64-unknown-linux-gnu), the
@@ -514,7 +558,7 @@ RUN if [ "${INSTALL_REVIEW_TOOLS}" = "true" ]; then \
 # -----------------------------------------------------------------------------
 # Pinned by tag AND multi-arch index digest: a floating :latest would put
 # whatever uv shipped that morning into every build, unverified.
-COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d /uv /uvx /tmp/uv-binaries/
+COPY --from=ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af /uv /uvx /tmp/uv-binaries/
 RUN cp /tmp/uv-binaries/uv /usr/local/bin/uv && \
     cp /tmp/uv-binaries/uvx /usr/local/bin/uvx && \
     chmod +x /usr/local/bin/uv /usr/local/bin/uvx && \
@@ -529,6 +573,19 @@ ENV UV_LINK_MODE=copy
 # command as vscode then fails ("Failed to initialize cache … Permission
 # denied"), across rebuilds, and vscode has no sudo to repair it. It is set for
 # the remote user only, in devcontainer.json "remoteEnv".
+
+# -----------------------------------------------------------------------------
+# pipx pin for the Python feature's installTools. The feature installs pipx
+# unpinned. pipx 1.19.3 (2026-12-06, pypa/pipx#2610) refuses a group-writable
+# PIPX_HOME, and the feature makes /usr/local/py-utils group-writable on purpose,
+# so the image build fails ("Another account can change ..."). This is pipx's
+# security hardening, not a bug it will undo; the feature must change
+# (devcontainers/features#1784). Until then pip installs pipx 1.19.2, the last
+# release without the check. PIP_CONSTRAINT names only pipx, so no other pip
+# install is affected. Drop it once the feature stops making PIPX_HOME
+# group-writable.
+RUN printf 'pipx==1.19.2\n' > /etc/pip-constraints.txt
+ENV PIP_CONSTRAINT=/etc/pip-constraints.txt
 
 # -----------------------------------------------------------------------------
 # Claude Code CLI (Conditional)
@@ -593,6 +650,9 @@ RUN mkdir -p \
     if [ "${INSTALL_HEADROOM}" = "true" ]; then \
     mkdir -p /home/vscode/.headroom; \
     fi && \
+    # GitHub token folder — pre-created so the named volume mounted at ~/.github-token
+    # inherits vscode ownership instead of root:root, which would stop login-github-pat.
+    mkdir -p /home/vscode/.github-token && \
     # Playwright browser cache (conditional) — pre-created so the named volume
     # mounted at ~/.cache/ms-playwright inherits vscode ownership, not root:root.
     if [ "${INSTALL_PLAYWRIGHT}" = "true" ]; then \
