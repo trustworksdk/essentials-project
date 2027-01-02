@@ -1,6 +1,6 @@
 # `_durable_workflows` — not a slice
 
-Phase 11 of `docs/plans/durable-workflows-implementation-plan.md` (the performance gate): E2, the order lifecycle, on the
+Phase 11 of `docs/archive/durable-workflows-implementation-plan.md` (the performance gate): E2, the order lifecycle, on the
 durable workflows engine, beside a hand-written reactor-plus-queue baseline doing the same steps. `_`-prefixed, outside
 slice enumeration like `_demo_harness/`. Every bean carries `@WorkflowGate`: built only with `trading-demo.engine=event-log`
 and `essentials.workflows.enabled=true`, i.e. profiles `event-log,workflows` (`application-workflows.yml`).

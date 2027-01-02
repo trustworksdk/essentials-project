@@ -36,7 +36,7 @@ import static dk.trustworks.essentials.shared.FailFast.*;
  * Nothing it has read is handed back until a peek comes up empty, so a stream whose notifications arrive less than
  * about a millisecond apart is held inside the driver for as long as it stays that dense: a listener built on the stock
  * call wakes its consumers late, at sustained rates as late as no listener at all. See
- * {@code docs/plans/pgjdbc-notification-drain-options.md} for the measurements.
+ * {@code docs/archive/pgjdbc-notification-drain-options.md} for the measurements.
  * <p>
  * Two ways of draining, chosen by {@link #open(Connection)}:
  * <ul>

@@ -1,14 +1,14 @@
 # Shard-owned queue: fewer read statements per message
 
-## Status (2026-11-26, checked against the code on `release/0.61.1`)
+## Status (2027-01-02, checked against `main`)
 
-Items 1(a) and 3 shipped in 0.61.0. Items 1(b), 2, 4 and 5 are not in the code. The checkpoint of 2026-11-03 further
+Items 1(a) and 3 shipped in 0.61.0, and item 1(b) is merged for the next release. Items 2, 4 and 5 are not in the code. The checkpoint of 2026-11-03 further
 down is kept as history; the branches, worktrees and scripts it names no longer exist, except as noted here.
 
 | Item | State |
 |---|---|
 | 1(a) Depth with one statement per lane | **Shipped in 0.61.0** (release notes §2.13). `ShardOwnedStorage.unorderedDepth()` and `orderedDepth()` count each lane with one `WHERE queue_id = ?` statement, called from `PostgresqlMessageQueue`'s depth read. It reached `main` in the squash merge of #57 (`687826c69`), so `69da17c65` is not in `main`'s history |
-| 1(b) Cached depth in `DurableQueuesMicrometerInterceptor` | **Open.** `updateQueueGaugeValues` still calls `getQueuedMessageCountsFor` after every queue operation, with no cache. For a shard-owned queue that recount is now 3 statements instead of 69; the other `DurableQueues` implementations are unchanged |
+| 1(b) Cached depth in `DurableQueuesMicrometerInterceptor` | **Merged, unreleased** (#93, `3ee469cc0`). The gauges read the counts when the meter registry asks for them, and one read serves both gauges of a queue for a refresh interval (default 1 s) |
 | 2 No cursor read on a dispatch-only pass | **Not in the code.** `OrderedShardOwner.needsAttention()` still selects a unit for a read for every reason listed under "Why a read happens far more often than an enqueue". The work is kept on the local branch `wip/sq-item2` at `f535f2708` (re-created 2026-11-26; the original branch had been deleted). Its parent is `69da17c65` (item 1(a)) and its message says it contains item 3's change as well, so take only item 2's part when reusing it. The follow-up WIP commit with the `readWanted` fix described in the checkpoint is lost. The branch predates 0.61.0, so it will not apply cleanly to current code |
 | 3 Sweep and `millisUntilNextVisible` in one statement | **Shipped in 0.61.0**, through the same squash merge (`cf2d69575` is not in `main`'s history). Read statements per delivered message 3.82–3.98 → 3.34–3.67 |
 | 4 Sweep backoff under load | **Not in the code.** `OrderedShardOwner.adjustSweepBackoff` still resets the interval to its base on any delivery. `wip/sq-item4` is gone and no commit for it was found; it would be rebuilt from the description in the table below |
@@ -34,13 +34,32 @@ down is kept as history; the branches, worktrees and scripts it names no longer 
    - A/B against current code with `ShardOwnedOrderedLoadedCostIT` plus the idle and multi-queue cost ITs,
      reporting p50/p99 alongside statements per message;
    - add a release note and a bullet in the module's CLAUDE.md.
-3. **Item 1(b).** Give `DurableQueuesMicrometerInterceptor` a max-age, single-flight depth cache (the pattern of
-   `MicrometerQueueObserver.CachedDepth`). Test it on all three `DurableQueues` implementations; it needs a release
-   note because it changes when the gauge value is computed.
-4. **Item 4.** Rebuild from the description in the table below: in `OrderedShardOwner.adjustSweepBackoff`, reset to
+3. **Item 4.** Rebuild from the description in the table below: in `OrderedShardOwner.adjustSweepBackoff`, reset to
    the base interval only when the sweep itself recovered a row, and keep the post-takeover `holeExpiry` pin. Measure
    it as for item 2, and run the delayed-delivery and lost-wake-up ITs, because the sweep is the safety net for both.
-5. **Item 5.** Not started. Each of its three parts needs its own design and measurement.
+4. **Item 5.** Not started. Each of its three parts needs its own design and measurement.
+5. **Cursor-read cost when units are split.** Not started; profile before designing. See the next section.
+
+## Cursor-read cost when units are split
+
+Moved here from candidate 2 of
+[`../archive/shard-owned-consumer-overhead-proposal.md`](../archive/shard-owned-consumer-overhead-proposal.md), which
+holds the full measurement. Draining the same 202 000 ordered messages, the batched `LATERAL` cursor read took about 2 s
+of PostgreSQL time with one instance and about 25 s with two: about 6× more calls, each about 3× slower (0.9 ms against
+0.3 ms). That was measured before the shared horizon probe and the merged sweep statement shipped in 0.61.0, and has not
+been repeated since.
+
+Measure first, one instance against two:
+
+- cursor reads per delivered message, from the `orderedReadStatements` and `delivered` metrics;
+- rows returned per read against rows dispatched (re-read waste);
+- whether the per-call cost comes from the `unnest` over more cursors or from index churn caused by concurrent
+  acknowledge deletes.
+
+Use `ShardOwnedConcurrentProducersOrderIT`'s workload with two consumers, and the demo's `m4-drain` replay with
+`pg_stat_statements`. Possible directions, depending on the answer: back off a pump whose attentive owners are all
+key-blocked; read fewer rows per owner while its keys are in flight; batch acknowledgements across owners in a pass.
+The same profile shows how many passes only dispatch, which helps decide item 2.
 
 ## Evidence
 

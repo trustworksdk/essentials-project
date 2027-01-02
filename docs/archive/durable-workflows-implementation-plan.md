@@ -1,5 +1,7 @@
 # Durable Workflows: implementation plan
 
+> **ARCHIVED (2027-01-02).** Phases 0-11, E3's rewrite step and the review feedback are done and merged to `main` (#96, `473dc60d8`). The modules are still unreleased; the open work is in [`../plans/durable-workflows-release.md`](../plans/durable-workflows-release.md). The branches and worktrees named below are historical.
+
 **Status:** phases 0-11, E3's rewrite step and the 2026-12-17 review feedback are done on branch
 `design/durable-workflows`; the modules are not released. E3's expand step (step 2 of E3 in the design) is not done and
 is not part of the release work. What remains is the release work, which waits for the event log to leave preview (decision

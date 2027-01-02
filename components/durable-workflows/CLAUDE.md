@@ -2,7 +2,7 @@
 
 Durable workflows on the event log. **Not released:** `skipPublishing` keeps it off Maven Central until the event log
 leaves preview (decision P4). Design: `docs/design/durable-workflows.md` (its "Settled ..." sections override
-earlier sections). Plan and phase status: `docs/plans/durable-workflows-implementation-plan.md`.
+earlier sections). Plan and phase status: `docs/archive/durable-workflows-implementation-plan.md`.
 Consumer docs: `LLM/LLM-durable-workflows.md` and `README.md`; a changed API, default, property, meter or role moves there too.
 
 - Package `dk.trustworks.essentials.components.workflows`: core API in the root (`WorkflowDefinition`, `Fact`, `Effect`,

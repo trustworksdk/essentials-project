@@ -1,5 +1,7 @@
 # Draining LISTEN notifications under sustained traffic: options
 
+> **ARCHIVED (2027-01-02).** The recommendation in §5 was adopted: `PostgresqlNotificationDrain` (`foundation`) uses `PINNED_PEEK` with `QUERY_POLL` as the fallback, and shipped in 0.61.1. The shard-owned queue's `ShardWakeupListener` and the event log's `WakeListener` use it. What is still open is listed in [`../plans/README.md`](../plans/README.md). The text below is the investigation as it stood before the decision.
+
 Status: **investigation, nothing decided.** Measured 2026-11-12 on the branch `feature/event-store-redesign-phase0`. No
 production code has changed; every candidate below is a test-only stand-in inside `ShardWakeupListenerDrainIT`.
 
@@ -16,7 +18,7 @@ dense.
 The shard-owned queue's `ShardWakeupListener` (`getNotifications(200)`) therefore wakes cross-process owners late. At
 1 000 notifications/s, p50 was 5-13 ms and p99 76-204 ms. At 3 000/s Tier 1 did no better than the 500 ms backstop. See
 [`../design/durable-queue-measurements.md` §3.17](../design/durable-queue-measurements.md). The event-store
-redesign's wake-up tier 1 ([`event-store-subscription-redesign.md`](../archive/event-store-subscription-redesign.md) §11, with
+redesign's wake-up tier 1 ([`event-store-subscription-redesign.md`](event-store-subscription-redesign.md) §11, with
 P0.10's revision) blocks on the same call, so whatever fixes the queue's listener should serve both.
 
 pgjdbc master was checked on 2026-11-12 and has not changed: `processNotifies` still loops on

@@ -3,7 +3,7 @@
 E1 of the durable workflows design: a trade reconciliation file import, built as a runnable example on
 `durable-workflows`. Not released: it is excluded in the root `pom.xml` `excludeArtifacts`, the release workflow's `-pl`
 list and its own `skipPublishing` (keep all three in step). Plan and phase status:
-`docs/plans/durable-workflows-implementation-plan.md`, Phases 5 and 7.
+`docs/archive/durable-workflows-implementation-plan.md`, Phases 5 and 7.
 
 - `ReconciliationImport` is the workflow (step DSL), steps 2-9 of the design's E1 table. Step 1 (store the file, start
   the workflow) is `ReconciliationImports.importFile`, in one unit of work; the file's sha256 is the workflow id's suffix.

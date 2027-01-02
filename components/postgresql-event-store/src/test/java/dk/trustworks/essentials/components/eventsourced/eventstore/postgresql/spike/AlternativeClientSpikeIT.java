@@ -41,7 +41,7 @@ import java.util.regex.Pattern;
  * LISTEN notifications as they arrive (the Vert.x PG client) beat pgjdbc's notification drain on wake latency under
  * sustained traffic? Part (b), request-path pipelining, is parked and not built here.
  * <p>
- * Background: {@code docs/plans/pgjdbc-notification-drain-options.md}. Under continuous notification traffic pgjdbc's
+ * Background: {@code docs/archive/pgjdbc-notification-drain-options.md}. Under continuous notification traffic pgjdbc's
  * {@code getNotifications(timeout)} keeps reading while bytes are pending and hands nothing out until the stream
  * pauses; P0.10 measured p50 3.4-15.9 ms after commit on a real server against 0.02-1.06 ms on the wire. Listener arms,
  * each on its own LISTEN connection (role {@code listener}):

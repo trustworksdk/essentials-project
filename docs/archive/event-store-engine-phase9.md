@@ -939,5 +939,5 @@ also above the 20 000 events/s floor of §16.7, so a 10 M-event table still copi
 ### 18.1 Open item
 
 Why the old engine leaves transient gap rows after their fill was delivered (§17.4) is to be investigated separately:
-`docs/plans/old-engine-leftover-transient-gaps.md`. Any fix belongs to `postgresql-event-store` and needs the
+`docs/archive/old-engine-leftover-transient-gaps.md`. Any fix belongs to `postgresql-event-store` and needs the
 maintainer's go-ahead.

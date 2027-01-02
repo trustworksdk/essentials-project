@@ -63,7 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * discards every notification - the backstop-only path.
  * <p>
  * Two more arms compare drains ({@link Arm}); the original candidate fixes and their findings are in
- * {@code docs/plans/pgjdbc-notification-drain-options.md}.
+ * {@code docs/archive/pgjdbc-notification-drain-options.md}.
  * <p>
  * Benchmark-gated: {@code -Dbenchmark.run=true}.
  */
