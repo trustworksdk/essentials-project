@@ -75,9 +75,8 @@ Additive features.
   release throws `IllegalArgumentException`.
 - **A command type registered twice fails at construction (CB-3).** 0.60.1 WARNs when an
   `EventStreamDeciderAndAggregateTypeConfigurator` registers a command type that another of its adapters already
-  handles. A complete check needs a way to list a `CommandBus`'s handlers, e.g. a
-  `findCommandHandlersCapableOfHandling(Class)` default method; today the configurator tracks its own adapters per
-  bus.
+  handles. The check already covers every handler the bus
+  lists (`CommandBus.getCommandHandlers()`, since 0.60.1); what remains is turning the WARN into a failure.
 
 ### Command bus
 

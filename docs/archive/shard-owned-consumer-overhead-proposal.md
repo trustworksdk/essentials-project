@@ -1,5 +1,7 @@
 # Proposal: shard-owned consumer overhead that grows with instances
 
+> **ARCHIVED (2027-01-02).** Candidate 1 shipped in 0.61.0. Candidate 2 is still open and is now tracked in [`../plans/shard-owned-queue-polling-reduction.md`](../plans/shard-owned-queue-polling-reduction.md), "Cursor-read cost when units are split".
+
 **Status (2026-11-26, checked against the code on `release/0.61.1`):**
 
 - **Candidate 1 (one horizon probe per pump pass): shipped in 0.61.0.** It was built as `3be11d757` and reached `main`

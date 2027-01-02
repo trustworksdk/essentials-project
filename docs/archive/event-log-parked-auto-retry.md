@@ -1,5 +1,7 @@
 # Event log: parked aggregates retry by themselves
 
+> **ARCHIVED (2027-01-02).** Built, steps 1-10; part of the event-log preview (release notes for the next version, "parked aggregates retry by themselves"). The reference is [`../design/event-log.md`](../design/event-log.md). Kept as the design record; the code is authoritative.
+
 Status: built, steps 1-10 done (7367c9bc0..0de20325e, docs in the commit that closes it). Decided 2026-11-25: a parked aggregate is retried by the engine forever on a capped backoff
 (1 s doubling to 5 min, configurable); only a `ParkEventException` stops for an operator. Per-aggregate order is
 kept exactly as today.

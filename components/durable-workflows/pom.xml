@@ -33,13 +33,13 @@
     <description>
         Durable workflows on the event log: a workflow is a pure Decider (or a step DSL compiled onto one), its history
         is an event-log stream, and its work runs through durable queues in the application's own PostgreSQL database.
-        Not released yet. Design: docs/design/durable-workflows.md; plan: docs/plans/durable-workflows-implementation-plan.md.
+        Not released yet. Design: docs/design/durable-workflows.md; plan: docs/archive/durable-workflows-implementation-plan.md.
     </description>
 
     <properties>
         <!--
           Kept off Maven Central until the event log leaves preview (decision P4 in
-          docs/plans/durable-workflows-implementation-plan.md). central-publishing-maven-plugin reads this property;
+          docs/archive/durable-workflows-implementation-plan.md). central-publishing-maven-plugin reads this property;
           maven.deploy.skip alone would not keep the module out. Remove it in the release that ships the module.
         -->
         <skipPublishing>true</skipPublishing>

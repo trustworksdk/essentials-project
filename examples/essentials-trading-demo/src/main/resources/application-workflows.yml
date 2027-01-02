@@ -1,4 +1,4 @@
-# Durable workflows on the demo (phase 11 of docs/plans/durable-workflows-implementation-plan.md): E2, one OrderLifecycle
+# Durable workflows on the demo (phase 11 of docs/archive/durable-workflows-implementation-plan.md): E2, one OrderLifecycle
 # workflow per order, and the hand-written baseline beside it (_durable_workflows/CLAUDE.md). Needs the event-log engine:
 # run as `event-log,workflows` (with `compose` or `compose,simulators` for a local run).
 trading-demo:

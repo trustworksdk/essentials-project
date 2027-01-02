@@ -1405,7 +1405,7 @@ prepared statement survives on the pooled connection).
 **Question.** Does a client that delivers notifications as they arrive beat pgjdbc enough to justify a second driver?
 **Gate**: an alternative listener only if pgjdbc's best (`PINNED_PEEK`, or `QUERY_POLL` if reflection is rejected)
 misses p99 ≤ 2 ms at 3 000 notifications/s and the alternative meets it. The options are described in
-[`pgjdbc-notification-drain-options.md`](../plans/pgjdbc-notification-drain-options.md).
+[`pgjdbc-notification-drain-options.md`](pgjdbc-notification-drain-options.md).
 
 **Setup.** `AlternativeClientSpikeIT`, suite `listen`, `-Dspike.listen.writers=8,20
 -Dspike.listen.rates=200,1000,3000,burst2000`. Producers as P0.10 (the coalesced after-commit notifier) at fixed

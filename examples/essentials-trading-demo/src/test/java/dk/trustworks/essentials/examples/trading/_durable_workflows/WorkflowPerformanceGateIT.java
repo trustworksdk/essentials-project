@@ -38,7 +38,7 @@ import java.util.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Phase 11's performance gate (docs/plans/durable-workflows-implementation-plan.md), measured in the trading demo on
+ * Phase 11's performance gate (docs/archive/durable-workflows-implementation-plan.md), measured in the trading demo on
  * the {@code event-log,workflows} profiles: E2 against the hand-written baseline in the same run, with equal burst
  * counts, then timer lateness with {@code workflows.gate.waiting} (200 000) workflows waiting on T+2, and the
  * instances view's lag throughout. Opt-in ({@code -Dbenchmark.run=true}), skipped with {@code -Dloadtest.skip=true}.

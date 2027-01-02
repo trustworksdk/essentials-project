@@ -1,5 +1,7 @@
 # Investigation: transient gap rows the old engine leaves behind
 
+> **ARCHIVED (2027-01-02).** Resolved. The cause was found and fixed in `7e7720889`, shipped in 0.61.0 (`docs/releases/RELEASE-NOTES-0.61.0.md`, the "Event store (CDC)" bug fixes): back-fill and catch-up pages, and polls while CDC was inactive, wrote gap rows the delivery gate also kept in memory, so the fill's acknowledgement deleted nothing. Why only view processors were affected was not explained. The text below is the investigation as it stood before the fix.
+
 **Status:** open, to be investigated (noted 2026-11-17). Nothing is decided and nothing has been changed.
 **Scope:** the existing event store, `components/postgresql-event-store` (`PostgresqlEventStore` and its durable
 subscriptions). Reading and reproducing are fine; any fix to that module needs the maintainer's go-ahead first, because

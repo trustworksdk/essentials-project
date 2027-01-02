@@ -5,7 +5,7 @@
 log leaves preview (plan decision P4). The text up to *Open questions* began as the proposal of
 2026-12-07; where a later *Settled in phase N* or *Settled for ...* section differs from it, the *Settled* section wins.
 What is done and what remains for the release is in the implementation plan,
-[`../plans/durable-workflows-implementation-plan.md`](../plans/durable-workflows-implementation-plan.md).
+[`../archive/durable-workflows-implementation-plan.md`](../archive/durable-workflows-implementation-plan.md).
 
 Scoped to a new module, `components/durable-workflows`, plus its Spring Boot starter. It builds on
 `postgresql-event-log` (history), `foundation` (durable queues, unit of work, `@MessageHandler`, causation) and
@@ -1293,7 +1293,7 @@ Instance migration was listed here originally. Under D4 it is in scope, as the u
 
 ## Implementation plan
 
-**Superseded** by [`../plans/durable-workflows-implementation-plan.md`](../plans/durable-workflows-implementation-plan.md),
+**Superseded** by [`../archive/durable-workflows-implementation-plan.md`](../archive/durable-workflows-implementation-plan.md),
 which reorders these phases (the step DSL before persistence, the E1 gate after fan-out and the rollback-only activity,
 the instances view before versioning) and lists the design gaps to settle first. The original sketch is kept below for
 reference.
